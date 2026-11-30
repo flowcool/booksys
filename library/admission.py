@@ -177,28 +177,39 @@ class AdmissionRecovery(Publisher):
         try:
             if not re.fullmatch('[0-9a-f]{32}', op['id']):
                 raise LibraryError('Invalid admission operation ID')
-            # The commit path reserves .recovery/<id> for the previous copy.
+            recovery = self.recovery / op['id']
             retained = self.recovery / (op['id'] + '-unadmitted')
             exposed = target.exists()
             retained_exists = retained.exists() or retained.is_symlink()
             if not exposed and not retained_exists:
                 raise LibraryError('Published admission target is missing')
             current = (self.store.get('assets', op['asset']) or {}).get('admission')
-            if current != op['previous']:
+            if current != op.get('previous'):
                 raise LibraryError('Admission ownership changed')
             if not current:
                 raise LibraryError('Previous admission is missing')
-            if current['operation'] == op['id']:
+            if current.get('operation') == op['id']:
                 raise LibraryError('Catalogue already owns the published admission')
-            previous = self.target_path(current['target'])
+            previous_target = current.get('target')
+            if not isinstance(previous_target, str) or not previous_target:
+                raise LibraryError('Previous admission target is missing from the journal')
+            previous_manifest = current.get('manifest')
+            if not isinstance(previous_manifest, dict) or not previous_manifest:
+                raise LibraryError('Previous admission manifest is missing or invalid')
+            previous = self.target_path(previous_target)
             if previous == target:
                 raise LibraryError('Previous admission owns the published target')
-            if not previous.exists():
+            previous_exists = previous.exists()
+            recovery_exists = recovery.exists() or recovery.is_symlink()
+            if previous_exists and recovery_exists:
+                raise LibraryError('Admission recovery divergence')
+            if not previous_exists and not recovery_exists:
                 raise LibraryError('Previous admission target is missing')
             try:
-                verify(previous, current['manifest'])
+                verify(recovery if recovery_exists else previous, previous_manifest)
             except (LibraryError, OSError) as exc:
-                raise LibraryError(f'Previous admission target failed verification: {exc}') from exc
+                location = 'recovery' if recovery_exists else 'target'
+                raise LibraryError(f'Previous admission {location} failed verification: {exc}') from exc
             if exposed:
                 if retained_exists:
                     raise LibraryError('Unadmitted recovery target already exists')
@@ -209,6 +220,18 @@ class AdmissionRecovery(Publisher):
                 if target.parent.exists():
                     sync_dir(target.parent)
                 sync_dir(retained.parent)
+            if recovery_exists:
+                self.prepare_parent(previous)
+                # Persist any recreated parents before moving the catalogue owner's copy.
+                for parent in previous.parents:
+                    sync_dir(parent)
+                    if parent == self.root:
+                        break
+                rename_atomic(recovery, previous, private_root=self.root)
+                verify(previous, previous_manifest)
+            elif not exposed:
+                # The restore may have stopped before syncing its destination.
+                sync_dir(previous.parent)
         except (LibraryError, OSError) as exc:
             raise LibraryError(f"Cannot roll back admission journal {op['id']} ({op['phase']}): {exc}") from exc
         self.transition(op, 'interrupted')
