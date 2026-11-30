@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from library.admission import admission_path, eligible_asset, verify_admission
+from library.admission import admission_path, eligible_asset, settle_pending_classified, verify_admission
 from library.catalog import Catalog
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, sync_dir
@@ -96,6 +96,7 @@ class ExistingReaderCopies:
             raise LibraryError('Explicit selection requires two distinct asset SHA-256 values')
         if apply:
             with publication_lock(self.store.directory, self.root):
+                settle_pending_classified(self.store, self.root, self.operations)
                 return self.select(keep, hide, apply=True)
         return self.select(keep, hide, apply=False)
 
@@ -130,6 +131,7 @@ class ExistingReaderCopies:
     def restore(self, ident: str, *, apply: bool = False) -> dict[str, Any]:
         if apply:
             with publication_lock(self.store.directory, self.root):
+                settle_pending_classified(self.store, self.root, self.operations)
                 return self.restore_locked(ident, apply=True)
         return self.restore_locked(ident, apply=False)
 
@@ -163,8 +165,6 @@ class ExistingReaderCopies:
                     'source': str(source), 'target': str(target)}
         if not apply:
             return response
-        if self.operations.pending_classified():
-            raise LibraryError('Reconcile pending classified copies before selection')
         if not isinstance(state, WorkingState) or state.conflict is None:
             raise LibraryError('Reader selection requires scoped catalogue authority')
         self.store.verify_result(state.conflict)

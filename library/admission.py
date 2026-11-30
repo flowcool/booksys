@@ -1,6 +1,7 @@
 """Journaled work-level CBZ admission, independent of exact edition selection."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import html
 import json
@@ -13,10 +14,11 @@ import uuid
 import yaml
 
 from booksys_core.errors import ResultInputsChanged
+from library.catalog import Catalog
 from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
-from library.publication import Publisher, private_tree, publication_lock, rename_atomic, verify
+from library.publication import Capacity, Publisher, private_tree, publication_lock, rename_atomic, verify
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison
 from library.readers import sha256
 from library.transform import transform_archive
@@ -119,26 +121,15 @@ def verify_admission(operations: CopyOperations, key: str, admission: dict[str, 
         raise LibraryError('Reader copy differs from its committed operation')
 
 
-class AdmissionPublisher(Publisher):
+class AdmissionRecovery(Publisher):
+    """Read back retained admission journals without opening reception assets."""
+
     def target_path(self, relative: str) -> Path:
         return admission_path(self.root, relative)
 
     def prepare_parent(self, target: Path) -> None:
         for length in range(1, len(target.parent.relative_to(self.root).parts) + 1):
             (self.root.joinpath(*target.parent.relative_to(self.root).parts[:length])).mkdir(mode=0o700, exist_ok=True)
-
-    def load_operation(self, operation_id: str) -> dict[str, Any]:
-        if not re.fullmatch('[0-9a-f]{32}', operation_id):
-            raise LibraryError('Invalid admission operation ID')
-        value=self.operations.get(operation_id)
-        if value is None:
-            raise LibraryError('Admission operation authority unavailable')
-        if (value.get('schema') != 1 or value.get('id') != operation_id or value.get('kind') != 'admission'
-                or not re.fullmatch('[0-9a-f]{64}', str(value.get('asset', '')))
-                or set(value.get('manifest', {})) != {'book.cbz', 'fiche.md'}):
-            raise LibraryError('Invalid admission journal')
-        self.target_path(value['target'])
-        return value
 
     def commit(self, operation: dict[str, Any]) -> None:
         target = self.target_path(operation['target'])
@@ -175,6 +166,112 @@ class AdmissionPublisher(Publisher):
         if operation.get('reader_selection'):
             asset['reader_selection'] = operation['reader_selection']
         self._terminal(operation,self.store.prepare(state))
+
+    def reconcile_operation(self, op: dict[str, Any]) -> None:
+        target = self.target_path(op['target'])
+        if op['phase'] == 'interrupted':
+            return
+        if op['phase'] == 'committed':
+            current = (self.store.get('assets', op['asset']) or {}).get('admission', {})
+            if current.get('operation') == op['id']:
+                verify(target, op['manifest'])
+            return
+        if not target.exists() and op['phase'] in ('prepared', 'verified'):
+            if op.get('conflict'):
+                try:
+                    self.store.verify_result(op['conflict'])
+                except ResultInputsChanged:
+                    # Nothing was exposed. Preserve the old token and bytes;
+                    # a fresh operation must regenerate from current inputs.
+                    verify(self.staging / op['id'], op['manifest'])
+                    if target.exists():
+                        raise LibraryError('Admission target appeared during recovery')
+                    self.transition(op, 'interrupted')
+                    return
+            stage = self.staging / op['id']
+            verify(stage, op['manifest'])
+            self.prepare_parent(target)
+            private_tree(self.root)
+            self.capacity.check(self.root, 0)
+            rename_atomic(stage, target, private_root=self.root)
+        if target.exists():
+            self.commit(op)
+        elif op['phase'] == 'published':
+            raise LibraryError(f"Published admission target is missing for journal {op['id']}")
+        elif op['phase'] in ('intent', 'transforming'):
+            # The exposed destination is absent. Keep every operation-owned
+            # partial, retire this intent, and let domain retry accounting
+            # authorize a fresh conversion. Never reuse unverified output.
+            self.transition(op, 'interrupted')
+        else:
+            raise LibraryError('Interrupted admission requires recovery: ' + op['id'])
+
+
+def settle_pending_classified(store: Catalog, root: Path, operations: CopyOperations, *,
+                              capacity: Capacity | None = None) -> bool:
+    """Read back classified journals under the caller's lock before reusing a snapshot."""
+    pending = operations.pending_classified_records()
+    if not pending:
+        return False
+    # Commit recovered journals now. The caller can defer only its own result
+    # to the worker's task completion transaction.
+    recovery = AdmissionRecovery(store, root.resolve(), capacity=capacity)
+    failures: dict[str, Exception] = {}
+    for op in pending:
+        try:
+            recovery.operation_applies(op, op['asset'])
+            recovery.reconcile_operation(op)
+        except (LibraryError, OSError, KeyError, TypeError) as exc:
+            failures[op['id']] = exc
+    remaining = operations.pending_classified_records()
+    if remaining:
+        op = remaining[0]
+        failure = failures.get(op['id'])
+        reason = str(failure) if failure is not None else 'Publication readback is still pending'
+        raise ResultInputsChanged(
+            f"Classified admission journal {op['id']} ({op['phase']}): {reason}") from failure
+    return True
+
+
+class AdmissionPublisher(AdmissionRecovery):
+    def __init__(self, store: Catalog, reception: Path, root: Path, *, isolated: bool = False, lab: bool = False,
+                 capacity: Capacity | None = None,
+                 fault: Callable[[str, dict[str, Any]], None] = lambda *_: None,
+                 exclusive: bool = False, local_recovery: bool = False, prepared: list[Any] | None = None):
+        self.reception, self.isolated, self.local_recovery = reception.resolve(), isolated, local_recovery
+        resolved_root = root.resolve()
+        if local_recovery and store.backend() is None:
+            raise LibraryError('Local recovery requires scoped PostgreSQL authority')
+        if resolved_root.is_relative_to(self.reception) or self.reception.is_relative_to(resolved_root):
+            raise LibraryError('Library and reception must be disjoint')
+        if isolated and (resolved_root.is_relative_to(Path('/data/booksys')) or
+                         self.reception.is_relative_to(Path('/data/booksys'))):
+            raise LibraryError('Isolated mode refuses live Booksys data')
+        if lab:
+            from library.runtime import lab_preflight
+            if isolated:
+                raise LibraryError('Lab and isolated modes are mutually exclusive')
+            lab_preflight(reception, root, store.directory)
+        if not (isolated or lab) and not exclusive:
+            raise LibraryError('Runtime preflight must establish dedicated writer exclusivity')
+        super().__init__(store, resolved_root, capacity=capacity, fault=fault, prepared=prepared)
+
+    def resolve_origin(self, state: dict[str, Any], asset_id: str) -> Path:
+        from library.origins import resolve_asset
+        return resolve_asset(self.store, self.reception, state, asset_id)
+
+    def load_operation(self, operation_id: str) -> dict[str, Any]:
+        if not re.fullmatch('[0-9a-f]{32}', operation_id):
+            raise LibraryError('Invalid admission operation ID')
+        value=self.operations.get(operation_id)
+        if value is None:
+            raise LibraryError('Admission operation authority unavailable')
+        if (value.get('schema') != 1 or value.get('id') != operation_id or value.get('kind') != 'admission'
+                or not re.fullmatch('[0-9a-f]{64}', str(value.get('asset', '')))
+                or set(value.get('manifest', {})) != {'book.cbz', 'fiche.md'}):
+            raise LibraryError('Invalid admission journal')
+        self.target_path(value['target'])
+        return value
 
     def select_reader_copy(self, state: dict[str, Any], operation: dict[str, Any]) -> dict[str, Any] | None:
         key = operation['asset']
@@ -234,42 +331,7 @@ class AdmissionPublisher(Publisher):
         operations = (self.operations.records() if asset is None
                       else self.operations.for_asset(asset, self.operation_applies))
         for op in sorted(operations, key=lambda value: (value['phase'] == 'committed', value['created_at'])):
-            target = self.target_path(op['target'])
-            if op['phase'] == 'interrupted':
-                continue
-            if op['phase'] == 'committed':
-                current = (self.store.get('assets', op['asset']) or {}).get('admission', {})
-                if current.get('operation') == op['id']:
-                    verify(target, op['manifest'])
-                continue
-            if not target.exists() and op['phase'] in ('prepared', 'verified'):
-                if op.get('conflict'):
-                    from library.conflicts import ResultInputsChanged
-                    try:
-                        self.store.verify_result(op['conflict'])
-                    except ResultInputsChanged:
-                        # Nothing was exposed. Preserve the old token and bytes;
-                        # a fresh operation must regenerate from current inputs.
-                        verify(self.staging / op['id'], op['manifest'])
-                        if target.exists():
-                            raise LibraryError('Admission target appeared during recovery')
-                        self.transition(op, 'interrupted')
-                        continue
-                stage = self.staging / op['id']
-                verify(stage, op['manifest'])
-                self.prepare_parent(target)
-                private_tree(self.root)
-                self.capacity.check(self.root, 0)
-                rename_atomic(stage, target, private_root=self.root)
-            if target.exists():
-                self.commit(op)
-            elif op['phase'] in ('intent', 'transforming'):
-                # The exposed destination is absent. Keep every operation-owned
-                # partial, retire this intent, and let domain retry accounting
-                # authorize a fresh conversion. Never reuse unverified output.
-                self.transition(op, 'interrupted')
-            else:
-                raise LibraryError('Interrupted admission requires recovery: ' + op['id'])
+            self.reconcile_operation(op)
         entries = (self.store.records('assets') if asset is None
                    else [(asset, self.store.get('assets', asset) or {})])
         for key, entry in entries:
@@ -285,23 +347,25 @@ class AdmissionPublisher(Publisher):
             self.reconcile(locked=True, asset=key if self.local_recovery else None)
             if self.prepared:
                 return dict(self.prepared[-1].completions[-1].value)
-            state = self.store.result_set('admit', {'assets': [key]})
-            if not eligible(state, key):
-                raise LibraryError('Asset is not eligible for work admission')
-            asset = state['assets'][key]
-            desired = current_projection(state, key, self.store.directory)
-            if expected_signature is not None and desired['signature'] != expected_signature:
-                raise ResultInputsChanged('Copy inputs changed after discovery')
-            current = asset.get('admission')
-            if current and current['signature'] == desired['signature']:
-                return self.load_operation(current['operation'])
-            selection: dict[str, Any] = asset.get('reader_selection', {})
-            if selection.get('signature') == desired['signature'] and selection.get('duplicate_of'):
-                return selection
+            while True:
+                state = self.store.result_set('admit', {'assets': [key]})
+                if not eligible(state, key):
+                    raise LibraryError('Asset is not eligible for work admission')
+                asset = state['assets'][key]
+                desired = current_projection(state, key, self.store.directory)
+                if expected_signature is not None and desired['signature'] != expected_signature:
+                    raise ResultInputsChanged('Copy inputs changed after discovery')
+                current = asset.get('admission')
+                if current and current['signature'] == desired['signature']:
+                    return self.load_operation(current['operation'])
+                selection: dict[str, Any] = asset.get('reader_selection', {})
+                if selection.get('signature') == desired['signature'] and selection.get('duplicate_of'):
+                    return selection
+                if desired['status'] != 'classified' or not settle_pending_classified(
+                        self.store, self.root, self.operations, capacity=self.capacity):
+                    break
             compare = (not current or current['status'] == 'holding') and desired['status'] == 'classified'
             compare = compare and bool(identity(asset))
-            if compare and self.operations.pending_classified():
-                raise ResultInputsChanged('Another classified copy has pending publication readback')
             source = self.resolve_origin(state, key)
             target = self.target_path(desired['target'])
             if target.exists():

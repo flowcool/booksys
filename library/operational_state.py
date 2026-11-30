@@ -482,12 +482,15 @@ class CopyOperations:
             result: dict[str,Any] | None=decode(row[0]) if row else None
             return result
 
-    def pending_classified(self) -> bool:
+    def pending_classified_records(self) -> list[dict[str, Any]]:
+        """Read only classified journals that may still need publication recovery."""
         with self._database.connection() as db:
-            return db.execute("""
-                SELECT 1 FROM copy_operations WHERE namespace=%s AND status='classified'
-                    AND phase IN ('prepared','verified','published') LIMIT 1
-                """, (self.namespace,)).fetchone() is not None
+            rows = operational_records(db, 'copy_operations', '''
+                WHERE namespace=%s AND status='classified'
+                    AND phase IN ('transforming','prepared','verified','published')
+                ORDER BY created_at, id
+                ''', (self.namespace,))
+            return [row[-1] for row in rows]
 
     def has_nonterminal(self) -> bool:
         with self._database.connection() as db:
