@@ -131,7 +131,7 @@ class AdmissionRecovery(Publisher):
         for length in range(1, len(target.parent.relative_to(self.root).parts) + 1):
             (self.root.joinpath(*target.parent.relative_to(self.root).parts[:length])).mkdir(mode=0o700, exist_ok=True)
 
-    def commit(self, operation: dict[str, Any]) -> None:
+    def commit(self, operation: dict[str, Any], *, recover_stale: bool = False) -> None:
         target = self.target_path(operation['target'])
         verify(target, operation['manifest'])
         state = self.store.working_set('admit', {'assets': [operation['asset']]})
@@ -140,7 +140,13 @@ class AdmissionRecovery(Publisher):
             self.transition(operation, 'committed')
             return
         if operation.get('conflict'):
-            self.store.verify_result(operation['conflict'])
+            try:
+                self.store.verify_result(operation['conflict'])
+            except ResultInputsChanged:
+                if not recover_stale:
+                    raise
+                self._interrupt_published(operation, target)
+                return
             from library.primitives import WorkingState
             if not isinstance(state, WorkingState):
                 raise LibraryError('Scoped operation requires PostgreSQL working set')
@@ -166,6 +172,46 @@ class AdmissionRecovery(Publisher):
         if operation.get('reader_selection'):
             asset['reader_selection'] = operation['reader_selection']
         self._terminal(operation,self.store.prepare(state))
+
+    def _interrupt_published(self, op: dict[str, Any], target: Path) -> None:
+        try:
+            if not re.fullmatch('[0-9a-f]{32}', op['id']):
+                raise LibraryError('Invalid admission operation ID')
+            # The commit path reserves .recovery/<id> for the previous copy.
+            retained = self.recovery / (op['id'] + '-unadmitted')
+            exposed = target.exists()
+            retained_exists = retained.exists() or retained.is_symlink()
+            if not exposed and not retained_exists:
+                raise LibraryError('Published admission target is missing')
+            current = (self.store.get('assets', op['asset']) or {}).get('admission')
+            if current != op['previous']:
+                raise LibraryError('Admission ownership changed')
+            if not current:
+                raise LibraryError('Previous admission is missing')
+            if current['operation'] == op['id']:
+                raise LibraryError('Catalogue already owns the published admission')
+            previous = self.target_path(current['target'])
+            if previous == target:
+                raise LibraryError('Previous admission owns the published target')
+            if not previous.exists():
+                raise LibraryError('Previous admission target is missing')
+            try:
+                verify(previous, current['manifest'])
+            except (LibraryError, OSError) as exc:
+                raise LibraryError(f'Previous admission target failed verification: {exc}') from exc
+            if exposed:
+                if retained_exists:
+                    raise LibraryError('Unadmitted recovery target already exists')
+                rename_atomic(target, retained, private_root=self.root)
+            verify(retained, op['manifest'])
+            if not exposed:
+                # The earlier rename may have stopped before syncing the directories.
+                if target.parent.exists():
+                    sync_dir(target.parent)
+                sync_dir(retained.parent)
+        except (LibraryError, OSError) as exc:
+            raise LibraryError(f"Cannot roll back admission journal {op['id']} ({op['phase']}): {exc}") from exc
+        self.transition(op, 'interrupted')
 
     def reconcile_operation(self, op: dict[str, Any]) -> None:
         target = self.target_path(op['target'])
@@ -194,8 +240,12 @@ class AdmissionRecovery(Publisher):
             private_tree(self.root)
             self.capacity.check(self.root, 0)
             rename_atomic(stage, target, private_root=self.root)
+        recover_stale = (op['phase'] == 'published' and op.get('status') == 'classified'
+                         and bool(op.get('conflict')))
         if target.exists():
-            self.commit(op)
+            self.commit(op, recover_stale=recover_stale)
+        elif recover_stale:
+            self._interrupt_published(op, target)
         elif op['phase'] == 'published':
             raise LibraryError(f"Published admission target is missing for journal {op['id']}")
         elif op['phase'] in ('intent', 'transforming'):
