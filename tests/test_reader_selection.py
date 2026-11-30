@@ -11,13 +11,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from booksys_core.errors import ResultInputsChanged
 from library.admission import AdmissionPublisher
 from library.cli import main, parser, run
+from library.existing_reader_copies import ExistingReaderCopies
 from library.intake import receive
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError
 from library.projection import operator_row
 from library.readers import sha256
+from test_library_bundles import comic, inputs as bundle_inputs
 from test_library_intake import SOURCE
 from test_library_publish import setup_library
 from test_library_readers import image_bytes, rar_bytes
@@ -62,6 +65,128 @@ class ReaderSelectionTests(unittest.TestCase):
         if edition:
             asset['edition'] = edition
         store.save(state, expected=state['revision'])
+
+    def strand_copy(self, publisher, key, phase):
+        def crash(at, operation):
+            if at == phase:
+                raise RuntimeError('publication interrupted')
+        writer = AdmissionPublisher(publisher.store, publisher.reception, publisher.root,
+                                    isolated=True, local_recovery=True, fault=crash)
+        with self.assertRaisesRegex(RuntimeError, 'publication interrupted'):
+            writer.publish_asset(key)
+        operation, = writer.operations.for_asset(key, writer.operation_applies)
+        self.assertEqual(operation['phase'], phase)
+        return operation
+
+    def test_new_classified_copy_commits_prior_readback_before_preparing_its_own(self):
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()])
+        work = {'series': 'Messalina', 'number': 5, 'title': 'Le cinquième tome'}
+        self.identify(store, first, work, '240926')
+        self.identify(store, second, work, '240926')
+        stranded = self.strand_copy(publisher, first, 'published')
+        prepared = []
+        worker = AdmissionPublisher(store, reception, publisher.root, isolated=True,
+                                    local_recovery=True, prepared=prepared)
+        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')):
+            selected = worker.publish_asset(second)
+
+        self.assertEqual(worker.operations.get(stranded['id'])['phase'], 'committed')
+        self.assertEqual(store.get('assets', first)['admission']['operation'], stranded['id'])
+        self.assertEqual(selected['duplicate_of'], first)
+        result, = prepared
+        completion, = result.completions
+        self.assertEqual(completion.value['asset'], second)
+
+    def test_new_classified_copy_interrupts_unexposed_classified_transform(self):
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()])
+        self.identify(store, first, {'title': 'First work'})
+        self.identify(store, second, {'title': 'Second work'})
+        stranded = self.strand_copy(publisher, first, 'transforming')
+        worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')):
+            new = worker.publish_asset(second)
+
+        self.assertEqual(worker.operations.get(stranded['id']), {**stranded, 'phase': 'interrupted'})
+        self.assertFalse((publisher.root / stranded['target']).exists())
+        self.assertTrue((publisher.staging / (stranded['id'] + '-transform')).is_dir())
+        self.assertEqual(new['phase'], 'committed')
+
+    def test_classified_copy_refreshes_shared_bundle_inputs_after_recovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            work = root / 'work'
+            work.mkdir()
+            book = comic()
+            reception, _, captured, journal, queue = bundle_inputs(root, [
+                ('first.cbz', book), ('second.cbz', book + b'\n'),
+            ])
+            store = create_catalog(self, root / 'state')
+            with patch('library.decode.WORK_ROOT', str(work)):
+                state = receive(store, reception, captured, journal, queue, stable_seconds=.01)
+                store.save(state, expected=state['revision'])
+                first, second = state['assets']
+                self.identify(store, first, {'title': 'First work'})
+                self.identify(store, second, {'title': 'Second work'})
+                worker = AdmissionPublisher(store, reception, root / 'library', isolated=True, local_recovery=True)
+                stranded = self.strand_copy(worker, first, 'published')
+                new = worker.publish_asset(second)
+
+            self.assertEqual(worker.operations.get(stranded['id'])['phase'], 'committed')
+            self.assertEqual(new['phase'], 'committed')
+
+    def test_unsettled_classified_readback_reports_journal_phase_and_cause(self):
+        for damage, reason in (('missing', 'Published admission target is missing'),
+                               ('drifted', 'Managed file drift')):
+            with self.subTest(damage=damage):
+                store, reception, first, publisher = self.copies()
+                second = self.add_copy(store, reception, 2, [image_bytes()])
+                self.identify(store, first, {'title': 'First work'})
+                self.identify(store, second, {'title': 'Second work'})
+                stranded = self.strand_copy(publisher, first, 'published')
+                target = publisher.root / stranded['target']
+                if damage == 'missing':
+                    target.rename(publisher.recovery / stranded['id'])
+                else:
+                    (target / 'fiche.md').write_text('changed')
+                worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+                with self.assertRaisesRegex(ResultInputsChanged, rf"{stranded['id']} \(published\): {reason}"):
+                    worker.publish_asset(second)
+                self.assertEqual(worker.operations.get(stranded['id']), stranded)
+                self.assertEqual(worker.operations.for_asset(second, worker.operation_applies), [])
+
+    def test_classified_copy_without_pending_classified_journal_skips_full_read(self):
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()])
+        self.identify(store, second, {'title': 'Second work'})
+        holding = self.strand_copy(publisher, first, 'transforming')
+        worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')) as records:
+            self.assertEqual(worker.publish_asset(second)['phase'], 'committed')
+
+        records.assert_not_called()
+        self.assertEqual(worker.operations.get(holding['id']), holding)
+
+    def test_existing_selection_settles_classified_journal_on_apply_only(self):
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()])
+        third = self.add_copy(store, reception, 3, [image_bytes()])
+        work = {'series': 'Gaston', 'number': 23, 'title': 'Des boum et des paf'}
+        self.identify(store, first, work, '543574')
+        self.identify(store, second, {**work, 'number': 22}, '543573')
+        self.identify(store, third, {'title': 'Another work'})
+        publisher.publish_asset(first)
+        publisher.publish_asset(second)
+        self.identify(store, second, work, '543574')
+        stranded = self.strand_copy(publisher, third, 'published')
+
+        selection = ExistingReaderCopies(store, publisher.root)
+        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')):
+            self.assertEqual(selection.pair(first, second)['status'], 'dry-run')
+            self.assertEqual(publisher.operations.get(stranded['id'])['phase'], 'published')
+            self.assertEqual(selection.pair(first, second, apply=True)['status'], 'retained')
+        self.assertEqual(publisher.operations.get(stranded['id'])['phase'], 'committed')
 
     def test_equal_pages_keep_the_exposed_reader_copy_and_both_origins(self):
         store, reception, first, publisher = self.copies()

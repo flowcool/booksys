@@ -127,29 +127,13 @@ class Capacity:
 
 
 class Publisher:
-    def __init__(self, store: Catalog, reception: Path, root: Path, *, isolated: bool = False, lab: bool = False,
-                 capacity: Capacity | None = None,
+    def __init__(self, store: Catalog, resolved_root: Path, *, capacity: Capacity | None = None,
                  fault: Callable[[str, dict[str, Any]], None] = lambda *_: None,
-                 exclusive: bool = False, local_recovery: bool = False, prepared: list[Any] | None = None):
-        self.store, self.reception, self.root = store, reception.resolve(), root.resolve()
-        self.isolated, self.capacity, self.fault = isolated, capacity or Capacity(), fault
-        self.local_recovery = local_recovery
+                 prepared: list[Any] | None = None):
+        self.store, self.root = store, resolved_root
+        self.capacity, self.fault = capacity or Capacity(), fault
         self.prepared=prepared
         self.completion_task: Any=None
-        if local_recovery and store.backend() is None:
-            raise LibraryError('Local recovery requires scoped PostgreSQL authority')
-        if self.root.is_relative_to(self.reception) or self.reception.is_relative_to(self.root):
-            raise LibraryError('Library and reception must be disjoint')
-        if isolated and (self.root.is_relative_to(Path('/data/booksys')) or
-                         self.reception.is_relative_to(Path('/data/booksys'))):
-            raise LibraryError('Isolated mode refuses live Booksys data')
-        if lab:
-            from library.runtime import lab_preflight
-            if isolated:
-                raise LibraryError('Lab and isolated modes are mutually exclusive')
-            lab_preflight(reception, root, store.directory)
-        if not (isolated or lab) and not exclusive:
-            raise LibraryError('Runtime preflight must establish dedicated writer exclusivity')
         self.staging, self.recovery = (self.root / name for name in ('.staging', '.recovery'))
         self.journals = store.directory / 'library-admission-operations'
         from library.operational_state import CopyOperations
@@ -213,10 +197,6 @@ class Publisher:
                     sync_dir(self.staging)
             self.transition(operation, 'capacity_aborted')
             raise
-
-    def resolve_origin(self, state: dict[str, Any], asset_id: str) -> Path:
-        from library.origins import resolve_asset
-        return resolve_asset(self.store, self.reception, state, asset_id)
 
     def operation_applies(self, operation: dict[str, Any], asset: str) -> bool:
         """Validate ownership even when skipping a known unrelated operation."""
