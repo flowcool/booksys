@@ -86,3 +86,29 @@ class NameTests(unittest.TestCase):
                       'Series T01 T02', 'Series T01: T02', 'Series_2024_01'):
             with self.subTest(label=label):
                 self.assertEqual(parse_name(label), {})
+
+    def test_release_style_numbered_names(self):
+        for label, series, number in [
+                ('Leviathan_03.cbz', 'Leviathan', '3'),
+                ('Out There 05_Cliffhanger Semic@BD_Fr.cbz', 'Out There', '5'),
+                ('Sawako T07 (Karuho SHIINA) [eBook officiel FR][933].cbz', 'Sawako', '7'),
+                ('Sounds of Life T01 (Amu) (2023) [Digital-1920u] [Manga FR] (PapriKa ).cbz', 'Sounds of Life', '1'),
+                ('Hunter.X.Hunter.(T40).(TOGASHI).(2026).[Digital-1350].(Officiel).[CBZ].FR-NoFace.cbz',
+                 'Hunter X Hunter', '40'),
+                ('Anima Tome 02 Natsumi MUKAI SCAN.cbz', 'Anima', '2'),
+                ('IRO - Tome 07 Three-18 Die Kisse Der Boeys@BD_fr.cbz', 'IRO', '7'),
+                ('Dragonboule.Tome 01.cbz', 'Dragonboule', '1'),
+                ('Les 7 Vies 03@BD.cbz', 'Les 7 Vies', '3')]:
+            fields = parse_name(label)
+            self.assertEqual((fields.get('series'), fields.get('number'), 'title' in fields),
+                             (series, number, False), label)
+        self.assertEqual(parse_name('Chambre 121 - L\'intégrale@BD_fr.cbz'),
+                         {'title': 'Chambre 121', 'integral': True})
+
+    def test_release_style_abstentions(self):
+        for label in ('Une.fête.sans.fin.Robic.2026.fr.[CBZ]-beastieboy.cbz',
+                      'Naruto T57-58 (2020) [FR].cbz', 'Naruto Tomes 1 a 3 [FR].cbz',
+                      'Bleach Ch.0027 [FR].cbz', 'Bleach Chapitre 14.cbz',
+                      'Series HS03 [FR].cbz', 'Pack Series 05.cbz', 'Series 05 + Series 06.cbz',
+                      'Some Title [FR]@BD.cbz'):
+            self.assertEqual(parse_name(label), {}, label)

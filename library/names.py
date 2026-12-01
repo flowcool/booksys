@@ -12,7 +12,7 @@ from typing import Any
 
 from library._vendor.comictagger_filenameparser import FileNameParser
 
-METHOD = 'comictagger-fa11a345-legacy-french-shapes-5'
+METHOD = 'comictagger-fa11a345-legacy-french-shapes-6'
 
 
 def is_volume_title(value: str) -> bool:
@@ -20,7 +20,7 @@ def is_volume_title(value: str) -> bool:
     return re.fullmatch(r'(?:Tome|Volume|Vol|T)\.?\s*\d+|#\s*\d+', value.strip(), re.I) is not None
 
 
-def parse_name(value: str) -> dict[str, Any]:
+def _parse_primary(value: str) -> dict[str, Any]:
     name = PurePosixPath(value).name
     name = re.sub(r'\.(?:pdf|cbr|cbz)$', '', name, flags=re.I).strip()
     encoded = '_' in name or bool(re.search(r'@BD[_ ]Fr$', name, re.I))
@@ -41,7 +41,7 @@ def parse_name(value: str) -> dict[str, Any]:
             r'\b(?:tomes|volumes|best\s+of|pages?|pack|collection)\b|\d\s*[-–]\s*\d|\+', name, re.I)):
         return {}
     name = re.sub(r'\s*\[(?:PDF|CBR|CBZ|FRENCH|HD|SCAN)[^]]*\]\s*', ' ', name, flags=re.I).strip()
-    integral = re.fullmatch(r'(.+?)\s+[-–]\s+Int[ée]grale', name, re.I)
+    integral = re.fullmatch(r'(.+?)\s+[-–]\s+(?:L[\'’]\s*)?Int[ée]grale', name, re.I)
     if integral:
         return {'title': integral[1].strip(), 'integral': True}
     repeated = re.fullmatch(r'(.+?)\s+[-–]\s+(\d{1,3})\.\s*(?:Tome|Volume)\s+(\d{1,3})', name, re.I)
@@ -82,4 +82,69 @@ def parse_name(value: str) -> dict[str, Any]:
             result.update(title=suffix[1], title_suffix_hint=suffix[2], raw_title=title)
         else:
             result['title'] = title
+    return result
+
+
+def parse_name(value: str) -> dict[str, Any]:
+    """Qualified shapes first; numbered release-style labels only when they abstain."""
+    result = _parse_primary(value)
+    if result:
+        return result
+    name = PurePosixPath(value).name
+    name = re.sub(r'\.(?:pdf|cbr|cbz)$', '', name, flags=re.I).strip()
+    tagged = re.sub(r'@[A-Za-z_]+$', '', name).strip()
+    encoded = '_' in name or tagged != name
+    name = re.sub(r'^zz(?=[a-zÀ-ÿ])', '', tagged, flags=re.I)
+    if ' ' not in name and name.count('.') >= 2:
+        name = name.replace('.', ' ')
+    return _release_shape(name, encoded)
+
+
+_NOISE = re.compile(
+    r'(?:FRENCH|FR|VF|VFF|CBZ|CBR|PDF|HYBRID|COMIC|EBOOK|SCAN|DIGITAL|(?:19|20)\d{2}|(?:eBook|FR)-\S+|-\S+)',
+    re.I)
+_REJECT = re.compile(
+    r'\b(?:tomes|volumes|best\s+of|pages?|pack|collection|chapitres?|chapters?)\b'
+    r'|\bch\.?\s*\d|\bHS\s*\d|#\s*\d|^C\d{2,3}\b|\d\s*[-–&]\s*T?\d|\+|\bT\d+\b.*\bT\d+\b', re.I)
+
+
+def _release_shape(original: str, encoded: bool) -> dict[str, Any]:
+    """Numbered release-style labels: tags, bracket groups and trailing free text.
+
+    Only an explicit tome marker, or a bare number in an underscore or channel-tagged label
+    (ending it, or preceding an underscore-separated title), anchors an album. Bare titles and ranges abstain.
+    """
+    if re.search(r'[-–]\s*\d{1,3}\.\s*(?:Tome|Volume)\s+\d', original, re.I):
+        return {}
+    text = re.sub(r'\[[^]]*\]', ' ', original)
+    text = re.sub(r'\(\s*((?:T(?:ome)?|Vol(?:ume)?)\.?\s*\d{1,3})\s*\)', r' \1 ', text, flags=re.I)
+    text = re.sub(r'\([^)]*\)', ' ', text)
+    text = ' '.join(text.split())
+    plain = text.replace('_', ' ')
+    if not text or len(text) > 500 or _REJECT.search(plain) or re.search(r'Int[ée]grale', plain, re.I):
+        return {}
+    tome = re.fullmatch(r'(.+?)(?:\s+(?:[-–]\s+)?|\.\s*)(?:T(?:ome)?|Vol(?:ume)?)\.?\s*(\d{1,3})(?:\s+(.*))?', plain, re.I)
+    if tome:
+        series, number, rest = tome[1], tome[2], tome[3] or ''
+        title = re.fullmatch(r'[-–]\s+(.+)', rest)
+        title_text = title[1].strip() if title else None
+    else:
+        # Bare number: trailing release noise is dropped, underscores keep the title apart.
+        tokens = text.split(' ')
+        while len(tokens) > 1 and _NOISE.fullmatch(tokens[-1]):
+            tokens.pop()
+        bare = re.fullmatch(r'(.+?)[ _]+(\d{1,3})(?:_+.*)?', ' '.join(tokens))
+        if not encoded or not bare or bare[1][-1].isdigit() or bare[1].strip(' _-–') != bare[1].strip() or re.search(r'[-–]\s*$', bare[1]):
+            return {}
+        series, number, title_text = bare[1].replace('_', ' '), bare[2], None
+    series = ' '.join(series.replace('_', ' ').split())
+    if not series or re.search(r'Int[ée]grale', series, re.I) or _REJECT.search(series):
+        return {}
+    parser = FileNameParser()
+    parser.parse_filename(series + ' #' + number + '.cbz')
+    if not parser.series or not parser.issue:
+        return {}
+    result: dict[str, Any] = {'series': parser.series, 'number': parser.issue}
+    if title_text:
+        result['title'] = title_text
     return result
