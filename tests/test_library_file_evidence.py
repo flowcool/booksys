@@ -9,7 +9,12 @@ from unittest.mock import Mock, patch
 from library.evidence_stage import collect, execute, obligation, waiting_for_evidence
 from library.file_evidence import VisionReader, printed_evidence
 from library.file_pages import BARCODE_METHOD
+from library.primitives import empty
 from library.stage_model import Task, instant
+from library.stage_tasks import StageTasks
+from library.work_actor import WorkActor
+from library.work_stages import work_items_for
+from postgres_fixture import create_catalog
 
 
 class FileEvidenceTests(unittest.TestCase):
@@ -115,7 +120,7 @@ class EvidenceStageTests(unittest.TestCase):
 
     def add_asset(self, key, *, arrival=False):
         self.assets[key] = {
-            'sha256': key, 'status': 'validated', 'format': 'cbz', 'pages': 3, 'origins': ['origin'],
+            'sha256': key, 'size': 1, 'status': 'validated', 'format': 'cbz', 'pages': 3, 'origins': ['origin'],
             'work_result': {'status': 'review'},
             'barcode': {'asset_sha256': key, 'codes': [], 'method': BARCODE_METHOD,
                         'scanned_at': instant(self.now - timedelta(days=0 if arrival else 1))},
@@ -162,6 +167,92 @@ class EvidenceStageTests(unittest.TestCase):
         if commit and result.prepared:
             self.assets = result.prepared['assets']
         return result
+
+    def use_store(self):
+        self.enterContext(patch.dict('os.environ', {'BOOKSYS_WORK_STAGES': 'evidence,metadata,copies'}))
+        state = empty()
+        state['assets'] = self.assets
+        for index, (key, asset) in enumerate(self.assets.items(), 1):
+            origin = f'origin-{index}'
+            asset['origins'] = [origin]
+            state['origins'][origin] = {'source': 'fixture', 'pid': 1, 'fid': index,
+                'path': f'{origin}.cbz', 'sha256': key, 'availability': 'validated'}
+        self.catalog = create_catalog(self, self.root, state)
+        store = self.catalog.backend()
+        self.tasks = StageTasks(store)
+        StageTasks.upgrade(store)
+        self.work = work_items_for(store._database)
+        self.addCleanup(self.work.close)
+        return WorkActor(store, self.work, 'evidence',
+                         lambda task, now: execute(self.catalog, self.root, task, now))
+
+    def discover(self, key, now):
+        pending = obligation(self.catalog.get('assets', key), key, now)
+        self.assertIsNotNone(pending)
+        self.tasks.discover(pending, now=now)
+        return pending.source
+
+    def test_evidence_routes_commit_printed_evidence_and_finish_the_claim(self):
+        backfill, new, barcode = (letter * 64 for letter in 'abc')
+        self.add_asset(backfill)
+        self.add_asset(new, arrival=True)
+        self.add_asset(barcode)
+        self.assets[barcode]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Asterix', 'number': '19', 'title': 'Le devin',
+        }}
+        for key in (backfill, barcode):
+            self.assets[key]['barcode']['codes'] = [
+                {'ean': '9780306406157', 'isbn': '9780306406157', 'page': 1, 'member': '1.jpg'},
+            ]
+        self.sync.side_effect = None
+        self.sync.return_value = (200, json.dumps(self.reply()).encode())
+        actor = self.use_store()
+        for key, route, printed in ((backfill, 'backfill', 'ISBN 9780306406157'),
+                                    (new, 'new', 'Asterix\nLe devin'),
+                                    (barcode, 'barcode', 'ISBN 9780306406157')):
+            with self.subTest(route=route):
+                self.assertEqual(self.discover(key, self.now), route)
+                outcome = actor.step(now=self.now)
+                events = self.work.events('evidence', key)
+                self.assertEqual(outcome, 'done', events[0][3])
+                self.assertEqual(events[0][2], 'done')
+                record = self.catalog.get('assets', key)
+                self.assertEqual(record['file_evidence']['priority'], route)
+                self.assertEqual(record['printed']['pages'][0]['text'], printed)
+        self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 3}})
+        self.sync.assert_called_once()
+        self.batch.assert_not_called()
+
+    def test_batch_results_commit_three_members_and_allow_the_next_batch(self):
+        members = [letter * 64 for letter in 'abc']
+        next_member = 'd' * 64
+        for key in [*members, next_member]:
+            self.add_asset(key)
+        actor = self.use_store()
+        for key in members:
+            self.assertEqual(self.discover(key, self.now), 'backfill')
+            self.assertEqual(actor.step(now=self.now), 'defer')
+        self.assertEqual(actor.step(now=self.now + timedelta(seconds=30)), 'defer')
+        self.assertEqual([request['custom_id'] for request in self.requests], [f'{key}:1' for key in members])
+        poll_at = self.now + timedelta(seconds=90)
+        for _ in members:
+            self.assertEqual(actor.step(now=poll_at), 'done')
+        self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 3}})
+        batch_file = self.root / 'mistral-batch.json'
+        receipt = json.loads(batch_file.read_text())['id']
+        for key in members:
+            asset = self.catalog.get('assets', key)
+            self.assertEqual(asset['file_evidence']['batch_receipt'], receipt)
+            self.assertEqual(asset['printed']['pages'][0]['text'], f'Asterix\n{key}')
+
+        self.discover(next_member, poll_at)
+        self.assertEqual(actor.step(now=poll_at), 'defer')
+        next_batch = json.loads(batch_file.read_text())
+        self.assertNotEqual(next_batch['id'], receipt)
+        self.assertEqual(next_batch['phase'], 'collecting')
+        self.assertEqual(list(next_batch['members']), [next_member])
+        self.assertEqual(self.batch.call_count, 4)
+        self.sync.assert_not_called()
 
     def test_retained_assets_share_one_job_and_cache_results_by_asset(self):
         for key in ('asset-a', 'asset-b'):
