@@ -44,4 +44,4 @@ RUN printf 'deb http://deb.debian.org/debian trixie non-free\n' > /etc/apt/sourc
 USER 1000:1000
 
 FROM application AS launcher
-COPY --from=docker:29-cli@sha256:2357639ad1ea7d0194134bf3292622fd4e562483966ed674e5d7c945b5f3b28d /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
