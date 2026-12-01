@@ -121,24 +121,7 @@ The running implementation is not evidence that this accepted change is delivere
     chapter folders. Do not split volumes. Keep the source and publish a CBZ copy.
     Bundles of complete PDF, CBZ and CBR files use the bundle rules. Nested containers
     and misleading suffixes remain subject to the existing checks.
-16. Evidence prepared at intake (operator decision, 1 December 2026).
-    Prepare evidence for every new asset and backfill existing assets, unresolved
-    first. Keep the original file and its name unchanged. Store a clean label
-    from the filename and captured source (pyLoad link title or Telegram caption).
-    Record the source and method version.
-    Limit page reads to the first two and last three pages. Decode EAN-13
-    barcodes at intake. If no barcode yields a valid ISBN, read printed text
-    with OCR or a vision reader, selected by a measured gate.
-    Store the label, printed text, codes and their page references in the
-    central store. Key the evidence by asset hash and method version.
-    A printed series or title line from the first two pages may supply a search
-    query. Use these queries only to find candidates. Apply the existing exact
-    concordance, printed title with creator, R3, cover confirmation and printed
-    ISBN rules. A BnF result alone never identifies a `BD_X18` asset.
-    Keep the asset in review if valid ISBNs point to different works.
-    Write only confirmed derived fields to ComicInfo. A method version change
-    requeues unresolved assets under rule 11. Keep accepted identities.
-17. Author and title labels (2026-12-01, coordinator decision under Florent's
+16. Author and title labels (2026-12-01, coordinator decision under Florent's
     delegation). Use this rule when the file has no series and number proof or
     reliable title proof. Read a possible author from `Author - Title`,
     `Title - Author`, `Title (Author)`, `[Author] Title` or `Title_Author`.
@@ -150,6 +133,24 @@ The running implementation is not evidence that this accepted change is delivere
     and the evidence. Keep creator-only and cover-only results in review with
     distinct reason codes. Keep the existing rules for bare titles and numbered
     labels.
+17. Evidence prepared at intake (operator decision, 1 December 2026).
+    Prepare evidence for every new asset and backfill existing assets, unresolved
+    first. Keep the original file and its name unchanged. Keep the captured
+    source (pyLoad link title or Telegram caption). Derive the clean label on
+    read, so a parser change applies at once.
+    Limit page reads to the first two and last three pages. Decode EAN-13
+    barcodes at intake. If no barcode yields a valid ISBN, read printed text
+    with OCR or a vision reader, selected by a measured gate.
+    Store the printed text, codes and their page references in the
+    central store. Key the evidence by asset hash and method version.
+    A printed series or title line from the first two pages may supply a search
+    query. Use these queries only to find candidates. Apply the existing exact
+    concordance, printed title with creator, R3, cover confirmation and printed
+    ISBN rules. A BnF result alone never identifies a `BD_X18` asset.
+    Keep the asset in review if valid ISBNs point to different works.
+    A failed or unavailable reader never blocks metadata.
+    Write only confirmed derived fields to ComicInfo. A method version change
+    requeues unresolved assets under rule 11. Keep accepted identities.
 
 ## Metadata and provenance
 

@@ -49,7 +49,7 @@ chapter folders. Intake records multiple volume groups as pending for review.
 Archives of complete PDF, CBZ or CBR files go through bundle intake. The copies
 stage publishes CBZ and keeps the original bytes in reception.
 
-Decision 16 sets the identification path to `intake` → `evidence` → `metadata`.
+Decision 17 sets the identification path to `intake` → `evidence` → `metadata`.
 Intake captures source information and decodes barcodes. If no barcode yields a
 valid ISBN, the evidence stage reads printed text. The central store keeps
 printed text, codes and page references by asset hash and method version.
