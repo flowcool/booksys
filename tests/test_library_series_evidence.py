@@ -86,17 +86,22 @@ class SeriesEvidenceTests(unittest.TestCase):
         item['printed']['pages'][0]['fields'].update(title=None, authors=['Kelly'], publisher='Marvel')
         record = {**RECORD, 'series': 'Example Comic', 'title': 'Second Run', 'number': '2',
                   'authors': ['Zeb Wells'], 'publisher': 'Panini Comics', 'isbns': []}
-        decision = decide(item, ['Example Comic T02.cbz'], [record], family='Comics')
+        decision = decide(item, ['Example Comic T02.cbz'], [record], family='BD')
         self.assertEqual(decision['status'], 'review')
         self.assertEqual(decision['reason_code'], 'series_proof_conflict')
 
-    def test_comics_issue_does_not_match_another_editions_bound_volume(self):
-        item = asset('10', '10', series='Example Comic')
-        for page in item['printed']['pages']:
-            page['fields'].update(title=None, authors=['Jane Artist'], publisher='Original Imprint')
-        record = {**RECORD, 'series': 'Example Comic', 'title': 'Collected Stories', 'number': '2',
-                  'authors': ['Jane Artist'], 'publisher': 'Reprint Imprint', 'isbns': []}
-        self.assertEqual(decide(item, ['Example Comic T10.cbz'], [record], family='Comics')['status'], 'review')
+    def test_us_comics_remain_in_review_even_with_exact_edition_proof(self):
+        item = asset('19', '19', code=ISBN)
+        proven = decide(item, [], [RECORD], family='BD')
+        self.assertEqual(proven['status'], 'series_identified')
+        self.assertEqual(decide(item, [], [RECORD], family='Comics')['status'], 'review')
+
+        item['origins'] = ['us', 'bd']
+        item['work_result'] = {'status': 'review', 'work': {}}
+        state = {'assets': {ASSET: item}, 'origins': {'us': {'family': 'Comics'}, 'bd': {'family': 'BD'}}}
+        with patch.dict(os.environ, {'BOOKSYS_SERIES_IDENTIFIED': '1'}):
+            apply(state, ASSET, None, previous={**proven, 'work': {**proven['work'], 'family': 'Comics'}})
+        self.assertEqual(item['work_result'], {'status': 'review', 'work': {}})
 
     def test_conflicting_valid_isbns_and_unproven_standalone_stay_in_review(self):
         item = asset(None, None, code=ISBN)

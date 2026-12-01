@@ -155,6 +155,8 @@ The running implementation is not evidence that this accepted change is delivere
     Use the status "series identified" when the series and volume are proven
     and album identification is still open. Keep this status separate from
     "identified" and "À identifier".
+    Keep unresolved US comics in review. Different runs can reuse the same
+    issue number. Continue album identification under the existing rules.
     Confirm the series with a reading of the printed page and a concordant
     catalogue record. A BnF result alone never qualifies a `BD_X18` asset.
     Use at least one of these checks to prove the volume:

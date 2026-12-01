@@ -107,6 +107,9 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
     for candidate in asset.get('work_result', {}).get('candidates', []):
         if candidate.get('family') in ('BD', 'Manga', 'Comics'):
             families.add(candidate['family'])
+    # A conflicting family signal cannot bypass the US comics exclusion.
+    if 'Comics' in families:
+        return names, 'Comics'
     if adult:
         return names, 'BD_X18'
     if len(families) == 1:
@@ -116,6 +119,12 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
 
 def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any]], *,
            family: str) -> dict[str, Any]:
+    result: dict[str, Any] = {'status': 'review', 'reason': 'Series and volume need catalogue and page proof',
+                              'reason_code': 'series_proof_missing', 'work': {},
+                              'series_proof': {'method': METHOD, 'checks': []}}
+    if family == 'Comics':
+        result.update(reason='US comics series need run-level proof', reason_code='series_family_excluded')
+        return result
     pages = readings(asset)
     codes = visible_codes(asset)
     printed_series = {title_key(page['fields'].get('series')) for page in pages
@@ -130,9 +139,6 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
                and (number := volume(page['fields'].get('volume_number')))]
     read_numbers = {value for value, _, _ in numbers}
     filenames = {value for name in originals if (value := volume(parse_name(PurePosixPath(name).stem).get('number')))}
-    result: dict[str, Any] = {'status': 'review', 'reason': 'Series and volume need catalogue and page proof',
-                              'reason_code': 'series_proof_missing', 'work': {},
-                              'series_proof': {'method': METHOD, 'checks': []}}
     if len(printed_series) > 1 or len(read_numbers) > 1 or isbn_conflict(rows, codes):
         result.update(reason='Printed series, volume or ISBN evidence conflicts', reason_code='series_proof_conflict')
         return result
@@ -165,11 +171,6 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
         if (series_agrees and catalogue_number in read_numbers and not title_agrees and not is_exact
                 and author_keys and row.get('authors') and not creators
                 and imprints and publisher and not publisher_agrees):
-            conflicting_run = True
-            continue
-        if (family == 'Comics' and series_agrees and read_numbers and catalogue_number
-                and catalogue_number not in read_numbers and imprints and publisher and not publisher_agrees
-                and not is_exact):
             conflicting_run = True
             continue
         # This is the pilot's second corroborating field for the series. A
@@ -239,13 +240,13 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
     current = asset['work_result']
     if current.get('status') in ('webtoon', 'periodical') or current.get('collection') == 'webtoon':
         return
-    enabled = os.environ.get('BOOKSYS_SERIES_IDENTIFIED') == '1'
+    names, family = original_context(state, key)
+    enabled = family != 'Comics' and os.environ.get('BOOKSYS_SERIES_IDENTIFIED') == '1'
     codes = visible_codes(asset)
-    if len(codes) < 2 and (current['status'] == 'identified' or not readings(asset)):
+    if len(codes) < 2 and (family == 'Comics' or current['status'] == 'identified' or not readings(asset)):
         if enabled and previous and previous.get('status') == STATUS and current['status'] != 'identified':
             retain_series(current, previous)
         return
-    names, family = original_context(state, key)
     rows = _isbn_records(providers, codes, google=family == 'BD_X18' or len(codes) > 1)
     if isbn_conflict(rows, codes):
         current.update(status='review', reason='Valid printed ISBNs point to different works',
