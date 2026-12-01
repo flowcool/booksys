@@ -89,9 +89,10 @@ change. Google Books uses the existing metadata budget and cache. Mount the
 Google Books key on metadata and set `GOOGLE_BOOKS_API_KEY_FILE` if anonymous
 requests exceed the provider quota.
 
-To roll back series results, stop automatic metadata and copies. Run the
-following command with the current worker image and its state mount. Check
-the asset list. Add `--apply` to return only those series results to review.
+To roll back series results, stop discovery, evidence, metadata and copies.
+Run the following command with the current worker image and its state mount.
+Check the asset list. Add `--apply` to return only those series results to
+review.
 
 ```bash
 python -m library.cli --state <state-directory> requeue-series --method printed-series-volume-abc-v1
