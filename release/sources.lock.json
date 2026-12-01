@@ -10766,7 +10766,7 @@
     "ubuntu_alsa-lib_1.2.15.3-1ubuntu1.1": {
       "package": "alsa-lib",
       "version": "1.2.15.3-1ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/alsa-lib_1.2.15.3-1ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/alsa-lib/alsa-lib_1.2.15.3-1ubuntu1.1.dsc",
       "sha256": "cbe523438964969699ca3d94e478d35ae3891566d8349ab2292b141aadba214b"
     },
     "ubuntu_attr_1_2.5.2-4ubuntu0.1": {
@@ -11012,7 +11012,7 @@
     "ubuntu_krb5_1.22.1-2ubuntu4.1": {
       "package": "krb5",
       "version": "1.22.1-2ubuntu4.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/k/krb5/krb5_1.22.1-2ubuntu4.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/k/krb5/krb5_1.22.1-2ubuntu4.1.dsc",
       "sha256": "934cc05d5bd8fe0211d250f45881a2d896238020e9876ebe612ea9540b5aec3a"
     },
     "ubuntu_gtk_3.0_3.24.52-0ubuntu1": {
