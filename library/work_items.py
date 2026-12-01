@@ -186,12 +186,13 @@ class WorkItems:
     def claim(self, stage: str, worker: str, *, now: datetime | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
+        priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
         with self._tx() as db:
             row = db.execute(
                 "WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ("
                 "  ((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
                 "  OR (state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)))"
-                " ORDER BY ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
+                f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, pick.state AS before), "

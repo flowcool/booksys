@@ -10,8 +10,8 @@ if TYPE_CHECKING:
     from library.postgres import Database
     from library.work_items import WorkItems
 
-SUPPORTED = frozenset({'intake', 'metadata', 'copies', 'routing', 'collection'})   # grows stage by stage, each with its gate G3 on live data
-MAX_ATTEMPTS = {'intake': 3, 'metadata': 3, 'copies': 3, 'routing': 3, 'collection': 3}  # same limit as the old tasks
+SUPPORTED = frozenset({'intake', 'evidence', 'metadata', 'copies', 'routing', 'collection'})
+MAX_ATTEMPTS = dict.fromkeys(SUPPORTED, 3)
 
 
 def work_stages() -> frozenset[str]:

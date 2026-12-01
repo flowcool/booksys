@@ -101,6 +101,6 @@ class WebtoonTests(unittest.TestCase):
         self.assertEqual(operator_row('chapter', origin, grouped, {})['identity'], 'webtoon')
         self.assertEqual(operator_row('review', origin, review, {})['identity'], 'webtoon review')
         counts = identification_counts([grouped['work_result'], review['work_result'], {'status': 'identified'},
-                                        {'status': 'review'}, {'status': 'periodical'}, {}])
-        self.assertEqual(counts, {'identified_assets': 1, 'identification_attempted_assets': 2,
+                                        {'status': 'series_identified'}, {'status': 'review'}, {'status': 'periodical'}, {}])
+        self.assertEqual(counts, {'identified_assets': 1, 'series_identified_assets': 1, 'identification_attempted_assets': 3,
                                   'webtoon_assets': 1, 'webtoon_review_assets': 1})

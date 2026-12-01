@@ -271,7 +271,9 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     # Avoid spending public requests until there is a usable anchor.
     queries = list(dict.fromkeys(queries))[:2]
     if not queries and (asset.get('printed') or {}).get('status') == 'ok':
-        queries = list(dict.fromkeys(evidence['labels'] + evidence['discovery_queries']))[:2]
+        from library.file_evidence import discovery_lines
+
+        queries = discovery_lines(asset) or list(dict.fromkeys(evidence['labels'] + evidence['discovery_queries']))[:2]
     # The complete reference list is identical within a cycle for the same query.
     discovery_cache = getattr(providers, '_french_discovery', None)
     if discovery_cache is None:

@@ -50,6 +50,16 @@ def projection(state: dict[str, Any], key: str, *,
     asset = state['assets'][key]
     result = asset.get('work_result', {})
     status = result.get('status')
+    if status == 'series_identified' and not asset.get('contested'):
+        fields = {field: result['work'][field] for field in ('series', 'number', 'title', 'author', 'publisher')
+                  if field in result['work']}
+        signature = digest({'asset': key, 'series_identified': fields, 'family': result['work']['family']})
+        series_folder = Path('classified') / slug(result['work']['family']) / slug(fields['series'])
+        if fields.get('number'):
+            series_folder /= slug(fields['number'])
+        leaf = 'series--' + key + '--' + signature[:12]
+        return {'status': 'classified', 'series_only': True, 'signature': signature,
+                'target': str(series_folder / leaf), 'fields': fields, 'fiche_title': fields['series']}
     if status in ('periodical', 'webtoon'):
         fields = {field: result['work'][field] for field in ('series', 'number')}
         if status == 'webtoon' and references:
@@ -94,7 +104,7 @@ def current_projection(state: dict[str, Any], key: str, directory: Path) -> dict
 
 def publication_comicinfo(asset: dict[str, Any], desired: dict[str, Any], key: str) -> bytes:
     fields = desired['fields']
-    if desired['status'] in ('periodical', 'webtoon'):
+    if desired['status'] in ('periodical', 'webtoon') or desired.get('series_only'):
         return work_comicinfo({}, fields)
     notes = 'Booksys; source_asset_sha256=' + key + '; admission=' + desired['status']
     old_notes = asset.get('embedded', {}).get('Notes', '')

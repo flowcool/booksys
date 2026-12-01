@@ -112,8 +112,8 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
         raise LibraryError('External origin bytes changed since discovery')
     generic_archive = path.suffix.lower() in GENERIC_ARCHIVE_SUFFIXES
     try:
-        result = (inspect_file(path, expected_sha256=telegram['sha256'])
-                  if archive and telegram is not None else inspect_file(path))
+        result = inspect_file(path, barcode=True,
+                              expected_sha256=telegram['sha256'] if archive and telegram is not None else None)
         if (telegram is not None and generic_archive and (result['status'] == 'bundle' or (
                 result['status'] == 'pending' and 'Nested container' in result.get('reason', '')))):
             from library.bundle_worker import MAX_SOURCE
@@ -340,7 +340,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                             state['origins'][oid] = {**previous, **size_fields, 'observed_at': origin['observed_at'],
                                 'transfer_status': 0, 'transfer_error': bool(item.get('error')), 'decoder_readiness': readiness}
                             continue
-                        result = inspect_file(path, stable_seconds=stable_seconds)
+                        result = inspect_file(path, stable_seconds=stable_seconds, barcode=True)
                         if result.get('reason') == 'Stage enclosing deadline exceeded':
                             raise RuntimeError(result['reason'])
                         use_bundle = result['status'] == 'bundle' or (

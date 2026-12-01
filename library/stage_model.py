@@ -10,10 +10,11 @@ if TYPE_CHECKING:
 
 from library.primitives import LibraryError, digest
 
-QUEUES = ('collection', 'intake', 'metadata', 'copies', 'routing', 'retirement')
+QUEUES = ('collection', 'intake', 'evidence', 'metadata', 'copies', 'routing', 'retirement')
 # Bump only the method whose useful evidence or unsuccessful outcomes changed.
 # Repository revisions and process restarts are deliberately absent.
-METHODS = dict(metadata='metadata-step-v10-label-author-title-cover', copies='admission-step-v2-nfs',
+METHODS = dict(metadata='metadata-step-v11-file-evidence', copies='admission-step-v2-nfs',
+               evidence='evidence-mistral-g0-ter-v1',
                intake='intake-step-v1', collection='collection-step-v4-pass-window', routing='routing-step-v1',
                retirement='retirement-step-v2-entry-wait', manual='manual-apply-v1')
 

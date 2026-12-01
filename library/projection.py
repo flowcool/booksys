@@ -16,19 +16,25 @@ def digest(value: str) -> str:
 
 
 def collection_identity(result: dict[str, Any]) -> str:
+    if result.get('status') == 'series_identified':
+        return 'series identified'
     if result.get('status') in ('periodical', 'webtoon'):
         return str(result['status'])
     return 'webtoon review' if result.get('collection') == 'webtoon' else ''
 
 
 def identification_counts(results: Iterable[dict[str, Any]]) -> dict[str, int]:
-    counts = dict(identified_assets=0, identification_attempted_assets=0, webtoon_assets=0, webtoon_review_assets=0)
+    counts = dict(identified_assets=0, series_identified_assets=0, identification_attempted_assets=0,
+                  webtoon_assets=0, webtoon_review_assets=0)
     for result in results:
         collection = collection_identity(result)
         if collection == 'webtoon':
             counts['webtoon_assets'] += 1
         elif collection == 'webtoon review':
             counts['webtoon_review_assets'] += 1
+        elif collection == 'series identified':
+            counts['series_identified_assets'] += 1
+            counts['identification_attempted_assets'] += 1
         elif not collection and result.get('status'):
             counts['identification_attempted_assets'] += 1
             if result['status'] == 'identified':
@@ -62,14 +68,14 @@ def operator_row(oid: str, origin: dict[str, Any], asset: dict[str, Any],
     if reader_reason and origin.get('availability') == 'validated' and not origin.get('transfer_error'):
         reason = reader_reason
     collection = collection_identity(work_result)
-    series = (work_result['work']['series'] if collection in ('periodical', 'webtoon') else
+    series = (work_result['work']['series'] if collection in ('periodical', 'webtoon', 'series identified') else
               overrides.get('series') or work.get('series') or asset.get('embedded', {}).get('Series'))
     row = {'id': oid, 'source_id': digest(origin['source']), 'title': bounded(title), 'author': bounded(overrides.get('author') or work.get('author')),
            'isbn': isbn, 'series': bounded(series),
            'transfer': 'finished' if origin.get('transfer_status') == 0 else 'not finished (code ' + bounded(origin.get('transfer_status', 'unknown')) + ')',
            'intake': bounded(origin['availability']),
            'retirement': bounded(origin.get('retirement', 'live')),
-           'ocr': bounded(asset.get('printed', {}).get('status') or
+           'ocr': bounded(asset.get('file_evidence', {}).get('status') or asset.get('printed', {}).get('status') or
                           (asset.get('printed_attempts') or [{}])[-1].get('status', 'not attempted')),
            'identity': 'contested' if asset.get('contested') else collection or ('identified' if work else 'pending' if asset else 'not attempted'),
            'publication': publication, 'reason': operator_reason(reason),

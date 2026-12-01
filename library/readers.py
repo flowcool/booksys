@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from library.primitives import LibraryError
+from library.primitives import now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
 
 MAX_FILE = 2 * 1024 ** 3
@@ -18,7 +19,8 @@ COMIC_SUFFIXES = frozenset(('.pdf', '.cbz', '.cbr', *GENERIC_ARCHIVE_SUFFIXES))
 from library.reader_inputs import sha256 as sha256, fingerprint as fingerprint
 
 
-def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str | None = None) -> dict[str, Any]:
+def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str | None = None,
+                 barcode: bool = False) -> dict[str, Any]:
     try:
         path = path.absolute()
         if any(p.is_symlink() for p in (path, *path.parents)):
@@ -54,6 +56,8 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
                 raise LibraryError('Telegram file SHA-256 differs from the receipt')
         if outcome.pop('input_sha256', None) != asset_hash:
             raise LibraryError('Reader did not inspect the identified reception bytes')
+        if barcode and outcome.get('status') == 'validated':
+            outcome['barcode'] = scan_barcodes(path, asset_hash, outcome)
         if fingerprint(path) != first or sha256(path) != asset_hash:
             raise LibraryError('Reception changed during validation')
         return {**outcome, 'sha256': asset_hash, 'size': first[2]}
@@ -63,3 +67,15 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
             raise
         return {'status': 'rejected', 'reason': str(exc),
                 'reader_policy': None if str(exc) == 'Reader policy differs from controller' else READER_POLICY}
+
+
+def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any]) -> dict[str, Any]:
+    from library.decode import run
+    from library.file_pages import BARCODE_METHOD
+
+    try:
+        result = run('barcode_pages', path, {'format': asset['format'], 'pages': asset['pages'], 'asset_sha256': asset_hash,
+                                           'manifest': asset.get('page_manifest', [])})
+    except (LibraryError, OSError, ValueError):
+        result = {'method': BARCODE_METHOD, 'codes': [], 'incomplete': True}
+    return {**result, 'asset_sha256': asset_hash, 'scanned_at': now()}
