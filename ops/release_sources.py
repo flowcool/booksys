@@ -197,6 +197,33 @@ def download_sources(lock: dict[str, Any], destination: Path, *, cache: Path | N
     return records
 
 
+def check_inventory(lock: dict[str, Any], image: str, inventory: list[dict[str, Any]]) -> None:
+    approved = lock["images"][image]
+    if approved["inventory"] != inventory:
+        locked = {(entry["id"], entry["version"]) for entry in approved["inventory"]}
+        missing = sorted({(entry["id"], entry["version"]) for entry in inventory} - locked)
+        details = ", ".join(f"{component} {version}" for component, version in missing)
+        raise ValueError(f"{image}: installed inventory differs from the source lock"
+                         + (f". Missing entries: {details}" if details else ""))
+    if not approved.get("reviewed_non_package_components"):
+        raise ValueError(f"{image}: non-package source review missing")
+    covered = set()
+    for component in approved["components"]:
+        component_id = component["id"]
+        if component_id in covered:
+            raise ValueError(f"{image}: duplicate source coverage for {component_id}")
+        covered.add(component_id)
+        if component.get("exclusion"):
+            if not component.get("rationale") or not component.get("license"):
+                raise ValueError(f"{image}: source exclusion needs license and rationale for {component_id}")
+        elif not component.get("sources") or any(source not in lock["sources"] for source in component["sources"]):
+            raise ValueError(f"{image}: component lacks retained source: {component_id}")
+    expected = {entry["id"] for entry in inventory} | set(approved["reviewed_non_package_components"])
+    if covered != expected:
+        raise ValueError(f"{image}: source coverage differs from the reviewed component list"
+                         f". Missing: {sorted(expected - covered)}. Extra: {sorted(covered - expected)}")
+
+
 def assemble(lock: dict[str, Any], artifacts: Path, destination: Path, release: dict[str, Any], *,
              cache: Path | None = None, workers: int = 4) -> dict[str, Any]:
     """No inferred licenses. Exact complete inventories must match a reviewed lock."""
@@ -204,21 +231,8 @@ def assemble(lock: dict[str, Any], artifacts: Path, destination: Path, release: 
     manifest: dict[str, Any] = {"revision": release["revision"], "images": {}, "sources": []}
     for image in IMAGES:
         inventory = json.loads((artifacts / image / "inventory.json").read_text())
+        check_inventory(lock, image, inventory)
         approved = lock["images"][image]
-        if approved["inventory"] != inventory or not approved.get("reviewed_non_package_components"):
-            raise ValueError("Exact installed inventory or non-package source review missing: " + image)
-        covered = set()
-        for component in approved["components"]:
-            if component["id"] in covered:
-                raise ValueError("Duplicate source coverage")
-            covered.add(component["id"])
-            if component.get("exclusion"):
-                if not component.get("rationale") or not component.get("license"):
-                    raise ValueError("Source exclusion needs individual license/rationale")
-            elif not component.get("sources") or any(source not in lock["sources"] for source in component["sources"]):
-                raise ValueError("Component lacks retained source: " + component["id"])
-        if covered != {entry["id"] for entry in inventory} | set(approved["reviewed_non_package_components"]):
-            raise ValueError("Source ledger must cover every installed and non-package component")
         graph = oci_graph(artifacts / image / "image.oci.tar")
         manifest["images"][image] = {"index_digest": graph["index_digest"], **approved}
         notices = artifacts / image / "notices.tar"
@@ -308,6 +322,10 @@ def verify_plan(plan: dict[str, Any]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    inventory = commands.add_parser("check-inventory", help="Check source coverage without downloading sources")
+    inventory.add_argument("image", choices=IMAGES)
+    inventory.add_argument("inventory", type=Path)
+    inventory.add_argument("lock", type=Path)
     dsc = commands.add_parser("fetch-dsc")
     dsc.add_argument("url")
     dsc.add_argument("sha256")
@@ -329,7 +347,13 @@ def main() -> None:
     relocate.add_argument("directory", type=Path)
     relocate.add_argument("release", type=Path)
     args = parser.parse_args()
-    if args.command == "fetch-dsc":
+    if args.command == "check-inventory":
+        try:
+            check_inventory(json.loads(args.lock.read_text()), args.image, json.loads(args.inventory.read_text()))
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"{args.image}: inventory and source coverage match the lock")
+    elif args.command == "fetch-dsc":
         print(json.dumps(fetch_dsc(args.url, args.sha256, args.destination), indent=2))
     elif args.command == "download":
         print(json.dumps(download_sources(json.loads(args.lock.read_text()), args.destination,
