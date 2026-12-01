@@ -151,6 +151,28 @@ The running implementation is not evidence that this accepted change is delivere
     A failed or unavailable reader never blocks metadata.
     Write only confirmed derived fields to ComicInfo. A method version change
     requeues unresolved assets under rule 11. Keep accepted identities.
+18. Series identified (operator decision, 1 December 2026).
+    Use the status "series identified" when the series and volume are proven
+    and album identification is still open. Keep this status separate from
+    "identified" and "À identifier".
+    Require two independent sources to agree on both series and volume.
+    Use a reading of the printed page and a catalogue series record, such as
+    BnF or Google Books. A record for an ISBN with a valid checksum can serve
+    as the second source when its series and volume agree with the printed
+    page. A BnF result alone never qualifies a `BD_X18` asset.
+    Keep the asset in review if the series or volume conflicts. For a
+    standalone book without a volume, require the two sources to agree on
+    the title and a creator. Use the title fallback in decision 5.
+    Publish the CBZ under `<family>/<series>/<volume>` when a volume exists.
+    Write the confirmed series and volume to ComicInfo `Series` and `Number`.
+    Leave `Number` empty for a standalone book without a volume.
+    Add creator and publisher only when confirmed.
+    Continue album identification under the existing rules. When those rules
+    accept an album, move the copy to the album path with the existing
+    tracked, recoverable move.
+    Record the method name with the decision. Use it to requeue only the
+    affected assets for review and to return their copies to the holding area
+    with the existing tracked, recoverable move.
 
 ## Metadata and provenance
 
@@ -253,6 +275,12 @@ backup or production preparation is required for this lab.
   `BD_X18`. Valid ISBNs for different works keep the asset in review.
 - A method version change makes unresolved assets due under rule 11 and keeps
   accepted identities.
+- Before activation, pass G1 for decision 18. Visually check 30 randomly
+  selected proposals for unresolved files, or all proposals if fewer exist.
+  Compare the printed page with the source record. Require zero wrong series.
+- Run a read-only replay on a holdout of 200 real unresolved assets. Report
+  the number evaluated, the number accepted as "series identified", and the
+  numbers of wrong series and wrong volumes for each family.
 - Run relevant seam tests and type checks during work. Run one full integrated
   suite for the final candidate, complete independent review, then commit.
 - Record the exact lab candidate, operation plan, source preservation, readback and

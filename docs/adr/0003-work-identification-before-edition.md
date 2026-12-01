@@ -4,6 +4,7 @@ Status: updated for the intake evidence decision of 1 December 2026.
 
 Identify the album from file names, captured source information, metadata and
 evidence prepared at intake.
+The work-level outcome may stop at a confirmed series and volume.
 Keep unknown values explicit. Retain provenance for supported fields.
 Use the [work identification specification](../specs/0003-work-identification-and-metadata.md).
 
