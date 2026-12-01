@@ -65,6 +65,11 @@ the submitted SHA-256. Messages with identical bytes share one asset. Business
 discovery creates the evidence and copies items. Metadata follows evidence.
 Telegram captions remain discovery hints on their message origins.
 
+Decision 18 records a proven series and volume while album identification
+continues. Copies use the family, series and volume directories. When
+metadata accepts the album, copies use the existing journal to replace the
+series copy and retain it for recovery.
+
 ## Bookys browser session
 
 `Dockerfile.byparr` adds `ops/byparr/session_api.py` to the pinned Byparr image.

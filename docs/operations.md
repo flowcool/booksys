@@ -78,6 +78,31 @@ use recorded archive paths. Re-enable with the same stream to resume at the
 last committed page. Before any archive origin exists, the pre-change worker
 tag and stack commit are also a valid rollback pair.
 
+## Printed evidence and series results
+
+Run one evidence worker with `library.stage_worker --queue evidence`. Add
+`evidence` to `BOOKSYS_WORK_STAGES`. Give the worker the same read-only media
+mounts as intake and a writable decoder work directory. Mount the Mistral
+secret on that worker and set `MISTRAL_API_KEY_FILE` to its path. The default
+model is `mistral-medium-2604`. Use `BOOKSYS_MISTRAL_MODEL` for a qualified
+change. Google Books uses the existing metadata budget and cache. Mount the
+Google Books key on metadata and set `GOOGLE_BOOKS_API_KEY_FILE` if anonymous
+requests exceed the provider quota.
+
+To roll back series results, stop automatic metadata and copies. Run the
+following command with the current worker image and its state mount. Check
+the asset list. Add `--apply` to return only those series results to review.
+
+```bash
+python -m library.cli --state <state-directory> requeue-series --method printed-series-volume-abc-v1
+```
+
+Use the previous worker image and remove `evidence` from the worker list.
+Start discovery and copies. Discovery schedules holding copies for the
+affected assets. The copies worker uses the existing journal and keeps the
+previous copies for recovery. Verify the holding copies before resuming
+metadata. Keep the originals, receipts, and evidence fields.
+
 ## Submit completed Telegram documents
 
 Prepare a private JSON Lines file with one line per completed document.

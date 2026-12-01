@@ -115,7 +115,7 @@ def validate(value: Any) -> dict[str, Any]:
                          ('level', ('INFO', 'WARNING', 'ERROR', 'CRITICAL')), ('reason', REASONS)):
         if type(value[key]) is not str or value[key] not in options:
             raise ValueError('Invalid controlled event field')
-    for key, task_options in (('queue', ('collection', 'intake', 'ocr', 'metadata', 'copies', 'routing', 'retirement', 'discovery', 'serial')),
+    for key, task_options in (('queue', ('collection', 'intake', 'ocr', 'evidence', 'metadata', 'copies', 'routing', 'retirement', 'discovery', 'serial')),
                          ('outcome', ('done', 'retry', 'defer', 'uncertain', 'stopped', 'absent'))):
         if key in value and value[key] not in task_options:
             raise ValueError('Invalid controlled task field')

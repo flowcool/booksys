@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from contextvars import ContextVar
+import os
 import re
 import time
 from collections.abc import Callable
@@ -55,9 +56,23 @@ class QualifiedRedirect(HTTPRedirectHandler):
 
 
 def http_fetch(url: str) -> tuple[int, str]:
+    google = urlsplit(url).hostname == 'www.googleapis.com'
     try:
-        request = Request(url, headers={'User-Agent': 'Booksys/0.1 (personal metadata catalogue)',
-                                       'Accept': 'application/json,text/html'})
+        headers = {'User-Agent': 'Booksys/0.1 (personal metadata catalogue)',
+                   'Accept': 'application/json,text/html'}
+        if google:
+            key_file = os.environ.get('GOOGLE_BOOKS_API_KEY_FILE')
+            if key_file:
+                try:
+                    with Path(key_file).open() as key_stream:
+                        key = key_stream.read(4096).strip()
+                except (OSError, ValueError):
+                    return 403, ''
+            else:
+                key = os.environ.get('GOOGLE_BOOKS_API_KEY', '').strip()
+            if re.fullmatch(r'[A-Za-z0-9_-]+', key):
+                headers['X-Goog-Api-Key'] = key
+        request = Request(url, headers=headers)
         # Network reads have finite socket timeouts so an unavailable peer cannot hold a worker forever.
         with build_opener(QualifiedRedirect).open(request, timeout=15) as response:
             # Public letter indexes can exceed 2 MiB. Other pages keep that bound.
@@ -71,7 +86,7 @@ def http_fetch(url: str) -> tuple[int, str]:
             return response.status, body.decode('utf-8')
     except HTTPError as exc:
         admission = PROVIDER_BUDGET.get()
-        if admission is not None and (exc.code == 429 or exc.headers.get('Retry-After') is not None):
+        if not google and admission is not None and (exc.code == 429 or exc.headers.get('Retry-After') is not None):
             admission.remote_deadline(exc.headers.get('Retry-After'))
         return exc.code, ''
 
@@ -90,6 +105,7 @@ class Providers:
         from library.operational_state import ProviderCache
         self._cache=ProviderCache(shared or (self.admission.path.parent if self.admission else cache.parent),str(cache.absolute()))
         self.last_request = 0.0
+        self.google_retry_at = 0.0
         self.events: list[dict[str, Any]] = []
         from library.bdnex import configured_client
         self.bdnex = configured_client()
@@ -118,13 +134,16 @@ class Providers:
     def _get(self, url: str, *, binary: bool = False) -> dict[str, Any]:
         parts = urlsplit(url)
         if (parts.scheme != 'https' or parts.hostname not in
-                ('openlibrary.org', 'catalogue.bnf.fr', 'www.bedetheque.com')
-                or parts.username or parts.password or parts.port):
+                ('openlibrary.org', 'catalogue.bnf.fr', 'www.bedetheque.com', 'www.googleapis.com')
+                or parts.username or parts.password or parts.port
+                or (parts.hostname == 'www.googleapis.com' and parts.path != '/books/v1/volumes')):
             raise LibraryError('Unqualified provider URL')
         cache_key = 'cover-binary-v1:' + url if binary else url
         cached=self._cache.get(cache_key)
         if cached is not None and cached['expires']>time.time():
             return cached
+        if parts.hostname == 'www.googleapis.com' and time.monotonic() < self.google_retry_at:
+            return {'status': 'unavailable', 'http_status': 429, 'url': url, 'retrieved_at': now()}
         if self.admission is None and self.budget <= 0:
             return {'status': 'unavailable', 'reason': 'Request budget exhausted', 'url': url}
         if self.admission is None:
@@ -147,6 +166,8 @@ class Providers:
                       'http_status': status, 'body': body if status == 200 else '',
                       'url': url, 'retrieved_at': now(),
                       'expires': time.time() + (7 * 86400 if status == 200 else 300)}
+            if parts.hostname == 'www.googleapis.com' and status in (403, 429):
+                self.google_retry_at = time.monotonic() + 300
         except (OSError, ValueError, LibraryError) as exc:
             if str(exc) == 'Request budget exhausted':
                 return {'status': 'unavailable', 'reason': str(exc), 'url': url}
@@ -367,6 +388,25 @@ def _search_bookys_heading(state: dict[str, Any], asset_id: str, client: BDneXCl
 def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]], *, reception: Path | None = None) -> dict[str, Any]:
     state = store.result_set('identify', {'assets': [asset_id]})
+    asset = state['assets'][asset_id]
+    previous = asset.get('work_result', {})
+    from library.evidence_stage import current_barcode
+    from library.file_evidence import printed_evidence
+
+    barcode = current_barcode(asset, asset_id)
+    if barcode.get('codes') and not asset.get('printed'):
+        asset['printed'] = printed_evidence(asset_id, barcode, [])
+    _prepare_album(state, store, asset_id, providers, references, reception=reception)
+    if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
+        return state
+    from library.series_evidence import apply
+
+    apply(state, asset_id, providers, previous=previous)
+    return state
+
+
+def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, providers: Providers,
+                   references: list[tuple[str, str]], *, reception: Path | None) -> dict[str, Any]:
     asset = state['assets'][asset_id]
     from library.webtoons import webtoon_result
     webtoon = webtoon_result(state, asset_id)

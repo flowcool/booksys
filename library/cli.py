@@ -47,6 +47,9 @@ def parser() -> argparse.ArgumentParser:
     enrich_cmd = commands.add_parser('enrich')
     enrich_cmd.add_argument('--asset', required=True)
     enrich_cmd.add_argument('--source', action='append', default=[], help='provider:reference')
+    requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
+    requeue.add_argument('--method', required=True)
+    requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
     for name in ('admit', 'reconcile', 'preflight', 'activate', 'reader-selection'):
         command = commands.add_parser(name)
         command.add_argument('--reception', type=Path, required=name != 'reader-selection')
@@ -125,6 +128,10 @@ def run(args: argparse.Namespace) -> Any:
         providers = Providers(args.state / 'library-provider-cache')
         state = enrich(store, args.asset, providers, refs)
         return {'status': 'enriched', 'identity': state['assets'][args.asset].get('work_result')}
+    if args.command == 'requeue-series':
+        from library.series_evidence import requeue_series
+
+        return requeue_series(store, args.method, apply_changes=args.apply)
     if args.lab:
         qualification = lab_preflight(args.reception, args.library, args.state)
     elif args.isolated:
@@ -169,7 +176,7 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight') or (args.command == 'reader-selection' and not args.apply):
+        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.

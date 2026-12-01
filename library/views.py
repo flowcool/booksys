@@ -67,14 +67,14 @@ def build_projection(root: Path, *, state: dict[str, Any] | None = None, capture
         if reader_reason and origin.get('availability') == 'validated' and not origin.get('transfer_error'):
             reason = reader_reason
         collection = collection_identity(work_result)
-        series = (work_result['work']['series'] if collection in ('periodical', 'webtoon') else
+        series = (work_result['work']['series'] if collection in ('periodical', 'webtoon', 'series identified') else
                   overrides.get('series') or work.get('series') or asset.get('embedded', {}).get('Series'))
         row = {'id': oid, 'source_id': digest(origin['source']), 'title': bounded(title), 'author': bounded(overrides.get('author') or work.get('author')),
                'isbn': isbn, 'series': bounded(series),
                'transfer': 'finished' if origin.get('transfer_status') == 0 else 'not finished (code ' + bounded(origin.get('transfer_status', 'unknown')) + ')',
                'intake': bounded(origin['availability']),
                'retirement': bounded(origin.get('retirement', 'live')),
-               'ocr': bounded(asset.get('printed', {}).get('status') or
+               'ocr': bounded(asset.get('file_evidence', {}).get('status') or asset.get('printed', {}).get('status') or
                               (asset.get('printed_attempts') or [{}])[-1].get('status', 'not attempted')),
                'identity': 'contested' if asset.get('contested') else collection or ('identified' if work else 'pending' if asset else 'not attempted'),
                'publication': publication, 'reason': operator_reason(reason),
@@ -214,7 +214,7 @@ a{color:#81caff}.muted{color:#a6b6c5}td:last-child{max-width:30em}</style>
 <label>Intake <select id="intake"></select></label><label>Identity <select id="identity"></select></label>
 <label>Publication <select id="publication"></select></label>
 <button id="refresh">Refresh</button><p id="count"></p><table><thead><tr>
-<th data-key="title" tabindex="0">Title / fiche ↕</th><th data-key="status" tabindex="0">Status ↕</th><th data-key="transfer" tabindex="0">Transfer ↕</th><th data-key="intake" tabindex="0">Intake ↕</th><th data-key="ocr" tabindex="0">OCR ↕</th><th data-key="identity" tabindex="0">Identity ↕</th><th data-key="publication" tabindex="0">Publication ↕</th><th data-key="reason" tabindex="0">Reason ↕</th></tr></thead><tbody id="rows"></tbody></table><button id="previous">Previous</button><span id="page"></span><button id="next">Next</button>
+<th data-key="title" tabindex="0">Title / fiche ↕</th><th data-key="status" tabindex="0">Status ↕</th><th data-key="transfer" tabindex="0">Transfer ↕</th><th data-key="intake" tabindex="0">Intake ↕</th><th data-key="ocr" tabindex="0">Printed evidence ↕</th><th data-key="identity" tabindex="0">Identity ↕</th><th data-key="publication" tabindex="0">Publication ↕</th><th data-key="reason" tabindex="0">Reason ↕</th></tr></thead><tbody id="rows"></tbody></table><button id="previous">Previous</button><span id="page"></span><button id="next">Next</button>
 <script>let data,sortKey='title',ascending=true,page=1,lastRows='',lastOptions='',loading=false;const $=id=>document.getElementById(id),filters=['status','transfer','intake','identity','publication'];
 function cells(r){const tr=document.createElement('tr');for(const k of ['title','status','transfer','intake','ocr','identity','publication','reason']){const td=document.createElement('td');td.textContent=r[k];if(k==='title'&&/^\/fiche\/[a-zA-Z0-9_-]{1,64}$/.test(r.fiche||'')){const a=document.createElement('a');a.href=r.fiche;a.textContent=r.title;td.replaceChildren(a)}tr.append(td)}return tr}
 

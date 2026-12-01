@@ -13,7 +13,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from library.bibliographic import isbn13
+from library.bibliographic import equivalent_isbn, isbn13
 from library.french_source import NoRedirect
 from library.primitives import lock
 
@@ -138,7 +138,7 @@ class VisionReader:
                 guard = effect_guard.get()
                 if guard is not None:
                     guard()
-                # Fence a successor even if this process exits mid-request.
+                # Persist the request start so a successor still observes the gap.
                 clock.seek(0)
                 clock.truncate()
                 clock.write(str(time.time()))
@@ -173,8 +173,11 @@ def printed_evidence(asset_id: str, barcode: dict[str, Any], readings: list[dict
         lines = [clean(fields[key]) for key in ('series', 'title')]
         lines.extend(clean(author) for author in fields['authors'] or [])
         lines.extend(clean(fields[key]) for key in ('publisher', 'volume_number'))
-        lines.extend('ISBN ' + re.sub(r'^ISBN(?:-1[03])?\s*[: ]*', '', clean(code), flags=re.I)
-                     for code in fields['isbn_visible'] or [] if clean(code))
+        for value in fields['isbn_visible'] or []:
+            code = clean(value)
+            if code:
+                lines.append('ISBN ' + (equivalent_isbn(code) or
+                             re.sub(r'^ISBN(?:-1[03])?\s*[: ]*', '', code, flags=re.I)))
         pages[reading['page']] = {**reading, 'name': reading.get('member'), 'sha256': reading.get('source_sha256'),
                                   'text': '\n'.join(dict.fromkeys(filter(None, lines)))}
     for hit in barcode.get('codes', []):
