@@ -15,10 +15,10 @@ from library.bundle_worker import MAX_SOURCE
 from library.catalog import Catalog
 from library.postgres import CommitUnknown
 from library.primitives import LibraryError, digest, telegram_origin_folder, telegram_origin_id, valid_telegram_index_title
-from library.readers import MAX_FILE, READER_POLICY, fingerprint, sha256
+from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, READER_POLICY, fingerprint, sha256
 from library.stage_model import METHODS, Obligation
 from library.stage_tasks import StageTasks
-from library.telegram_paths import telegram_filename as _name
+from library.telegram_paths import SCOPES, telegram_filename as _name
 
 MAX_ENTRIES = 4096
 MAX_LINE = 64 * 1024
@@ -61,7 +61,9 @@ def _origin(entry: Any, scopes: set[tuple[int, int | None]]) -> tuple[str, dict[
     if not isinstance(relative, str) or not relative.startswith(folder + '/') or '/' in relative[len(folder)+1:]:
         raise LibraryError('Telegram path must be relative to its managed message directory')
     name = _name(relative[len(folder)+1:])
-    if Path(name).suffix.lower() != Path(original_name).suffix.lower():
+    suffix = Path(name).suffix.lower()
+    if (suffix != Path(original_name).suffix.lower()
+            or ((channel, topic) == SCOPES['webtoons-vf'] and suffix in GENERIC_ARCHIVE_SUFFIXES)):
         raise LibraryError('Telegram path and receipt formats differ')
     size, checksum = entry.get('size'), entry.get('sha256')
     if type(size) is not int or not 0 < size <= MAX_SOURCE:

@@ -183,8 +183,15 @@ class TelegramPull:
                 operation = "Record stream"
                 checkpoints.save_telegram_checkpoint(scope, saved)
             if "blocked" in saved:
-                self.report(scope, page, "blocked", "operator_decision_pending", saved["blocked"])
-                return
+                # Checkpoints from before ZIP/RAR support can block this same immutable
+                # page. Revalidate it once under the expanded format policy.
+                legacy_format_block = (
+                    scope != "webtoons-vf" and not saved.get("format_rechecked")
+                    and re.fullmatch(r"Row [1-9][0-9]*: Unsupported Telegram format", saved["blocked"])
+                )
+                if not legacy_format_block:
+                    self.report(scope, page, "blocked", "operator_decision_pending", saved["blocked"])
+                    return
             if ready < page - 1:
                 self.report(scope, page, "waiting", "invalid_content", "Head is behind the checkpoint")
                 return
@@ -198,7 +205,7 @@ class TelegramPull:
                     self.register(scope, page, oid, origin, now=now)
             except BadPage as exc:
                 operation = "Record blocked page"
-                checkpoints.save_telegram_checkpoint(scope, {**saved, "blocked": str(exc)})
+                checkpoints.save_telegram_checkpoint(scope, {**saved, "blocked": str(exc), "format_rechecked": True})
                 self.report(scope, page, "blocked", "operator_decision_pending", str(exc))
                 return
             operation = "Save checkpoint"

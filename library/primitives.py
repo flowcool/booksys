@@ -17,9 +17,6 @@ from booksys_core.values import digest as digest
 from booksys_core.errors import LibraryError as LibraryError, LibraryLockBusy as LibraryLockBusy
 
 
-from library.telegram_paths import ARCHIVE_PREFIX, archive_relative
-
-
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -107,7 +104,9 @@ def valid_telegram_index_title(value: Any) -> bool:
             and len(value.encode('utf-8')) <= 1024)
 
 
-def validate(state: Any) -> None:
+def validate(state: Any, *, origin_links: bool = True) -> None:
+    from library.telegram_paths import ARCHIVE_PREFIX, archive_relative
+
     if not isinstance(state, dict) or set(state) != {'schema', 'revision', 'ledger', *TABLES}:
         raise LibraryError('Invalid catalogue keys')
     if state['schema'] != 1 or type(state['revision']) is not int or state['revision'] < 0:
@@ -145,9 +144,14 @@ def validate(state: Any) -> None:
                     or any(not re.fullmatch('[0-9a-f]{64}', str(v)) for v in admission['manifest'].values())):
                 raise LibraryError('Invalid work admission record')
     for key, origin in state['origins'].items():
+        if not all(isinstance(origin[k], str) for k in ('source', 'path')):
+            raise LibraryError('Invalid origin IDs or path')
         telegram = origin.get('telegram')
         external_path = origin['source'] == 'external:' + str(origin['path'])
-        if telegram is None:
+        if origin.get('parent_origin') and origin['source'].startswith('external:'):
+            external = (telegram is None and isinstance(origin.get('member'), str)
+                        and key == digest({'parent_origin': origin['parent_origin'], 'member': origin['member']}))
+        elif telegram is None:
             external = external_path and key == digest({'external': origin['path'], 'size': origin.get('size'),
                                                         'mtime_ns': origin.get('mtime_ns')})
         else:
@@ -173,22 +177,26 @@ def validate(state: Any) -> None:
             external = external_path and key == telegram_origin_id(channel, message) and allowed_path
             if not external or origin['pid'] is not None or origin['fid'] is not None:
                 raise LibraryError('Invalid Telegram origin ID or path')
-        if (not all(isinstance(origin[k], str) for k in ('source', 'path')) or
-                not ((type(origin['pid']) is int and type(origin['fid']) is int) or
-                     (external and origin['pid'] is None and origin['fid'] is None))):
+        if not ((type(origin['pid']) is int and type(origin['fid']) is int) or
+                (external and origin['pid'] is None and origin['fid'] is None)):
             raise LibraryError('Invalid origin IDs or path')
         path = Path(origin['path'])
         if path.is_absolute() or '..' in path.parts:
             raise LibraryError('Unsafe origin path')
-        if origin.get('parent_origin'):
-            parent = state['origins'].get(origin['parent_origin'])
-            if (not parent or origin.get('parent_sha256') != parent.get('sha256')
-                    or origin.get('member_sha256') != origin['sha256']
-                    or not isinstance(origin.get('member'), str)
-                    or not origin['path'].startswith('bundle-inputs/' + str(parent['sha256']) + '/')):
-                raise LibraryError('Invalid bundle child provenance')
+        if origin_links and origin.get('parent_origin'):
+            validate_bundle_child(origin, state['origins'].get(origin['parent_origin']))
         if origin['sha256'] is not None and not re.fullmatch('[0-9a-f]{64}', origin['sha256']):
             raise LibraryError('Invalid origin hash')
+
+
+def validate_bundle_child(origin: dict[str, Any], parent: dict[str, Any] | None) -> None:
+    if (not parent or origin.get('parent_sha256') != parent.get('sha256')
+            or origin.get('member_sha256') != origin['sha256']
+            or not isinstance(origin.get('member'), str)
+            or not origin['path'].startswith('bundle-inputs/' + str(parent['sha256']) + '/')
+            or (origin['source'].startswith('external:') and
+                (not parent.get('telegram') or origin['source'] != parent['source']))):
+        raise LibraryError('Invalid bundle child provenance')
 
 
 class WorkingState(dict[str, Any]):

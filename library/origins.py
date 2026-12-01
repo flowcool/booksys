@@ -95,7 +95,8 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
             if origin.get('parent_origin'):
                 parent = state['origins'][origin['parent_origin']]
                 relative = Path(parent['path'])
-                parent_path = reception_path(reception, str(relative.parent), relative.name)
+                parent_path = (external_source_path(parent) if parent['source'].startswith('external:')
+                               else reception_path(reception, str(relative.parent), relative.name))
                 # Native package absence does not invalidate retained bundle bytes.
                 # Existing package_missing parents still need every proof below.
                 if (parent.get('availability') not in ('bundle', 'package_missing')
