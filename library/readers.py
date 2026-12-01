@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from library.primitives import LibraryError
+from library.primitives import now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
 
 MAX_FILE = 2 * 1024 ** 3
@@ -73,8 +74,8 @@ def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any]) -> dict[st
     from library.file_pages import BARCODE_METHOD
 
     try:
-        result = run('barcode_pages', path, {'format': asset['format'], 'pages': asset['pages'],
+        result = run('barcode_pages', path, {'format': asset['format'], 'pages': asset['pages'], 'asset_sha256': asset_hash,
                                            'manifest': asset.get('page_manifest', [])})
     except (LibraryError, OSError, ValueError):
         result = {'method': BARCODE_METHOD, 'codes': [], 'incomplete': True}
-    return {**result, 'asset_sha256': asset_hash}
+    return {**result, 'asset_sha256': asset_hash, 'scanned_at': now()}

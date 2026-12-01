@@ -74,9 +74,14 @@ class BusinessStages:
         """One domain policy for discovery and atomic completion successors."""
         asset = state['assets'][key]
         result: list[Obligation] = []
-        if (not eligible(state, key) or not any(state['origins'][oid].get('availability') == 'validated'
-                                              for oid in asset['origins'])):
+        if not any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins']):
             return []
+        from library.evidence_stage import obligation
+
+        if evidence_task := obligation(asset, key, now):
+            result.append(evidence_task)
+        if not eligible(state, key):
+            return result
         evidence = evidence_version(asset)
         prior = asset.get('stage_metadata', {})
         due = datetime.fromisoformat(prior['next_at']) if prior.get('next_at') else now
@@ -110,6 +115,10 @@ class BusinessStages:
         return result
 
     def execute(self, task: Task, *, now: datetime) -> str | StepResult:
+        if task.stage == 'evidence':
+            from library.evidence_stage import execute
+
+            return execute(self.catalog, self.reception, task, now)
         if task.stage == 'metadata':
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment

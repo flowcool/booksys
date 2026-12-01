@@ -22,7 +22,7 @@ from library.stage_tasks import StageTasks
 
 # Collection has a 420 s pass and a further 180 s margin in the enclosing step.
 # A stage step must finish within its enclosing deadline; input size alone does not prove that it will fit.
-TIMEOUTS = dict(collection=600, intake=1200, metadata=1200, copies=3600, routing=300)
+TIMEOUTS = dict(collection=600, intake=1200, evidence=280, metadata=1200, copies=3600, routing=300)
 
 
 class StageRuntime:
@@ -74,7 +74,7 @@ class StageRuntime:
         return count
 
     def actor(self, queue: str) -> Any:
-        business = queue in ('metadata', 'copies')
+        business = queue in ('evidence', 'metadata', 'copies')
         def execute(task: Task, stamp: datetime) -> Any:
             if task.stage == 'metadata':
                 self.business.providers.events.clear()
@@ -125,6 +125,8 @@ class StageRuntime:
         closed = self.queue_gate(task.stage, stamp)
         if closed:
             return closed
+        if task.stage == 'evidence':
+            return ''
         if task.stage in ('metadata', 'copies'):
             from library.admission import eligible
             current = self.catalog.working_set('admit', {'assets': [task.entity]}, media=False)
@@ -135,6 +137,10 @@ class StageRuntime:
             from library.webtoons import webtoon_origins
             webtoon = bool(webtoon_origins(current, task.entity))
             if task.stage == 'metadata' and not webtoon:
+                from library.evidence_stage import waiting_for_evidence
+
+                if waiting_for_evidence(current['assets'][task.entity], task.entity, stamp):
+                    return 'evidence_pending'
                 try:
                     budget = self.business.providers.admission
                     if budget is not None and budget.next_due(timestamp=stamp.timestamp()) > stamp.timestamp():

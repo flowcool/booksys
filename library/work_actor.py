@@ -20,7 +20,7 @@ from library.work_items import Item, WorkItems, retry_delay
 
 # A prerequisite that only another stage can satisfy will not change within 30 s (same table as StageActor).
 WAIT_BACKOFF = {'retirement_prerequisites': 600, 'native_package_unavailable': 300, 'routing_prerequisites': 120}
-STAGE_OF = {'collection': 'collection', 'intake': 'local', 'metadata': 'identity',
+STAGE_OF = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
             'copies': 'publication', 'routing': 'downloads', 'retirement': 'retirement'}
 MAPPED = {'network_budget_wait': 'provider_wait', 'network_authority_unavailable': 'missing_dependency',
           'storage_wait': 'storage_busy'}
@@ -66,7 +66,7 @@ class WorkActor:
 
         Raises LibraryError('source_input_missing_or_changed' | 'source_changed_rescan_required') when the input moved.
         """
-        if not item.source:
+        if not item.source or item.stage == 'evidence':
             return task_view(item)
         with self.store._database.connection() as db:
             row = db.execute('SELECT guard FROM source_inputs WHERE source=%s AND entity=%s', (item.source, item.item)).fetchone()
@@ -149,7 +149,7 @@ class WorkActor:
                                  (item.stage, item.item, item.claimed_by, item.attempts)).fetchone()
                 if row is None or row[0] != item.input_rev:
                     raise LibraryError('Stale acting attempt')
-                if task is not None and item.source:
+                if task is not None and item.source and item.stage != 'evidence':
                     StageTasks._verify_source(db, task)      # the journal input is still the one this attempt started from
 
             def before_effect() -> None:
