@@ -118,6 +118,7 @@ def _release_shape(original: str, encoded: bool) -> dict[str, Any]:
         return {}
     text = re.sub(r'\[[^]]*\]', ' ', original)
     text = re.sub(r'\(\s*((?:T(?:ome)?|Vol(?:ume)?)\.?\s*\d{1,3})\s*\)', r' \1 ', text, flags=re.I)
+    kept = ' '.join(text.replace('_', ' ').split())
     text = re.sub(r'\([^)]*\)', ' ', text)
     text = ' '.join(text.split())
     plain = text.replace('_', ' ')
@@ -138,6 +139,9 @@ def _release_shape(original: str, encoded: bool) -> dict[str, Any]:
             return {}
         series, number, title_text = bare[1].replace('_', ' '), bare[2], None
     series = ' '.join(series.replace('_', ' ').split())
+    # Only groups after the series may be dropped: an inner group is a series qualifier.
+    if not kept.startswith(series):
+        return {}
     if not series or re.search(r'Int[ée]grale', series, re.I) or _REJECT.search(series):
         return {}
     parser = FileNameParser()

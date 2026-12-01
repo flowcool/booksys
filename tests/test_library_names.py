@@ -112,3 +112,10 @@ class NameTests(unittest.TestCase):
                       'Series HS03 [FR].cbz', 'Pack Series 05.cbz', 'Series 05 + Series 06.cbz',
                       'Some Title [FR]@BD.cbz'):
             self.assertEqual(parse_name(label), {}, label)
+
+
+class InnerQualifierTests(unittest.TestCase):
+    def test_release_path_abstains_when_a_group_sits_inside_the_series(self) -> None:
+        from library.names import parse_name
+        self.assertEqual(parse_name('Rent a (Really Shy) Girlfriend T02 (Miyajima) (2023) [Digital-1920u] [Manga FR] ....cbz'), {})
+        self.assertEqual(parse_name('Sawako T07 (Karuho SHIINA) [eBook officiel FR][933]'), {'series': 'Sawako', 'number': '7'})
