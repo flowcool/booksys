@@ -89,6 +89,8 @@ class WorkEnrichmentTests(unittest.TestCase):
                  'url': 'https://www.bedetheque.com/BD-Jerry-Spring-Tome-1-Golden-Creek-18794.html',
                  'series': 'Jerry Spring', 'number': '1',
                  'title': 'Golden Creek le secret de la mine abandonnée', 'author': 'Jijé'}
+        infix = {**reissue, 'series': 'Jerry Collection Spring',
+                 'url': reissue['url'].replace('Collection-Jerry-Spring', 'Jerry-Collection-Spring')}
         text = 'Collection Jerry Spring\nGolden Creek - Le Secret de la Mine Abandonnée\nJijé\nÉditions Dupuis\n1'
 
         def lookup_family(series, number):
@@ -97,11 +99,12 @@ class WorkEnrichmentTests(unittest.TestCase):
 
         for label, rows, family, expected in (
                 (None, [reissue, plain], None, '18794'),
+                (None, [infix, plain], None, '18794'),
                 (None, [reissue], lookup_family, None),
                 (None, [reissue], None, '502757'),
                 (None, [reissue, {**plain, 'number': '2', 'title': 'Yucca ranch'}], None, '502757'),
                 ('Collection Jerry Spring - T01 - Golden Creek.cbz', [reissue, plain], None, '502757')):
-            with self.subTest(label=label, expected=expected):
+            with self.subTest(label=label, series=rows[0]['series'], expected=expected):
                 asset = {'sha256': key, 'origins': ['origin'] if label else [],
                          'printed': {'asset': key, 'status': 'ok', 'pages': [{'text': text}]}}
                 state = {'assets': {key: asset}, 'origins': {'origin': {'sha256': key, 'path': label, 'source': 'fixture'}}}

@@ -25,7 +25,7 @@ COMPETING_NUMBERED_SERIES = {'garry': frozenset({
 
 
 # These wrappers have same-number plain series in the retained catalogue.
-REISSUE_WRAPPER = re.compile(r'^(?:collection|integrale) (.+)$|^(.+) (?:collection|integrale)$')
+REISSUE_WRAPPER = re.compile(r'\b(?:collection|integrale)\b')
 
 
 def reissue_has_plain_album(candidate: dict[str, Any], candidates: list[dict[str, Any]],
@@ -34,11 +34,11 @@ def reissue_has_plain_album(candidate: dict[str, Any], candidates: list[dict[str
     from library.printed_model import words
 
     series, number = numbered_work(candidate)
-    wrapper = REISSUE_WRAPPER.fullmatch(series)
-    if candidate.get('source') != 'bedetheque' or wrapper is None or not present(candidate.get('number')):
+    if candidate.get('source') != 'bedetheque' or not present(candidate.get('number')):
         return False
-    plain = wrapper[1] or wrapper[2]
-    if label_series and label_series != {plain}:
+    without_wrapper, removed = REISSUE_WRAPPER.subn('', series)
+    plain = ' '.join(without_wrapper.split())
+    if removed != 1 or not plain or (label_series and label_series != {plain}):
         return False
 
     def agrees(album: dict[str, Any]) -> bool:
