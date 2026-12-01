@@ -10514,19 +10514,19 @@
     "ubuntu_adwaita-icon-theme_50.0-1": {
       "package": "adwaita-icon-theme",
       "version": "50.0-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/adwaita-icon-theme/adwaita-icon-theme_50.0-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/adwaita-icon-theme/adwaita-icon-theme_50.0-1.dsc",
       "sha256": "e7159b1324b6eb25148fe92e7d2a57e5366b4e44bdec162f034348efd2d50323"
     },
     "ubuntu_apt_3.2.1ubuntu0.1": {
       "package": "apt",
       "version": "3.2.1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/apt/apt_3.2.1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/apt/apt_3.2.1ubuntu0.1.dsc",
       "sha256": "bd4b092b663c26898c20023e3cded33fad35b0699fea5b3dbb5150b35228a2c8"
     },
     "ubuntu_at-spi2-core_2.60.4-0ubuntu0.1": {
       "package": "at-spi2-core",
       "version": "2.60.4-0ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/at-spi2-core/at-spi2-core_2.60.4-0ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/at-spi2-core/at-spi2-core_2.60.4-0ubuntu0.1.dsc",
       "sha256": "f9734b6e24c307b3e311d600776f996295da4ef4312684132dd1ca22c506d494"
     },
     "ubuntu_base-files_14ubuntu6.2": {
@@ -10538,25 +10538,25 @@
     "ubuntu_base-passwd_3.6.8": {
       "package": "base-passwd",
       "version": "3.6.8",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/base-passwd/base-passwd_3.6.8.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/b/base-passwd/base-passwd_3.6.8.dsc",
       "sha256": "e76e572d2653f2b8eda64c662f5b4310a978ef1fdd039410ace5f6355c3af7d6"
     },
     "ubuntu_bash_5.3-2ubuntu1": {
       "package": "bash",
       "version": "5.3-2ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/bash/bash_5.3-2ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/b/bash/bash_5.3-2ubuntu1.dsc",
       "sha256": "a7127d8ebb439412493b10908b3b448bf0947637d0aaac88833e3572d951e62c"
     },
     "ubuntu_util-linux_2.41.3-3ubuntu2.2": {
       "package": "util-linux",
       "version": "2.41.3-3ubuntu2.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/util-linux_2.41.3-3ubuntu2.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/u/util-linux/util-linux_2.41.3-3ubuntu2.2.dsc",
       "sha256": "b9eacaa3492855d3260d45cabbc82aa8313718bf60ec86f12cd2c74095c2de2b"
     },
     "ubuntu_bubblewrap_0.11.1-1ubuntu0.3": {
       "package": "bubblewrap",
       "version": "0.11.1-1ubuntu0.3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/bubblewrap/bubblewrap_0.11.1-1ubuntu0.3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/b/bubblewrap/bubblewrap_0.11.1-1ubuntu0.3.dsc",
       "sha256": "7da250778205a79f20a21d4159195ccc8e4ae1fcd4f243b49a72ae773610d5e2"
     },
     "ubuntu_ca-certificates_20260816ubuntu0.26.04.1": {
@@ -10568,199 +10568,199 @@
     "ubuntu_coreutils-from_0.0.0_ubuntu25": {
       "package": "coreutils-from",
       "version": "0.0.0~ubuntu25",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/coreutils-from/coreutils-from_0.0.0~ubuntu25.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/coreutils-from/coreutils-from_0.0.0~ubuntu25.dsc",
       "sha256": "d9be15ef8e402023a24e0fa68028f14155329721ed9ff452fe90e1e30417a830"
     },
     "ubuntu_curl_8.18.0-1ubuntu2.8": {
       "package": "curl",
       "version": "8.18.0-1ubuntu2.8",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/curl/curl_8.18.0-1ubuntu2.8.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/curl/curl_8.18.0-1ubuntu2.8.dsc",
       "sha256": "121f5e78544934edf761b50277c97c21e69159e29420acc7b64b9fee56ea7208"
     },
     "ubuntu_dash_0.5.12-12ubuntu3": {
       "package": "dash",
       "version": "0.5.12-12ubuntu3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/dash/dash_0.5.12-12ubuntu3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/dash/dash_0.5.12-12ubuntu3.dsc",
       "sha256": "e08ef9207e7ccbc4384aeec972234f2fb56d8aa8d1ba6def02c88187e7c68758"
     },
     "ubuntu_dbus_1.16.2-2ubuntu4": {
       "package": "dbus",
       "version": "1.16.2-2ubuntu4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/dbus/dbus_1.16.2-2ubuntu4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/dbus/dbus_1.16.2-2ubuntu4.dsc",
       "sha256": "5092503804ba08d1c7c24b3601827fe6490ba981687f42971b1cab1e1f92d502"
     },
     "ubuntu_dconf_0.49.0-4": {
       "package": "dconf",
       "version": "0.49.0-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/dconf/dconf_0.49.0-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/dconf/dconf_0.49.0-4.dsc",
       "sha256": "8ddd98085a13027899af357ba7c0f4f38f8725ebe59bf89afff9111d7847f245"
     },
     "ubuntu_debconf_1.5.92": {
       "package": "debconf",
       "version": "1.5.92",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/debconf/debconf_1.5.92.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/debconf/debconf_1.5.92.dsc",
       "sha256": "612d1b51713fc95b205b5f222af036b1541b13734e1f183a3f37e637eda187a9"
     },
     "ubuntu_debianutils_5.23.2build1": {
       "package": "debianutils",
       "version": "5.23.2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/debianutils/debianutils_5.23.2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/debianutils/debianutils_5.23.2build1.dsc",
       "sha256": "ab153b7c7b73834ca21c5d27b9052ab5b4815d880a2ecb4d67b2d7b7707e94bc"
     },
     "ubuntu_diffutils_1_3.12-1ubuntu0.1": {
       "package": "diffutils",
       "version": "1:3.12-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/diffutils/diffutils_3.12-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/diffutils/diffutils_3.12-1ubuntu0.1.dsc",
       "sha256": "e4320de3b71b8ac9925fdc5c80693325b6aa08e22d877f6fb4f2da3ed6f9eccf"
     },
     "ubuntu_dpkg_1.23.7ubuntu1": {
       "package": "dpkg",
       "version": "1.23.7ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/dpkg/dpkg_1.23.7ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/dpkg/dpkg_1.23.7ubuntu1.dsc",
       "sha256": "fef83ee2495cf1021b253590db06086fcf60db6df7d72ba6f80b8a3bd1766da9"
     },
     "ubuntu_e2fsprogs_1.47.2-3ubuntu4": {
       "package": "e2fsprogs",
       "version": "1.47.2-3ubuntu4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/e/e2fsprogs/e2fsprogs_1.47.2-3ubuntu4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/e/e2fsprogs/e2fsprogs_1.47.2-3ubuntu4.dsc",
       "sha256": "56bd049f448bc211a3a875a4baf35cf2a1eb082f13709426367d5a433166621c"
     },
     "ubuntu_findutils_4.10.0-3build2": {
       "package": "findutils",
       "version": "4.10.0-3build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/findutils/findutils_4.10.0-3build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/findutils/findutils_4.10.0-3build2.dsc",
       "sha256": "fe0941ee86020480e78c3a2717b0ab36746535b50d3d158d87d46cf99774a0f3"
     },
     "ubuntu_fontconfig_2.17.1-3ubuntu1": {
       "package": "fontconfig",
       "version": "2.17.1-3ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fontconfig/fontconfig_2.17.1-3ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fontconfig/fontconfig_2.17.1-3ubuntu1.dsc",
       "sha256": "1e0f7507102b7f8287052b0757f43017795d0e27c0b75d85cc41d9c523ff11c2"
     },
     "ubuntu_fonts-freefont_20211204_svn4273-4build1": {
       "package": "fonts-freefont",
       "version": "20211204+svn4273-4build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-freefont/fonts-freefont_20211204+svn4273-4build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fonts-freefont/fonts-freefont_20211204+svn4273-4build1.dsc",
       "sha256": "71a956ea1dbfcd00059db84b03c8b3adc6dfb8fb1fbcb1896cd5d97ff8adc9ca"
     },
     "ubuntu_fonts-ipafont_00303-23ubuntu1": {
       "package": "fonts-ipafont",
       "version": "00303-23ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/f/fonts-ipafont/fonts-ipafont_00303-23ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/f/fonts-ipafont/fonts-ipafont_00303-23ubuntu1.dsc",
       "sha256": "919c79541e9190b2734fd2f7c6650ebcfca1f95812ef6fadcff61612dbbe6593"
     },
     "ubuntu_fonts-liberation_1_2.1.5-3build1": {
       "package": "fonts-liberation",
       "version": "1:2.1.5-3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-liberation/fonts-liberation_2.1.5-3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fonts-liberation/fonts-liberation_2.1.5-3build1.dsc",
       "sha256": "fc7d1a18ba6519f2203132b000f413584aa17218836a42490739b6167acdb0d8"
     },
     "ubuntu_fonts-noto-color-emoji_2.051-1build1": {
       "package": "fonts-noto-color-emoji",
       "version": "2.051-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051-1build1.dsc",
       "sha256": "de55a8329c1c2c68baf99974de3f5928266fd7ace9f8a2772a9489e5c5d6e120"
     },
     "ubuntu_fonts-tlwg_1_0.7.3-1build1": {
       "package": "fonts-tlwg",
       "version": "1:0.7.3-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-tlwg/fonts-tlwg_0.7.3-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fonts-tlwg/fonts-tlwg_0.7.3-1build1.dsc",
       "sha256": "1a71b6566edcb04859820f00914df50840846210e8881abf986b1aa6335c5705"
     },
     "ubuntu_unifont_1_16.0.04-1build1": {
       "package": "unifont",
       "version": "1:16.0.04-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/u/unifont/unifont_16.0.04-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/u/unifont/unifont_16.0.04-1build1.dsc",
       "sha256": "6e729a8226a55cf4d2c9044c33bba6f92bc93c819973ed4178d525eb025e3a61"
     },
     "ubuntu_fonts-wqy-zenhei_0.9.45-8build1": {
       "package": "fonts-wqy-zenhei",
       "version": "0.9.45-8build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/f/fonts-wqy-zenhei/fonts-wqy-zenhei_0.9.45-8build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/f/fonts-wqy-zenhei/fonts-wqy-zenhei_0.9.45-8build1.dsc",
       "sha256": "1e3db6f29e31ba586927d7e7146fdd6fbab4c9bdb229b7d113b540b4b6501d0d"
     },
     "ubuntu_gcc-16_16-20260322-1ubuntu1": {
       "package": "gcc-16",
       "version": "16-20260322-1ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-16/gcc-16_16-20260322-1ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gcc-16/gcc-16_16-20260322-1ubuntu1.dsc",
       "sha256": "64a579a45be2dafef92bf8e0984223dd1c009df061d2890f584fd8c08f41b2f2"
     },
     "ubuntu_git_1_2.53.0-1ubuntu1.1": {
       "package": "git",
       "version": "1:2.53.0-1ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/git/git_2.53.0-1ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/git/git_2.53.0-1ubuntu1.1.dsc",
       "sha256": "a03efc2e24b2bd99f3ae9f1b9382bc2fe2d037a05459f2ae3fdf0e8085f4e9cc"
     },
     "ubuntu_glycin_2.1.5_ds-0ubuntu0.2": {
       "package": "glycin",
       "version": "2.1.5+ds-0ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glycin/glycin_2.1.5+ds-0ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/glycin/glycin_2.1.5+ds-0ubuntu0.2.dsc",
       "sha256": "11529aca9fedc27e67f205524b4974008031fbbe6097df6b760655bacc6f3339"
     },
     "ubuntu_coreutils_9.7-3ubuntu2.1": {
       "package": "coreutils",
       "version": "9.7-3ubuntu2.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/coreutils/coreutils_9.7-3ubuntu2.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/coreutils/coreutils_9.7-3ubuntu2.1.dsc",
       "sha256": "ae362889a534c64f673faf230719159d91ba6f765dfa42b3e7a31cc7ebd32f74"
     },
     "ubuntu_gnupg2_2.4.8-4ubuntu3.1": {
       "package": "gnupg2",
       "version": "2.4.8-4ubuntu3.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gnupg2/gnupg2_2.4.8-4ubuntu3.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gnupg2/gnupg2_2.4.8-4ubuntu3.1.dsc",
       "sha256": "331c3eb9a5ecd2cb051e11845c8d485789a3fa9bd0ebd0491c08ad09ddef74c6"
     },
     "ubuntu_grep_3.12-1": {
       "package": "grep",
       "version": "3.12-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/grep/grep_3.12-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/grep/grep_3.12-1.dsc",
       "sha256": "ce35486482abc0591a00be0848c90a3f40ce14b62e501da637296d23bc4c29f4"
     },
     "ubuntu_gtk4_4.22.4_ds-0ubuntu0.2": {
       "package": "gtk4",
       "version": "4.22.4+ds-0ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gtk4/gtk4_4.22.4+ds-0ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gtk4/gtk4_4.22.4+ds-0ubuntu0.2.dsc",
       "sha256": "9ae5960dc91d51c6b9d3e2ffe497d92dad839c7535b0fbf8c6d8d22b66830f52"
     },
     "ubuntu_gzip_1.14-1_exp2ubuntu1.1": {
       "package": "gzip",
       "version": "1.14-1~exp2ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gzip/gzip_1.14-1~exp2ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gzip/gzip_1.14-1~exp2ubuntu1.1.dsc",
       "sha256": "d060f9dad7defae2656a72c20d2999a71ac13e28ae4e4706c99e3a03f88c8c03"
     },
     "ubuntu_hicolor-icon-theme_0.18-2build1": {
       "package": "hicolor-icon-theme",
       "version": "0.18-2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/h/hicolor-icon-theme/hicolor-icon-theme_0.18-2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/h/hicolor-icon-theme/hicolor-icon-theme_0.18-2build1.dsc",
       "sha256": "3b2d42a5eb5ed623e3f24e45f0681ce04c1a04c4c7f9ae3dcf4259347390fce0"
     },
     "ubuntu_hostname_3.25build1": {
       "package": "hostname",
       "version": "3.25build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/h/hostname/hostname_3.25build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/h/hostname/hostname_3.25build1.dsc",
       "sha256": "bd88940a19a729f44a0c5eb1b79bb2d5e0e9e76289838bc699bdd44b18c326a3"
     },
     "ubuntu_init-system-helpers_1.69": {
       "package": "init-system-helpers",
       "version": "1.69",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/i/init-system-helpers/init-system-helpers_1.69.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/i/init-system-helpers/init-system-helpers_1.69.dsc",
       "sha256": "99b681c969728fba085226b1d1fd25cc37c9fe16f9eb5118e679d845b50ae7ee"
     },
     "ubuntu_acl_2.3.2-2": {
       "package": "acl",
       "version": "2.3.2-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/acl/acl_2.3.2-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/acl/acl_2.3.2-2.dsc",
       "sha256": "1f42130ccb5442fe2db2aee1dcc03c51a31512dd2519a38e8fc9270c5abbc807"
     },
     "ubuntu_aom_3.13.1-2ubuntu0.1": {
       "package": "aom",
       "version": "3.13.1-2ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/aom/aom_3.13.1-2ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/aom/aom_3.13.1-2ubuntu0.1.dsc",
       "sha256": "21b69e5c6db9b9cc49a2b1f7fabf1ee52b97eba6ed8213fa5a43086a87409394"
     },
     "ubuntu_apparmor_5.0.2-0ubuntu1_26.04.1": {
       "package": "apparmor",
       "version": "5.0.2-0ubuntu1~26.04.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/apparmor/apparmor_5.0.2-0ubuntu1~26.04.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/apparmor/apparmor_5.0.2-0ubuntu1~26.04.1.dsc",
       "sha256": "a369a9e238fe5e48edc646f7be61c1a73d75a9dc28fdde37fbecfee0c0165bb3"
     },
     "ubuntu_alsa-lib_1.2.15.3-1ubuntu1.1": {
@@ -10772,145 +10772,145 @@
     "ubuntu_attr_1_2.5.2-4ubuntu0.1": {
       "package": "attr",
       "version": "1:2.5.2-4ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/attr/attr_2.5.2-4ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/attr/attr_2.5.2-4ubuntu0.1.dsc",
       "sha256": "b97012c2ba8729741cc56e99dc2cce09e073c2cf2e25f98b7aef7536a82d8d1e"
     },
     "ubuntu_audit_1_4.1.2-1ubuntu0.1": {
       "package": "audit",
       "version": "1:4.1.2-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/audit/audit_4.1.2-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/audit/audit_4.1.2-1ubuntu0.1.dsc",
       "sha256": "bda1d2add922e3dc92ff91f5e016a34bc86d3fe90b1c2f0c11d419da347f041e"
     },
     "ubuntu_avahi_0.8-18ubuntu1.1": {
       "package": "avahi",
       "version": "0.8-18ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/a/avahi/avahi_0.8-18ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/a/avahi/avahi_0.8-18ubuntu1.1.dsc",
       "sha256": "8f681902a18f270adf18195c429a3d1d5fc6efbec27831cabb380321a8eb8d56"
     },
     "ubuntu_ffmpeg_7_8.0.1-3ubuntu2": {
       "package": "ffmpeg",
       "version": "7:8.0.1-3ubuntu2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/f/ffmpeg/ffmpeg_8.0.1-3ubuntu2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/f/ffmpeg/ffmpeg_8.0.1-3ubuntu2.dsc",
       "sha256": "70ac30ebbb7e89fc4ebc4438457fab7c1deea5b62986577bfb1c866fee72436e"
     },
     "ubuntu_brotli_1.2.0-3ubuntu0.1": {
       "package": "brotli",
       "version": "1.2.0-3ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/brotli/brotli_1.2.0-3ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/b/brotli/brotli_1.2.0-3ubuntu0.1.dsc",
       "sha256": "52a4d2fc9f0e42cafa9560ea1d387163f5e01d2bd5e03be1d5bb4fe525ded5ce"
     },
     "ubuntu_libbsd_0.12.2-2build2": {
       "package": "libbsd",
       "version": "0.12.2-2build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libb/libbsd/libbsd_0.12.2-2build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libb/libbsd/libbsd_0.12.2-2build2.dsc",
       "sha256": "f56c9da7c4ed48adae604a1cf5441c16cb50a694a5261345d884ddacd19a753c"
     },
     "ubuntu_bzip2_1.0.8-6ubuntu0.1": {
       "package": "bzip2",
       "version": "1.0.8-6ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/b/bzip2/bzip2_1.0.8-6ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/b/bzip2/bzip2_1.0.8-6ubuntu0.1.dsc",
       "sha256": "d894b5cb07c6d0fa559fbd474f140e876f7f99e5084a1bc657278ba0404b9c37"
     },
     "ubuntu_glibc_2.43-2ubuntu2.7": {
       "package": "glibc",
       "version": "2.43-2ubuntu2.7",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.43-2ubuntu2.7.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/glibc/glibc_2.43-2ubuntu2.7.dsc",
       "sha256": "f2ef1d49c67efaf54870b87f858ec8b7a97fa1d3be31ce1b91314697b3f080d5"
     },
     "ubuntu_cairo_1.18.4-3": {
       "package": "cairo",
       "version": "1.18.4-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/cairo/cairo_1.18.4-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/cairo/cairo_1.18.4-3.dsc",
       "sha256": "5dfb99f2896a2f23810cde3e80e930bd917079b143e4e984feb44ba018590d2a"
     },
     "ubuntu_libcap-ng_0.8.5-4build5": {
       "package": "libcap-ng",
       "version": "0.8.5-4build5",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libc/libcap-ng/libcap-ng_0.8.5-4build5.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libc/libcap-ng/libcap-ng_0.8.5-4build5.dsc",
       "sha256": "f9cbe799e173a176395d8ae4acf373480ef82d8ff67347d85713aba9ae717898"
     },
     "ubuntu_libcap2_1_2.75-10ubuntu2": {
       "package": "libcap2",
       "version": "1:2.75-10ubuntu2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libc/libcap2/libcap2_2.75-10ubuntu2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libc/libcap2/libcap2_2.75-10ubuntu2.dsc",
       "sha256": "2ec116ec4bd933b935466a42b806f88793f6c9832a9b21711edac8fa9c7e2eda"
     },
     "ubuntu_codec2_1.2.0-4": {
       "package": "codec2",
       "version": "1.2.0-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/c/codec2/codec2_1.2.0-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/c/codec2/codec2_1.2.0-4.dsc",
       "sha256": "d3a8125d2b5e4be3834d4bfcb8a386e9bdda692016d85e728e0804d9ffb42446"
     },
     "ubuntu_colord_1.4.8-3": {
       "package": "colord",
       "version": "1.4.8-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/colord/colord_1.4.8-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/colord/colord_1.4.8-3.dsc",
       "sha256": "bb791ec4ab4f3a8e51f7437aa74fa247adaae01ae840311dfb3e708f3f472f6a"
     },
     "ubuntu_libxcrypt_1_4.5.1-1": {
       "package": "libxcrypt",
       "version": "1:4.5.1-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxcrypt/libxcrypt_4.5.1-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxcrypt/libxcrypt_4.5.1-1.dsc",
       "sha256": "c9051653fc74d9209e8a3f8b496c359cfecdf7992b0a73f69c090973bae90e4b"
     },
     "ubuntu_cups_2.4.16-1ubuntu1.3": {
       "package": "cups",
       "version": "2.4.16-1ubuntu1.3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/cups/cups_2.4.16-1ubuntu1.3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/cups/cups_2.4.16-1ubuntu1.3.dsc",
       "sha256": "fa0ea02067fffe9d5125d00d22d4e0d7936ac52b788743db517baabeee94b4f6"
     },
     "ubuntu_libdatrie_0.2.14-1": {
       "package": "libdatrie",
       "version": "0.2.14-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libd/libdatrie/libdatrie_0.2.14-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libd/libdatrie/libdatrie_0.2.14-1.dsc",
       "sha256": "ae0434bcde3663feaea221c5ac6539baa19152ca02dc80d7280aef8fa839a38d"
     },
     "ubuntu_dav1d_1.5.3-1": {
       "package": "dav1d",
       "version": "1.5.3-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/d/dav1d/dav1d_1.5.3-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/d/dav1d/dav1d_1.5.3-1.dsc",
       "sha256": "1592217a09f18e62b59851631d467c931c5891dacd087e02a7469c379b5e819c"
     },
     "ubuntu_db5.3_5.3.28_dfsg2-10ubuntu1": {
       "package": "db5.3",
       "version": "5.3.28+dfsg2-10ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/db5.3/db5.3_5.3.28+dfsg2-10ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/d/db5.3/db5.3_5.3.28+dfsg2-10ubuntu1.dsc",
       "sha256": "12c95f53a2dec9cf8dff8de23967f46f16a0c92fcc7e3ee90ebbbbbb12df4b1b"
     },
     "ubuntu_cdebconf_0.280ubuntu1": {
       "package": "cdebconf",
       "version": "0.280ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/cdebconf/cdebconf_0.280ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/cdebconf/cdebconf_0.280ubuntu1.dsc",
       "sha256": "8e2ae2596d7850599eb0974c9ac31380e06aaf0be5a3b86b45e48a1b5c8a4cc7"
     },
     "ubuntu_libdrm_2.4.131-1": {
       "package": "libdrm",
       "version": "2.4.131-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libd/libdrm/libdrm_2.4.131-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libd/libdrm/libdrm_2.4.131-1.dsc",
       "sha256": "2745f7192c135869963a495ef93880a39eb080c180e5a53afc9226dbb5c1df60"
     },
     "ubuntu_libedit_3.1-20251016-1": {
       "package": "libedit",
       "version": "3.1-20251016-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libe/libedit/libedit_3.1-20251016-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libe/libedit/libedit_3.1-20251016-1.dsc",
       "sha256": "82f4a6ba02d58128414520489537cd73d765c2ed3fb636cc6708f1c576f51bfe"
     },
     "ubuntu_elfutils_0.194-4": {
       "package": "elfutils",
       "version": "0.194-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/e/elfutils/elfutils_0.194-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/e/elfutils/elfutils_0.194-4.dsc",
       "sha256": "4b427b9efe2c894f965d8b944f4e886606c36517da20a36bdc08584e497561f7"
     },
     "ubuntu_libepoxy_1.5.10-2build1": {
       "package": "libepoxy",
       "version": "1.5.10-2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libe/libepoxy/libepoxy_1.5.10-2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libe/libepoxy/libepoxy_1.5.10-2build1.dsc",
       "sha256": "1a110220397276bb6e0d0dbaa8718c9c87b11bf74a6804bc1d652a9153cb70e7"
     },
     "ubuntu_liberror-perl_0.17030-1": {
       "package": "liberror-perl",
       "version": "0.17030-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libe/liberror-perl/liberror-perl_0.17030-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libe/liberror-perl/liberror-perl_0.17030-1.dsc",
       "sha256": "44590c5e4057ee2b2090b7ca661cdbead886528a2b5b5fa7ae708f8b9c1814bf"
     },
     "ubuntu_expat_2.7.4-1ubuntu0.2": {
@@ -10922,91 +10922,91 @@
     "ubuntu_libffi_3.5.2-4": {
       "package": "libffi",
       "version": "3.5.2-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libf/libffi/libffi_3.5.2-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libf/libffi/libffi_3.5.2-4.dsc",
       "sha256": "537ef63c317c13600feee9398eb5137d5e8e82326330d85252f257c44ab161af"
     },
     "ubuntu_libfontenc_1_1.1.8-1build2": {
       "package": "libfontenc",
       "version": "1:1.1.8-1build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libf/libfontenc/libfontenc_1.1.8-1build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libf/libfontenc/libfontenc_1.1.8-1build2.dsc",
       "sha256": "4bd65dbb3c10034bfaf5c0426e18867e118a1117050bd22f0d35c13c49be0960"
     },
     "ubuntu_freetype_2.14.2_dfsg-1ubuntu0.2": {
       "package": "freetype",
       "version": "2.14.2+dfsg-1ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/freetype/freetype_2.14.2+dfsg-1ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/freetype/freetype_2.14.2+dfsg-1ubuntu0.2.dsc",
       "sha256": "37305c65f89ccfdbfdaafba675a203865603180eedd44578fb30a3b38dc6ae0c"
     },
     "ubuntu_fribidi_1.0.16-5": {
       "package": "fribidi",
       "version": "1.0.16-5",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/f/fribidi/fribidi_1.0.16-5.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/f/fribidi/fribidi_1.0.16-5.dsc",
       "sha256": "bc60303e25c24c017928a8e19766a0d10c7196ddeb419a646b0781d746cba918"
     },
     "ubuntu_mesa_26.0.8-1ubuntu0.3": {
       "package": "mesa",
       "version": "26.0.8-1ubuntu0.3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa_26.0.8-1ubuntu0.3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/m/mesa/mesa_26.0.8-1ubuntu0.3.dsc",
       "sha256": "e0fa1d89e75c005026cb8d684d444c91a6a2fb4625e11c0d2a32b5114c5718f4"
     },
     "ubuntu_libgcrypt20_1.12.0-2ubuntu1.1": {
       "package": "libgcrypt20",
       "version": "1.12.0-2ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libg/libgcrypt20/libgcrypt20_1.12.0-2ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libg/libgcrypt20/libgcrypt20_1.12.0-2ubuntu1.1.dsc",
       "sha256": "c12d5542fecbc5033228146ce622e207646705163efa4ca94f5113cf14ba291b"
     },
     "ubuntu_gdbm_1.26-1build1": {
       "package": "gdbm",
       "version": "1.26-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gdbm/gdbm_1.26-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gdbm/gdbm_1.26-1build1.dsc",
       "sha256": "ae64d944a1f2ec46d872a27714c30f6b79e68f8398628bb801f80467972fa0ac"
     },
     "ubuntu_gdk-pixbuf_2.44.5_dfsg-4ubuntu1": {
       "package": "gdk-pixbuf",
       "version": "2.44.5+dfsg-4ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gdk-pixbuf/gdk-pixbuf_2.44.5+dfsg-4ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gdk-pixbuf/gdk-pixbuf_2.44.5+dfsg-4ubuntu1.dsc",
       "sha256": "c794a55b02751287cbcd3b283c0f859bb8c9f1b4989273ec9f0ff13a17c0343a"
     },
     "ubuntu_libglvnd_1.7.0-3": {
       "package": "libglvnd",
       "version": "1.7.0-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libg/libglvnd/libglvnd_1.7.0-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libg/libglvnd/libglvnd_1.7.0-3.dsc",
       "sha256": "b4efcf015385c1e06052ac6e59f6c1bdbd4d2c5ff382970603f2f87ed6fb5205"
     },
     "ubuntu_glib2.0_2.88.0-1ubuntu0.1": {
       "package": "glib2.0",
       "version": "2.88.0-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glib2.0/glib2.0_2.88.0-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/glib2.0/glib2.0_2.88.0-1ubuntu0.1.dsc",
       "sha256": "d018220f4ab35797b587a36031c72248ae9f3b25034d5caa0044dd13f6a5e37b"
     },
     "ubuntu_gmp_2_6.3.0_dfsg-5ubuntu2": {
       "package": "gmp",
       "version": "2:6.3.0+dfsg-5ubuntu2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gmp/gmp_6.3.0+dfsg-5ubuntu2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gmp/gmp_6.3.0+dfsg-5ubuntu2.dsc",
       "sha256": "124ecc12680fb9cef589e9c4c60abba140cb5439f2742f109500fe7214d4db18"
     },
     "ubuntu_gnutls28_3.8.12-2ubuntu1.1": {
       "package": "gnutls28",
       "version": "3.8.12-2ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gnutls28/gnutls28_3.8.12-2ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gnutls28/gnutls28_3.8.12-2ubuntu1.1.dsc",
       "sha256": "05af95f4a219bfa817324ac40c2d94d499e0b082e4cea63ea11693790d90673e"
     },
     "ubuntu_libgpg-error_1.58-2": {
       "package": "libgpg-error",
       "version": "1.58-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libg/libgpg-error/libgpg-error_1.58-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libg/libgpg-error/libgpg-error_1.58-2.dsc",
       "sha256": "076b92cc3a6c7a8815a7772220544581e6cc79ecfd13573512403d8417f7e9b9"
     },
     "ubuntu_graphite2_1.3.14-11ubuntu1.1": {
       "package": "graphite2",
       "version": "1.3.14-11ubuntu1.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/graphite2/graphite2_1.3.14-11ubuntu1.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/graphite2/graphite2_1.3.14-11ubuntu1.1.dsc",
       "sha256": "aacabe733c50c79b44af9496a8f1c767b9aae7bbbfd132bbfab8b2a476c4d587"
     },
     "ubuntu_libgsm_1.0.23-2": {
       "package": "libgsm",
       "version": "1.0.23-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/libg/libgsm/libgsm_1.0.23-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/libg/libgsm/libgsm_1.0.23-2.dsc",
       "sha256": "a17e2b52167a3ade8aba028d9f1980ab893a04e8c257e141d336764307fef424"
     },
     "ubuntu_krb5_1.22.1-2ubuntu4.1": {
@@ -11018,13 +11018,13 @@
     "ubuntu_gtk_3.0_3.24.52-0ubuntu1": {
       "package": "gtk+3.0",
       "version": "3.24.52-0ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gtk+3.0/gtk+3.0_3.24.52-0ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/g/gtk+3.0/gtk+3.0_3.24.52-0ubuntu1.dsc",
       "sha256": "e728d7ed6115281cf76129a96f92e309d69eeafb696a88cf3a9884a0b1fa3dc1"
     },
     "ubuntu_harfbuzz_12.3.2-2": {
       "package": "harfbuzz",
       "version": "12.3.2-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/h/harfbuzz/harfbuzz_12.3.2-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/h/harfbuzz/harfbuzz_12.3.2-2.dsc",
       "sha256": "d6e9e342b811b32697413fb8b9ad795b01227fc5ee7cd42680aad9e4e7877b4a"
     },
     "ubuntu_libheif_1.21.2-3ubuntu0.6": {
@@ -11036,157 +11036,157 @@
     "ubuntu_nettle_3.10.2-1": {
       "package": "nettle",
       "version": "3.10.2-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/nettle/nettle_3.10.2-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/n/nettle/nettle_3.10.2-1.dsc",
       "sha256": "e2f713973191da5d021759173f2176c21abb5f9420df45cd93a8ff058d62493f"
     },
     "ubuntu_highway_1.3.0-2": {
       "package": "highway",
       "version": "1.3.0-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/h/highway/highway_1.3.0-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/h/highway/highway_1.3.0-2.dsc",
       "sha256": "c50f8bb6fbc9341f1ced977789ec282a3b3a3cb8e3e14b2e94c0616df5f9b867"
     },
     "ubuntu_libice_2_1.1.1-1build1": {
       "package": "libice",
       "version": "2:1.1.1-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libi/libice/libice_1.1.1-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libi/libice/libice_1.1.1-1build1.dsc",
       "sha256": "962a510fab962b042108aa853090239bb09f3803b6b4609dd9d84b348923affa"
     },
     "ubuntu_libidn2_2.3.8-4build1": {
       "package": "libidn2",
       "version": "2.3.8-4build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libi/libidn2/libidn2_2.3.8-4build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libi/libidn2/libidn2_2.3.8-4build1.dsc",
       "sha256": "71c5ea4ac74a90f59a6c641a03b17f140c431aa02ca861ebd5897fde84d1fbe8"
     },
     "ubuntu_jpeg-xl_0.11.1-6ubuntu4.2": {
       "package": "jpeg-xl",
       "version": "0.11.1-6ubuntu4.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/j/jpeg-xl/jpeg-xl_0.11.1-6ubuntu4.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/j/jpeg-xl/jpeg-xl_0.11.1-6ubuntu4.2.dsc",
       "sha256": "0c47ea2323548b381e458a91e7f2aa57d88cc1f5fdf3a489dbae7083e421fa3d"
     },
     "ubuntu_keyutils_1.6.3-6ubuntu3": {
       "package": "keyutils",
       "version": "1.6.3-6ubuntu3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/k/keyutils/keyutils_1.6.3-6ubuntu3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/k/keyutils/keyutils_1.6.3-6ubuntu3.dsc",
       "sha256": "ba44d62a5bcf68a8cbd872d8cabe7570b54a3b17101ea5ff260adf33de5c4302"
     },
     "ubuntu_lcms2_2.17-1ubuntu0.2": {
       "package": "lcms2",
       "version": "2.17-1ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/lcms2/lcms2_2.17-1ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/l/lcms2/lcms2_2.17-1ubuntu0.2.dsc",
       "sha256": "5f8c6db80b2d7b1ca94441943dde8d5e7d024c462ee803e0636550a80200fa37"
     },
     "ubuntu_openldap_2.6.10_dfsg-1ubuntu5": {
       "package": "openldap",
       "version": "2.6.10+dfsg-1ubuntu5",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openldap/openldap_2.6.10+dfsg-1ubuntu5.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/o/openldap/openldap_2.6.10+dfsg-1ubuntu5.dsc",
       "sha256": "88dcaf31dac1a493430427d7d9ff2cb5c4138b1e0ab6c53c5be7c1d9c87f403c"
     },
     "ubuntu_llvm-toolchain-21_1_21.1.8-6ubuntu1": {
       "package": "llvm-toolchain-21",
       "version": "1:21.1.8-6ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/llvm-toolchain-21/llvm-toolchain-21_21.1.8-6ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/l/llvm-toolchain-21/llvm-toolchain-21_21.1.8-6ubuntu1.dsc",
       "sha256": "2c11b3229557161cf15054b30627765b274fda20c7294878b10eb3cc050bc6e9"
     },
     "ubuntu_lz4_1.10.0-8": {
       "package": "lz4",
       "version": "1.10.0-8",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/lz4/lz4_1.10.0-8.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/l/lz4/lz4_1.10.0-8.dsc",
       "sha256": "4f8a893c7aeee9516aa35a95cbaa293a867d1c57811b2e80ac9a4dd0dc0c51d7"
     },
     "ubuntu_xz-utils_5.8.3-1ubuntu0.1": {
       "package": "xz-utils",
       "version": "5.8.3-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xz-utils/xz-utils_5.8.3-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xz-utils/xz-utils_5.8.3-1ubuntu0.1.dsc",
       "sha256": "769acc95d5342336a630b58bc0133c164c04c3b674e7b71f12cb2eec6db5a004"
     },
     "ubuntu_libmd_1.1.0-2build4": {
       "package": "libmd",
       "version": "1.1.0-2build4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libm/libmd/libmd_1.1.0-2build4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libm/libmd/libmd_1.1.0-2build4.dsc",
       "sha256": "8c735703ff1b9699379c6cf538d07199d6f532dce3bcab4a1bde0ae5f7e25a21"
     },
     "ubuntu_lame_3.101_svn6525_dfsg-2ubuntu0.1": {
       "package": "lame",
       "version": "3.101~svn6525+dfsg-2ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/lame/lame_3.101~svn6525+dfsg-2ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/l/lame/lame_3.101~svn6525+dfsg-2ubuntu0.1.dsc",
       "sha256": "d4c12b43ff22941a04a9d309229e423bdfe6e6f42f2484b2fdac60aafc4c1ae0"
     },
     "ubuntu_mpg123_1.33.3-2": {
       "package": "mpg123",
       "version": "1.33.3-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/m/mpg123/mpg123_1.33.3-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/m/mpg123/mpg123_1.33.3-2.dsc",
       "sha256": "beebaa290a91ffb665898a53bc0cd11b8f614d2495958c687272469acfd2f6c7"
     },
     "ubuntu_ncurses_6.6_20251231-1": {
       "package": "ncurses",
       "version": "6.6+20251231-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/ncurses/ncurses_6.6+20251231-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/n/ncurses/ncurses_6.6+20251231-1.dsc",
       "sha256": "1c7b340d53b1fc75df31bc219e6395c7d6474348b2ec968098c1a0cc7cecfe0e"
     },
     "ubuntu_nghttp2_1.68.0-2ubuntu0.2": {
       "package": "nghttp2",
       "version": "1.68.0-2ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/nghttp2/nghttp2_1.68.0-2ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/n/nghttp2/nghttp2_1.68.0-2ubuntu0.2.dsc",
       "sha256": "45a9d539b2abc000cbe6d8b40a1d26f10c29550e59393c33acc84e5fc3919e69"
     },
     "ubuntu_numactl_2.0.19-1build1": {
       "package": "numactl",
       "version": "2.0.19-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/numactl/numactl_2.0.19-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/n/numactl/numactl_2.0.19-1build1.dsc",
       "sha256": "733d41622c512d5db709ca6a0a521b60b25d3d5e5d0ee32b8762d7ddb39a5425"
     },
     "ubuntu_libogg_1.3.6-2": {
       "package": "libogg",
       "version": "1.3.6-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libo/libogg/libogg_1.3.6-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libo/libogg/libogg_1.3.6-2.dsc",
       "sha256": "967855d2d86d13e63a5f20f48176afedbf33ed12aeecae64b10526835e2865ea"
     },
     "ubuntu_openjpeg2_2.5.4-1ubuntu0.1": {
       "package": "openjpeg2",
       "version": "2.5.4-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openjpeg2/openjpeg2_2.5.4-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/o/openjpeg2/openjpeg2_2.5.4-1ubuntu0.1.dsc",
       "sha256": "50402013fb46bfd2fd5f405d7fa0ad703362168d9ef419c734603855eedb7097"
     },
     "ubuntu_opus_1.6.1-1": {
       "package": "opus",
       "version": "1.6.1-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/opus/opus_1.6.1-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/o/opus/opus_1.6.1-1.dsc",
       "sha256": "41d4a0cec7ee0abd138291090ccb896c4b521efa565ef4ca7795232fe92ce30f"
     },
     "ubuntu_p11-kit_0.26.2-2": {
       "package": "p11-kit",
       "version": "0.26.2-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/p11-kit/p11-kit_0.26.2-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/p11-kit/p11-kit_0.26.2-2.dsc",
       "sha256": "066316279c279ca964caa83d92b0f9263914fbbe3c329419e3eec9ffb30540fb"
     },
     "ubuntu_pam_1.7.0-5ubuntu3.2": {
       "package": "pam",
       "version": "1.7.0-5ubuntu3.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pam/pam_1.7.0-5ubuntu3.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/pam/pam_1.7.0-5ubuntu3.2.dsc",
       "sha256": "cf2f6417245e5f17b61d1fd46a8a698ae5ef9c87256f95b8dc132df05e86b1d4"
     },
     "ubuntu_systemd_259.9-0ubuntu0.1": {
       "package": "systemd",
       "version": "259.9-0ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/systemd/systemd_259.9-0ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/systemd/systemd_259.9-0ubuntu0.1.dsc",
       "sha256": "17ad848e882b6b91ac0d31300181bb4ec6b221077329b0c5296c9765cce769b5"
     },
     "ubuntu_pango1.0_1.57.0-1": {
       "package": "pango1.0",
       "version": "1.57.0-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/pango1.0_1.57.0-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/pango1.0/pango1.0_1.57.0-1.dsc",
       "sha256": "d8a6e375236a70b7a84fb96b29c5f63b26a635beaa97ba2a19ec0e0c99430482"
     },
     "ubuntu_libpciaccess_0.18.1-1ubuntu4.1": {
       "package": "libpciaccess",
       "version": "0.18.1-1ubuntu4.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpciaccess/libpciaccess_0.18.1-1ubuntu4.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libp/libpciaccess/libpciaccess_0.18.1-1ubuntu4.1.dsc",
       "sha256": "bf8d3b7932a564f388326319054d3500f210fecbaf811018e7b110d3376e5420"
     },
     "ubuntu_pcre2_10.46-1build1": {
       "package": "pcre2",
       "version": "10.46-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pcre2/pcre2_10.46-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/pcre2/pcre2_10.46-1build1.dsc",
       "sha256": "0e10c366d10e72b6940fcf37b61c2309d0136e05edff7adb1843030c0765f155"
     },
     "ubuntu_perl_5.40.1-7ubuntu0.3": {
@@ -11198,517 +11198,517 @@
     "ubuntu_pixman_0.46.4-1": {
       "package": "pixman",
       "version": "0.46.4-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pixman/pixman_0.46.4-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/pixman/pixman_0.46.4-1.dsc",
       "sha256": "cb83e2f57bff31103db1d6248cacf07862cf060fcbd651b03bdd4cafb61df62c"
     },
     "ubuntu_libpng1.6_1.6.57-1ubuntu0.1": {
       "package": "libpng1.6",
       "version": "1.6.57-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpng1.6/libpng1.6_1.6.57-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libp/libpng1.6/libpng1.6_1.6.57-1ubuntu0.1.dsc",
       "sha256": "c1b191f7a9f1f83a1106e8910d3331ee1c5304da747b83199014b0270f4cd2c5"
     },
     "ubuntu_procps_2_4.0.4-9ubuntu1": {
       "package": "procps",
       "version": "2:4.0.4-9ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/procps/procps_4.0.4-9ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/p/procps/procps_4.0.4-9ubuntu1.dsc",
       "sha256": "02942f7296bb9f0db5177ee4d88909583b0eeb751b2ef9a675116c09d2ef176b"
     },
     "ubuntu_libpsl_0.21.2-1.1build2": {
       "package": "libpsl",
       "version": "0.21.2-1.1build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpsl/libpsl_0.21.2-1.1build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libp/libpsl/libpsl_0.21.2-1.1build2.dsc",
       "sha256": "7c5b3688d51ffe733e61bb32fcfd8304acbf76583d21bce75ff5c3bf7e04042f"
     },
     "ubuntu_rust-rav1e_0.8.1-7": {
       "package": "rust-rav1e",
       "version": "0.8.1-7",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/r/rust-rav1e/rust-rav1e_0.8.1-7.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/r/rust-rav1e/rust-rav1e_0.8.1-7.dsc",
       "sha256": "d9488eff4b609ce5f404acd93b0f7e200d0ae436265754fb1335e99eff61e6ec"
     },
     "ubuntu_librsvg_2.61.3_dfsg-3ubuntu0.1": {
       "package": "librsvg",
       "version": "2.61.3+dfsg-3ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libr/librsvg/librsvg_2.61.3+dfsg-3ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libr/librsvg/librsvg_2.61.3+dfsg-3ubuntu0.1.dsc",
       "sha256": "da351c54a0c9c2cd5e77638e7582968d9efffaffa95d31a0c2ba39a6c6f1fe5f"
     },
     "ubuntu_rtmpdump_2.4_20151223.gitfa8646d.1-3": {
       "package": "rtmpdump",
       "version": "2.4+20151223.gitfa8646d.1-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/r/rtmpdump/rtmpdump_2.4+20151223.gitfa8646d.1-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/r/rtmpdump/rtmpdump_2.4+20151223.gitfa8646d.1-3.dsc",
       "sha256": "8a593a016f6c816dac66ba78a49915af645056acf424146c3488edd27c52075c"
     },
     "ubuntu_cyrus-sasl2_2.1.28_dfsg1-9ubuntu3": {
       "package": "cyrus-sasl2",
       "version": "2.1.28+dfsg1-9ubuntu3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/cyrus-sasl2_2.1.28+dfsg1-9ubuntu3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/c/cyrus-sasl2/cyrus-sasl2_2.1.28+dfsg1-9ubuntu3.dsc",
       "sha256": "31f3078127eb019aa785f1f32e9b0ae176738ce53e41762b18162f1d3a9d2443"
     },
     "ubuntu_libseccomp_2.6.0-2ubuntu5": {
       "package": "libseccomp",
       "version": "2.6.0-2ubuntu5",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libseccomp/libseccomp_2.6.0-2ubuntu5.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libseccomp/libseccomp_2.6.0-2ubuntu5.dsc",
       "sha256": "0c74c8329d4febd0b5c74466dc418d104a49f61fd117c3f19465fca826797529"
     },
     "ubuntu_libselinux_3.9-4build1": {
       "package": "libselinux",
       "version": "3.9-4build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libselinux/libselinux_3.9-4build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libselinux/libselinux_3.9-4build1.dsc",
       "sha256": "6649868ebdd0b235b8c50e2357055cb91da89b3c1b9805c1b7d8f345f22b3952"
     },
     "ubuntu_libsemanage_3.9-1build1": {
       "package": "libsemanage",
       "version": "3.9-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libsemanage/libsemanage_3.9-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libsemanage/libsemanage_3.9-1build1.dsc",
       "sha256": "5bdf2f5efd687142c290685dc04bf2c9f08dd8d8c805366108d40d4431d6cae7"
     },
     "ubuntu_lm-sensors_1_3.6.2-2build1": {
       "package": "lm-sensors",
       "version": "1:3.6.2-2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/lm-sensors/lm-sensors_3.6.2-2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/l/lm-sensors/lm-sensors_3.6.2-2build1.dsc",
       "sha256": "8c33e81e346088b3c89841d883ac3a28a8feb09b0223a04d568fddf747244437"
     },
     "ubuntu_libsepol_3.9-2": {
       "package": "libsepol",
       "version": "3.9-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libsepol/libsepol_3.9-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libsepol/libsepol_3.9-2.dsc",
       "sha256": "fca98e9732bd9385e689f1b3bec87517a938217d5e3bf735cd88b9ee5c971850"
     },
     "ubuntu_libwebp_1.5.0-0.1build1": {
       "package": "libwebp",
       "version": "1.5.0-0.1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libw/libwebp/libwebp_1.5.0-0.1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libw/libwebp/libwebp_1.5.0-0.1build1.dsc",
       "sha256": "e2022160126aec63ee4c30a1616bcd8906d29f8f21d96c1e12ef3edfa84a9abe"
     },
     "ubuntu_shine_3.1.1-3build1": {
       "package": "shine",
       "version": "3.1.1-3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/s/shine/shine_3.1.1-3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/s/shine/shine_3.1.1-3build1.dsc",
       "sha256": "0af8a635e4c996c10fe9955e291709aa9ff4d84e2bb327db9103735dc3b88469"
     },
     "ubuntu_libsm_2_1.2.6-1build1": {
       "package": "libsm",
       "version": "2:1.2.6-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libsm/libsm_1.2.6-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libsm/libsm_1.2.6-1build1.dsc",
       "sha256": "b0f8ce6dd7c8c80730bbdfcc380944d47b2541eaa9fc8387073f4ec2cf97529c"
     },
     "ubuntu_snappy_1.2.2-2": {
       "package": "snappy",
       "version": "1.2.2-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/snappy/snappy_1.2.2-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/snappy/snappy_1.2.2-2.dsc",
       "sha256": "90a8cc4b919bb0825504b539e59ce45aa5027996bb6aa405a205ba3e7aa582a2"
     },
     "ubuntu_libsoxr_0.1.3-4.1": {
       "package": "libsoxr",
       "version": "0.1.3-4.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/libs/libsoxr/libsoxr_0.1.3-4.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/libs/libsoxr/libsoxr_0.1.3-4.1.dsc",
       "sha256": "b5fd9f7e7f6b3759d941d7b9cae22d4e910bc281e8058f648cc9fb62e1c4ed59"
     },
     "ubuntu_speex_1.2.1-3build1": {
       "package": "speex",
       "version": "1.2.1-3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/speex/speex_1.2.1-3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/speex/speex_1.2.1-3build1.dsc",
       "sha256": "17aed3688d8b1f29e5d7bd23a53a73c88f5dd86c812468bd456936050089ef06"
     },
     "ubuntu_libssh2_1.11.1-1ubuntu0.26.04.4": {
       "package": "libssh2",
       "version": "1.11.1-1ubuntu0.26.04.4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libssh2/libssh2_1.11.1-1ubuntu0.26.04.4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libs/libssh2/libssh2_1.11.1-1ubuntu0.26.04.4.dsc",
       "sha256": "68b163e579ae9c7347d7329862176d68560b818812355106e0fc69707ad4cc70"
     },
     "ubuntu_openssl_3.5.5-1ubuntu3.7": {
       "package": "openssl",
       "version": "3.5.5-1ubuntu3.7",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.5.5-1ubuntu3.7.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/o/openssl/openssl_3.5.5-1ubuntu3.7.dsc",
       "sha256": "862f069310a08da930cf309d6a3bf603124eef15a71a7d13a15223dc75da7e6e"
     },
     "ubuntu_svt-av1_2.3.0_dfsg-1build1": {
       "package": "svt-av1",
       "version": "2.3.0+dfsg-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/s/svt-av1/svt-av1_2.3.0+dfsg-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/s/svt-av1/svt-av1_2.3.0+dfsg-1build1.dsc",
       "sha256": "3154e3d02f06e6be223a9fb0ee22f86510b987330cfbd7642c952640097977d5"
     },
     "ubuntu_libtasn1-6_4.21.0-2": {
       "package": "libtasn1-6",
       "version": "4.21.0-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libt/libtasn1-6/libtasn1-6_4.21.0-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libt/libtasn1-6/libtasn1-6_4.21.0-2.dsc",
       "sha256": "781fb83a70d7e0357e6a70e54e11712b471ba11804e119d621682fc741376a4a"
     },
     "ubuntu_libthai_0.1.30-1": {
       "package": "libthai",
       "version": "0.1.30-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libt/libthai/libthai_0.1.30-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libt/libthai/libthai_0.1.30-1.dsc",
       "sha256": "dd3e8be0d6afc47875cc554be7c0afe76448555e5d1bee1cb620219427699aa0"
     },
     "ubuntu_libtheora_1.2.0_dfsg-6": {
       "package": "libtheora",
       "version": "1.2.0+dfsg-6",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libt/libtheora/libtheora_1.2.0+dfsg-6.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libt/libtheora/libtheora_1.2.0+dfsg-6.dsc",
       "sha256": "00d5143df66e497f335012467ba5c3dd07c3c74cb75e06942928e4059185dc9a"
     },
     "ubuntu_twolame_0.4.0-2build4": {
       "package": "twolame",
       "version": "0.4.0-2build4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/t/twolame/twolame_0.4.0-2build4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/t/twolame/twolame_0.4.0-2build4.dsc",
       "sha256": "288ef2dc53dc36c8c65ea60c652a6310c8984abe38af75c4674fb66d60b024f7"
     },
     "ubuntu_libunistring_1.3-2build1": {
       "package": "libunistring",
       "version": "1.3-2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libu/libunistring/libunistring_1.3-2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libu/libunistring/libunistring_1.3-2build1.dsc",
       "sha256": "4421618798ca69760ab82a5ad3758636ffea6ca9df61a80416114d83fd0bb9f0"
     },
     "ubuntu_libunwind_1.8.3-0ubuntu1": {
       "package": "libunwind",
       "version": "1.8.3-0ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libu/libunwind/libunwind_1.8.3-0ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libu/libunwind/libunwind_1.8.3-0ubuntu1.dsc",
       "sha256": "47224e000ad5b908c348ec1b3f0d748a709884fd32295aa2ef6fb9e580eea5a2"
     },
     "ubuntu_libva_2.23.0-1ubuntu1": {
       "package": "libva",
       "version": "2.23.0-1ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva_2.23.0-1ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libv/libva/libva_2.23.0-1ubuntu1.dsc",
       "sha256": "4ea6a794cef9425f242ce7c5ad4ad220e5c9792bd264402fe5ce9f33ba1e5f56"
     },
     "ubuntu_libvdpau_1.5-4": {
       "package": "libvdpau",
       "version": "1.5-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libv/libvdpau/libvdpau_1.5-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libv/libvdpau/libvdpau_1.5-4.dsc",
       "sha256": "84e1052a4659119d4d01c04833f6863ca3793079610bee4073ec8cc31f092b41"
     },
     "ubuntu_libvorbis_1.3.7-3build2": {
       "package": "libvorbis",
       "version": "1.3.7-3build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libv/libvorbis/libvorbis_1.3.7-3build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libv/libvorbis/libvorbis_1.3.7-3build2.dsc",
       "sha256": "4e684b983fa74cf079962f413172cfb5fb81ba4c2acdb0d164d29001f776675d"
     },
     "ubuntu_libvpl_1_2.16.0-1": {
       "package": "libvpl",
       "version": "1:2.16.0-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/libv/libvpl/libvpl_2.16.0-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/libv/libvpl/libvpl_2.16.0-1.dsc",
       "sha256": "c4efe89160b51d45018bb4a9c8e8a1fa08c04252ce87da15d5d84506e2621da5"
     },
     "ubuntu_libvpx_1.16.0-3": {
       "package": "libvpx",
       "version": "1.16.0-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libv/libvpx/libvpx_1.16.0-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libv/libvpx/libvpx_1.16.0-3.dsc",
       "sha256": "a6fad12dd11a8123ee5dbe7573731a7ab1014b556f14522c1b0ca36481c2107e"
     },
     "ubuntu_vulkan-loader_1.4.341.0-1": {
       "package": "vulkan-loader",
       "version": "1.4.341.0-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/v/vulkan-loader/vulkan-loader_1.4.341.0-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/v/vulkan-loader/vulkan-loader_1.4.341.0-1.dsc",
       "sha256": "d7dc15bff3e96ba8a486141f377709c23dcec8ff56130b70fd6b7f8b135e6ad8"
     },
     "ubuntu_wayland_1.24.0-2": {
       "package": "wayland",
       "version": "1.24.0-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/w/wayland/wayland_1.24.0-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/w/wayland/wayland_1.24.0-2.dsc",
       "sha256": "b8423e8a1c51b18eadab45961bd625cadecf240dc02150c91f6f5e3218867f24"
     },
     "ubuntu_libx11_2_1.8.13-1ubuntu0.1": {
       "package": "libx11",
       "version": "2:1.8.13-1ubuntu0.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libx11/libx11_1.8.13-1ubuntu0.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libx11/libx11_1.8.13-1ubuntu0.1.dsc",
       "sha256": "0fda3800214957dc0d12481ba887aa279524ed05877b6e0585d55cd1eeaec985"
     },
     "ubuntu_x264_2_0.165.3222_gitb35605ac-3build1": {
       "package": "x264",
       "version": "2:0.165.3222+gitb35605ac-3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/x/x264/x264_0.165.3222+gitb35605ac-3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/x/x264/x264_0.165.3222+gitb35605ac-3build1.dsc",
       "sha256": "78723292c1b72d1210fbb7d75cd9f73ae984b1cb52081de0e54c77a9788c2669"
     },
     "ubuntu_x265_4.1-4": {
       "package": "x265",
       "version": "4.1-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/x/x265/x265_4.1-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/x/x265/x265_4.1-4.dsc",
       "sha256": "e09abfb816efecdae32f9030d24492ff71edd805341c0fb8b706e0d00bd5026a"
     },
     "ubuntu_libxau_1_1.0.11-1build2": {
       "package": "libxau",
       "version": "1:1.0.11-1build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxau/libxau_1.0.11-1build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxau/libxau_1.0.11-1build2.dsc",
       "sha256": "d72615e4b8258d57d2a5f99c6af07e543f48ee4de352288804eb1ea12e0e2621"
     },
     "ubuntu_libxaw_2_1.0.16-1build1": {
       "package": "libxaw",
       "version": "2:1.0.16-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxaw/libxaw_1.0.16-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxaw/libxaw_1.0.16-1build1.dsc",
       "sha256": "94c6bd610a22a1d83c5170df3f35193e011d0039e4494634701b2338c92c055f"
     },
     "ubuntu_libxcb_1.17.0-2ubuntu1": {
       "package": "libxcb",
       "version": "1.17.0-2ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxcb/libxcb_1.17.0-2ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxcb/libxcb_1.17.0-2ubuntu1.dsc",
       "sha256": "fd2bcc9d51fd2f4397f8e3940b615dab53038cab5f0b5c7ca69aeae56068061a"
     },
     "ubuntu_libxcomposite_1_0.4.6-1build1": {
       "package": "libxcomposite",
       "version": "1:0.4.6-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxcomposite/libxcomposite_0.4.6-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxcomposite/libxcomposite_0.4.6-1build1.dsc",
       "sha256": "e77d5f62f9df3899197e3fa7c0cdfa21f8677cd82e3b18f92c84ca5db064c457"
     },
     "ubuntu_libxcursor_1_1.2.3-1build1": {
       "package": "libxcursor",
       "version": "1:1.2.3-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxcursor/libxcursor_1.2.3-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxcursor/libxcursor_1.2.3-1build1.dsc",
       "sha256": "38947a4b583a0b0a7c816609e221c11904e98d5551469e69ae19831b0356d5d3"
     },
     "ubuntu_libxdamage_1_1.1.7-1": {
       "package": "libxdamage",
       "version": "1:1.1.7-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxdamage/libxdamage_1.1.7-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxdamage/libxdamage_1.1.7-1.dsc",
       "sha256": "9bed743753b843ad8466a1109d023e4adacd3a668e2c6568eca6963116987a1d"
     },
     "ubuntu_libxdmcp_1_1.1.5-2": {
       "package": "libxdmcp",
       "version": "1:1.1.5-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxdmcp/libxdmcp_1.1.5-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxdmcp/libxdmcp_1.1.5-2.dsc",
       "sha256": "c69bdf96d80bdaa2759bf32131e6ec60a5d3e397963f3b13370789dfe8704cdc"
     },
     "ubuntu_libxext_2_1.3.4-1build3": {
       "package": "libxext",
       "version": "2:1.3.4-1build3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxext/libxext_1.3.4-1build3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxext/libxext_1.3.4-1build3.dsc",
       "sha256": "9384eeeebb3b39b130f98b75776b9cea69815f2476a032f4c3aa9ef79e9034b7"
     },
     "ubuntu_libxfixes_1_6.0.0-2build2": {
       "package": "libxfixes",
       "version": "1:6.0.0-2build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxfixes/libxfixes_6.0.0-2build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxfixes/libxfixes_6.0.0-2build2.dsc",
       "sha256": "b6efb125ef7de85b396b106f231ec4123c3337da78136cba8a477a58ce4948a1"
     },
     "ubuntu_libxfont_1_2.0.6-2ubuntu0.2": {
       "package": "libxfont",
       "version": "1:2.0.6-2ubuntu0.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxfont/libxfont_2.0.6-2ubuntu0.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxfont/libxfont_2.0.6-2ubuntu0.2.dsc",
       "sha256": "ad7570ef5037d2a2a53ded5a769757f77a652e38d773beb3e6c82b2e9b6a4e18"
     },
     "ubuntu_libxi_2_1.8.2-2": {
       "package": "libxi",
       "version": "2:1.8.2-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi_1.8.2-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxi/libxi_1.8.2-2.dsc",
       "sha256": "89ee35b62fcfc94749f22bf1cafd97cc1eac401db2d2ce0c740f49a9ef4b1579"
     },
     "ubuntu_libxinerama_2_1.1.4-3build2": {
       "package": "libxinerama",
       "version": "2:1.1.4-3build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxinerama/libxinerama_1.1.4-3build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxinerama/libxinerama_1.1.4-3build2.dsc",
       "sha256": "2a0e5748d0845299a68b1664cd31562b7b82d60fb9085af58c3d6d8afd176b0a"
     },
     "ubuntu_libxkbcommon_1.13.1-1": {
       "package": "libxkbcommon",
       "version": "1.13.1-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxkbcommon/libxkbcommon_1.13.1-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxkbcommon/libxkbcommon_1.13.1-1.dsc",
       "sha256": "c91012642eaa49c35e630be3be1cc56b96d25eeb20a06dbe4bdbf529c19e7913"
     },
     "ubuntu_libxkbfile_1_1.1.0-1build5": {
       "package": "libxkbfile",
       "version": "1:1.1.0-1build5",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxkbfile/libxkbfile_1.1.0-1build5.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxkbfile/libxkbfile_1.1.0-1build5.dsc",
       "sha256": "75d1cf78a20d573788cdc5fbc598d4460daf5cf5757c51cb1c62c455ad74f276"
     },
     "ubuntu_libxml2_2.15.2_dfsg-0.1ubuntu0.3": {
       "package": "libxml2",
       "version": "2.15.2+dfsg-0.1ubuntu0.3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.15.2+dfsg-0.1ubuntu0.3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxml2/libxml2_2.15.2+dfsg-0.1ubuntu0.3.dsc",
       "sha256": "78c6d3afce89ed751b1c8f02a0db52a89c303e2b62013f516194c45e8f6ff1bd"
     },
     "ubuntu_libxmu_2_1.1.3-4": {
       "package": "libxmu",
       "version": "2:1.1.3-4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxmu/libxmu_1.1.3-4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxmu/libxmu_1.1.3-4.dsc",
       "sha256": "3b7d461d87f3014f7df3f4f51470a2ddb8b77885aae9b8d5938a6623d93d813f"
     },
     "ubuntu_libxpm_1_3.5.17-1ubuntu0.26.04.2": {
       "package": "libxpm",
       "version": "1:3.5.17-1ubuntu0.26.04.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxpm/libxpm_3.5.17-1ubuntu0.26.04.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxpm/libxpm_3.5.17-1ubuntu0.26.04.2.dsc",
       "sha256": "d7ad6b99255521e8e660b7939152d476ecd8c7d548f6fe7ed5d423cec41f1371"
     },
     "ubuntu_libxrandr_2_1.5.4-1build1": {
       "package": "libxrandr",
       "version": "2:1.5.4-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxrandr/libxrandr_1.5.4-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxrandr/libxrandr_1.5.4-1build1.dsc",
       "sha256": "cb18c554ec6aba14a67ea8e41581ab8d34765a7e77e2a1ec6c0dd07490d128c3"
     },
     "ubuntu_libxrender_1_0.9.12-1build1": {
       "package": "libxrender",
       "version": "1:0.9.12-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxrender/libxrender_0.9.12-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxrender/libxrender_0.9.12-1build1.dsc",
       "sha256": "84d74d1d04750e0742521f453635b0b092b5fb13cdf3aa00c1360c6db2d68e42"
     },
     "ubuntu_libxres_2_1.2.1-1build2": {
       "package": "libxres",
       "version": "2:1.2.1-1build2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxres/libxres_1.2.1-1build2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxres/libxres_1.2.1-1build2.dsc",
       "sha256": "d6378ff3fe30133a9cdac1fec44ce1ff879ceb02be9337be0b2b932d78d2400d"
     },
     "ubuntu_libxshmfence_1.3.3-1build1": {
       "package": "libxshmfence",
       "version": "1.3.3-1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxshmfence/libxshmfence_1.3.3-1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxshmfence/libxshmfence_1.3.3-1build1.dsc",
       "sha256": "75b256bae639ee146b92fcc1d62918c2f91a027f52230152454132f6a38a5351"
     },
     "ubuntu_libxt_1_1.2.1-1.3build1": {
       "package": "libxt",
       "version": "1:1.2.1-1.3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxt/libxt_1.2.1-1.3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxt/libxt_1.2.1-1.3build1.dsc",
       "sha256": "84f556ef23caa97914ac7b10e2bade0dc81a017b169d72f438fd9d023a670d4e"
     },
     "ubuntu_xvidcore_2_1.3.7-3": {
       "package": "xvidcore",
       "version": "2:1.3.7-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/x/xvidcore/xvidcore_1.3.7-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/x/xvidcore/xvidcore_1.3.7-3.dsc",
       "sha256": "048b498f6cd3d65ae78e9a9ec8643829713ef285479c0b51e01f2eee3c15f2b7"
     },
     "ubuntu_libxxf86vm_1_1.1.4-2": {
       "package": "libxxf86vm",
       "version": "1:1.1.4-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxxf86vm/libxxf86vm_1.1.4-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libx/libxxf86vm/libxxf86vm_1.1.4-2.dsc",
       "sha256": "9a5cd7d902e445ae2e5ff9e5491a188bf2fff53420ee6e6a49546f697eac9f11"
     },
     "ubuntu_xxhash_0.8.3-2build1": {
       "package": "xxhash",
       "version": "0.8.3-2build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xxhash/xxhash_0.8.3-2build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xxhash/xxhash_0.8.3-2build1.dsc",
       "sha256": "2428b6123da0fa2e2b948474faa829657dc682d741d10a341c9c348c09ea720a"
     },
     "ubuntu_libzstd_1.5.7_dfsg-3": {
       "package": "libzstd",
       "version": "1.5.7+dfsg-3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-3.dsc",
       "sha256": "e32b7bb90ac7b312238add6abb77023cec6f59385b1c9a78b41b69ea2ef5001a"
     },
     "ubuntu_zvbi_0.2.44-1ubuntu2": {
       "package": "zvbi",
       "version": "0.2.44-1ubuntu2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/z/zvbi/zvbi_0.2.44-1ubuntu2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/z/zvbi/zvbi_0.2.44-1ubuntu2.dsc",
       "sha256": "58026a2e341eed5a0431a90d33ff18129237a3ba29c17ee11552d22e7a3e29e7"
     },
     "ubuntu_shadow_1_4.17.4-2ubuntu3": {
       "package": "shadow",
       "version": "1:4.17.4-2ubuntu3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/shadow/shadow_4.17.4-2ubuntu3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/shadow/shadow_4.17.4-2ubuntu3.dsc",
       "sha256": "5c7ebf6e7e9894c91df3474212a6e21bc5b6da82bbcef760bad495a0b5f48c87"
     },
     "ubuntu_mawk_1.3.4.20260129-1": {
       "package": "mawk",
       "version": "1.3.4.20260129-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/m/mawk/mawk_1.3.4.20260129-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/m/mawk/mawk_1.3.4.20260129-1.dsc",
       "sha256": "874701c6d96fdd5458a38a7ff532fdd299a154a67b3bdf29ea4c9648ddac2702"
     },
     "ubuntu_ocl-icd_2.3.4-1": {
       "package": "ocl-icd",
       "version": "2.3.4-1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/ocl-icd/ocl-icd_2.3.4-1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/o/ocl-icd/ocl-icd_2.3.4-1.dsc",
       "sha256": "f9c9d8260ce85b6b960bd1c613987de006a55475a2bf620fd064e8401f54e7d0"
     },
     "ubuntu_rust-coreutils_0.10.0-1ubuntu2_26.04.1": {
       "package": "rust-coreutils",
       "version": "0.10.0-1ubuntu2~26.04.1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/r/rust-coreutils/rust-coreutils_0.10.0-1ubuntu2~26.04.1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/r/rust-coreutils/rust-coreutils_0.10.0-1ubuntu2~26.04.1.dsc",
       "sha256": "c7eb62e7d2a07ec84c18bb2a6694331bb32bd0bde316261cfbe2f90acb2b6d28"
     },
     "ubuntu_sed_4.9-2ubuntu1": {
       "package": "sed",
       "version": "4.9-2ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/sed/sed_4.9-2ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/sed/sed_4.9-2ubuntu1.dsc",
       "sha256": "56dc2d54fc5fd59d910b147b9b8817d85c8d1de37845f089c385b3965f5e409e"
     },
     "ubuntu_sensible-utils_0.0.26build1": {
       "package": "sensible-utils",
       "version": "0.0.26build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/sensible-utils/sensible-utils_0.0.26build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/sensible-utils/sensible-utils_0.0.26build1.dsc",
       "sha256": "1740891cfa69aa344c6ce951be7421bffe6743190880e1a48a0c4b40fc841144"
     },
     "ubuntu_shared-mime-info_2.4-5build3": {
       "package": "shared-mime-info",
       "version": "2.4-5build3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/shared-mime-info/shared-mime-info_2.4-5build3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/shared-mime-info/shared-mime-info_2.4-5build3.dsc",
       "sha256": "efd953eee1c09c7c7a4b97ac0fd7a436b34e016a43c72c8cb4dacf9223ddc9a5"
     },
     "ubuntu_sysvinit_3.15-5ubuntu1": {
       "package": "sysvinit",
       "version": "3.15-5ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/sysvinit/sysvinit_3.15-5ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/s/sysvinit/sysvinit_3.15-5ubuntu1.dsc",
       "sha256": "48e604576ae74c4c66e7c23992f0a6a89cdaa86b475d3c64da985506a5ad5e88"
     },
     "ubuntu_tar_1.35_dfsg-4ubuntu0.4": {
       "package": "tar",
       "version": "1.35+dfsg-4ubuntu0.4",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg-4ubuntu0.4.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/t/tar/tar_1.35+dfsg-4ubuntu0.4.dsc",
       "sha256": "e42458c1675ec7ba43cca2ea8e085231337e7a4553d7c6e2c21d2003761e5d43"
     },
     "ubuntu_tini_0.19.0-6": {
       "package": "tini",
       "version": "0.19.0-6",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/t/tini/tini_0.19.0-6.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/t/tini/tini_0.19.0-6.dsc",
       "sha256": "aab060746e00e5e7aee76a02cfb3c5e0612adaf9fe8f0209dfbc61a55ec108aa"
     },
     "ubuntu_ubuntu-keyring_2023.11.28.1build1": {
       "package": "ubuntu-keyring",
       "version": "2023.11.28.1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1build1.dsc",
       "sha256": "eb90085feabf493676a7d42900581691ab179f048c746b38e940dd6f0f27b29b"
     },
     "ubuntu_xorg_1_7.7_26ubuntu1": {
       "package": "xorg",
       "version": "1:7.7+26ubuntu1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xorg/xorg_7.7+26ubuntu1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xorg/xorg_7.7+26ubuntu1.dsc",
       "sha256": "988f673a4ca56463796a3b31ec9a3c11b9eeae1c38a1e31d51f171168c4d3abe"
     },
     "ubuntu_x11-xkb-utils_7.7_9build1": {
       "package": "x11-xkb-utils",
       "version": "7.7+9build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/x11-xkb-utils/x11-xkb-utils_7.7+9build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/x11-xkb-utils/x11-xkb-utils_7.7+9build1.dsc",
       "sha256": "93064cb419e41a0439b37c6a852d10f11bde2a254d85b2ddbb942bd405d3e3fd"
     },
     "ubuntu_xauth_1_1.1.2-1.1build1": {
       "package": "xauth",
       "version": "1:1.1.2-1.1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xauth/xauth_1.1.2-1.1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xauth/xauth_1.1.2-1.1build1.dsc",
       "sha256": "fe8d31f2c1b12ce64b5d677cc5a03cb3ecdc240935734fea7de8a216a947118f"
     },
     "ubuntu_xfonts-cyrillic_1_1.0.5_nmu1build1": {
       "package": "xfonts-cyrillic",
       "version": "1:1.0.5+nmu1build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/x/xfonts-cyrillic/xfonts-cyrillic_1.0.5+nmu1build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/x/xfonts-cyrillic/xfonts-cyrillic_1.0.5+nmu1build1.dsc",
       "sha256": "b57551db2c376051a97f1d28ab4c1634035f462a585af86772b69a071dc507f7"
     },
     "ubuntu_xfonts-encodings_1_1.0.5-0ubuntu3": {
       "package": "xfonts-encodings",
       "version": "1:1.0.5-0ubuntu3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xfonts-encodings/xfonts-encodings_1.0.5-0ubuntu3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xfonts-encodings/xfonts-encodings_1.0.5-0ubuntu3.dsc",
       "sha256": "f79259fd2d21ab8143de71cbdac96400a6d76f53593bcfb5141b7ab01a509d1c"
     },
     "ubuntu_xfonts-scalable_1_1.0.3-1.3build1": {
       "package": "xfonts-scalable",
       "version": "1:1.0.3-1.3build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/x/xfonts-scalable/xfonts-scalable_1.0.3-1.3build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/x/xfonts-scalable/xfonts-scalable_1.0.3-1.3build1.dsc",
       "sha256": "fa854f949b55dff4205ae02bfdfcdb552faabc4d63098f7f91336f8af912cc1b"
     },
     "ubuntu_xfonts-utils_1_7.7_7build1": {
       "package": "xfonts-utils",
       "version": "1:7.7+7build1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xfonts-utils/xfonts-utils_7.7+7build1.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xfonts-utils/xfonts-utils_7.7+7build1.dsc",
       "sha256": "ca8e66ccdc3446bdd5bb055dc483ccba70533a4713041716fdde16985fd9a042"
     },
     "ubuntu_xkeyboard-config_2.46-2": {
       "package": "xkeyboard-config",
       "version": "2.46-2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xkeyboard-config/xkeyboard-config_2.46-2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xkeyboard-config/xkeyboard-config_2.46-2.dsc",
       "sha256": "57f32bc82d0c1da09464a09f3a704e32510177484097e1166468b907072a8677"
     },
     "ubuntu_xorg-server_2_21.1.22-1ubuntu1.3": {
       "package": "xorg-server",
       "version": "2:21.1.22-1ubuntu1.3",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/x/xorg-server/xorg-server_21.1.22-1ubuntu1.3.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/x/xorg-server/xorg-server_21.1.22-1ubuntu1.3.dsc",
       "sha256": "5021be1f1709543cd82c3e52d3d1902422690182a2caa6d41cf05e4ed43fa7a1"
     },
     "ubuntu_zlib_1_1.3.dfsg_really1.3.1-1ubuntu3.2": {
       "package": "zlib",
       "version": "1:1.3.dfsg+really1.3.1-1ubuntu3.2",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1ubuntu3.2.dsc",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1ubuntu3.2.dsc",
       "sha256": "e7012a36c8353c8699caccde7e7dcd9fd6524cb572ecd075b1065e867f681213"
     },
     "debian_adduser_3.152": {
