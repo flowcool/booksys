@@ -69,9 +69,9 @@ class BDneXClient:
         return {'index': result['index'], 'albums': result['albums']}
 
     def match(self, asset: str, inputs: list[dict[str, Any]], *,
-              identity: dict[str, list[str]] | None = None) -> dict[str, Any]:
+              identity: dict[str, list[str]] | None = None, retry_prefix: bool = True) -> dict[str, Any]:
         result = self._match(asset, inputs, identity)
-        if result['status'] != 'ok' or result['candidates']:
+        if not retry_prefix or result['status'] != 'ok' or result['candidates']:
             return result
 
         # A scan prefix can hide a candidate. Try its basename without the prefix

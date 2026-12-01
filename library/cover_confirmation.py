@@ -13,6 +13,7 @@ from typing import Any
 
 from library import decode
 from library.asset_evidence import file_years
+from library.author_title import METHOD as AUTHOR_TITLE_METHOD
 from library.bdnex import family_lookup_for
 from library.bdnex_protocol import FamilyLookup, bedetheque_album_id
 from library.candidate_concordance import catalogue_family_for, decide
@@ -168,8 +169,10 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
         return
     concordance = result.get('candidate_concordance', {})
     r3 = uses_candidate_concordance(result)
+    author_title = result.get('identification_method') == AUTHOR_TITLE_METHOD
     lookup = family_lookup_for(providers)
     prefix_proof = None
+    row = rows[0]
     if r3:
         checked = decide(evidence, result.get('candidates', rows),
                          family_lookup=lookup if 'catalogue_family' in concordance else None)
@@ -180,9 +183,9 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
         prefix_proof = checked.catalogue_family
         if prefix_proof is not None:
             receipt['catalogue_family'] = prefix_proof
-        row = rows[0]
-        receipt.update(album_id=row.get('edition_ref'), album_url=row.get('url'),
-                       candidate_concordance=concordance)
+        receipt['candidate_concordance'] = concordance
+    if r3 or author_title:
+        receipt.update(album_id=row.get('edition_ref'), album_url=row.get('url'))
         prior = asset.get('work_result', {}).get('evidence', {}).get('cover_confirmation', {})
         score = prior.get('score')
         if (prior.get('asset_sha256') == asset['sha256'] and prior.get('album_id') == row.get('edition_ref')
@@ -191,7 +194,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
             receipt['score'] = score
             review('strong_cover_disagreement')
             return
-        if not concordance['needs_cover']:
+        if r3 and not concordance['needs_cover']:
             receipt.update(result='exempt', reason='candidate_concordance', basis=concordance['mode'])
             return
     indexed = all(row.get('provenance', {}).get('method') == 'bdnex-sitemap-1'
@@ -204,7 +207,6 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
         review('incomplete_evidence')
         return
     references = {(row.get('source'), row.get('edition_ref'), row.get('url')) for row in rows}
-    row = rows[0]
     canonical = row.get('canonical_identity')
     if not r3 and canonical and identity_conflict(evidence, canonical, indexed=indexed):
         review('identity_conflict')
@@ -247,7 +249,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
     if any(status != 'parsed' for status in page_statuses):
         review('page_' + page_statuses[-1])
         return
-    require_cover = r3 or result.get('bdnex_decision', {}).get('reason') == 'dated_unique'
+    require_cover = r3 or author_title or result.get('bdnex_decision', {}).get('reason') == 'dated_unique'
     if web and not r3:
         if any(item['result'] == 'unresolved' for item in comparisons):
             review('web_unresolved')
@@ -274,7 +276,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
     # Neither a strong score nor a captured heading is an independent anchor.
     bound = {a['field'] for a in assertions if present(a['value'])
              and (a['field'] != 'series' or informative(a['value']))}
-    if not r3 and not {'series', 'number'} <= bound:
+    if not (r3 or author_title) and not {'series', 'number'} <= bound:
         review('missing_series_number')
         return
     binding = row.get('cover_binding', {})
@@ -331,8 +333,10 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
             cache[reuse_key] = {'receipt': compared,
                 'expires': time.time() + (7 * 86400 if compared['result'] == 'pass' else 300)}
             receipt.update(compared)
-        method = apply_cover_threshold(receipt, evidence, row, lookup, prefix_proof=prefix_proof,
-                                       candidates=result.get('candidates', rows))
+        method = None
+        if not author_title:
+            method = apply_cover_threshold(receipt, evidence, row, lookup, prefix_proof=prefix_proof,
+                                           candidates=result.get('candidates', rows))
         if receipt['result'] != 'pass':
             review(receipt['reason'])
         else:
