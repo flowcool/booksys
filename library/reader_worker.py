@@ -271,6 +271,20 @@ def main() -> None:
     path, suffix = Path(sys.argv[1]), sys.argv[2]
     operation = sys.argv[3]
     work = Path(sys.argv[4])
+    if operation == 'barcode_pages':
+        from library.file_pages import BARCODE_METHOD, barcode_hits, boundary, selected_pages
+
+        request = json.load(sys.stdin)
+        codes = []
+        incomplete = False
+        for page, name, data in selected_pages(path, request['format'], request['manifest'],
+                                               boundary(request['pages'])):
+            try:
+                codes.extend(barcode_hits(data, page, name))
+            except (LibraryError, OSError, ValueError, RuntimeError):
+                incomplete = True
+        print(json.dumps({'method': BARCODE_METHOD, 'codes': codes, 'incomplete': incomplete}))
+        return
     if operation == 'cover_compare':
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))

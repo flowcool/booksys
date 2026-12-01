@@ -25,6 +25,12 @@ def _limits() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024**3, 1024**3))
 
 
+def _evidence_limits() -> None:
+    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2,) * 2)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2,) * 2)
+    resource.setrlimit(resource.RLIMIT_CPU, (35, 40))
+
+
 def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
         destination: Path | None = None) -> dict[str, Any]:
     """Run one decode. A crash or a timeout raises LibraryError (the stage counts the attempt); the worker reports
@@ -32,12 +38,15 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
     source = source.absolute()
     before = fingerprint(source)
     # Bound decoding wall time, including slow input reads (plus 1 s per 2 MiB of source); the process group is killed on expiry.
-    timeout = {'validate': 45, 'validate_generic': 45, 'first_page': 45, 'cover_compare': 15, 'bundle': 180,
+    evidence = operation == 'barcode_pages'
+    timeout = {'validate': 45, 'validate_generic': 45, 'first_page': 45, 'barcode_pages': 45,
+               'cover_compare': 15, 'bundle': 180,
                'transform': 1800 if source.suffix.lower() == '.pdf' else 60}[operation]
     work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
     try:
         process = subprocess.Popen([sys.executable, '-m', 'library.reader_worker', str(source), source.suffix.lower(), operation, str(work)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=_limits,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+            preexec_fn=_evidence_limits if evidence else _limits,
             env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(work), 'TMPDIR': str(work),
                  'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
         try:

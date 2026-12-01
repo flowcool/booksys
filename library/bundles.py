@@ -276,7 +276,7 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
                           old.get('decoder_readiness', readiness) != readiness)
         needs_validation = not old or retry or policy_changed
         if needs_validation:
-            result = inspect_file(directory / member['file'], stable_seconds=stable_seconds)
+            result = inspect_file(directory / member['file'], stable_seconds=stable_seconds, barcode=True)
             if result.get('reason') == 'Stage enclosing deadline exceeded':
                 raise RuntimeError(result['reason'])
             if result.get('sha256') and result['sha256'] != member['sha256']:

@@ -40,6 +40,29 @@ def image_bytes() -> bytes:
 
 class ReaderTests(unittest.TestCase):
 
+    def test_intake_reads_barcodes_only_on_naturally_ordered_boundary_pages(self):
+        import zxingcpp
+
+        barcode = zxingcpp.create_barcode('9782723499460', zxingcpp.BarcodeFormat.EAN13)
+        pixels = zxingcpp.write_barcode_to_image(barcode, scale=4)
+        image = Image.frombytes('L', (pixels.shape[1], pixels.shape[0]), memoryview(pixels).tobytes())
+        encoded = io.BytesIO()
+        image.save(encoded, format='PNG')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'volume.cbz'
+            work = root / 'work'
+            work.mkdir()
+            with zipfile.ZipFile(source, 'w') as archive:
+                for page in (10, 4, 1, 7, 2, 5, 6, 3):
+                    archive.writestr(f'{page}.png', encoded.getvalue() if page in (2, 3, 10) else image_bytes())
+            with patch('library.decode.WORK_ROOT', str(work)):
+                result = inspect_file(source, stable_seconds=0, barcode=True)
+        self.assertEqual(result['status'], 'validated', result)
+        self.assertEqual(result['barcode']['asset_sha256'], result['sha256'])
+        self.assertEqual([(hit['page'], hit['member'], hit['isbn']) for hit in result['barcode']['codes']],
+                         [(2, '2.png', '9782723499460'), (8, '10.png', '9782723499460')])
+
     def test_single_comic_size_boundary(self):
         size = 2_147_483_648
         with tempfile.TemporaryDirectory() as folder:
