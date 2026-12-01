@@ -68,6 +68,14 @@ class SeriesEvidenceTests(unittest.TestCase):
         self.assertEqual(decision['status'], 'review')
         self.assertEqual(decision['reason_code'], 'series_proof_conflict')
 
+    def test_comics_issue_does_not_match_another_editions_bound_volume(self):
+        item = asset('10', '10', series='Example Comic')
+        for page in item['printed']['pages']:
+            page['fields'].update(title=None, authors=['Jane Artist'], publisher='Original Imprint')
+        record = {**RECORD, 'series': 'Example Comic', 'title': 'Collected Stories', 'number': '2',
+                  'authors': ['Jane Artist'], 'publisher': 'Reprint Imprint', 'isbns': []}
+        self.assertEqual(decide(item, ['Example Comic T10.cbz'], [record], family='Comics')['status'], 'review')
+
     def test_conflicting_valid_isbns_and_unproven_standalone_stay_in_review(self):
         item = asset(None, None, code=ISBN)
         item['printed']['pages'][1]['fields']['isbn_visible'] = ['9782351801390']

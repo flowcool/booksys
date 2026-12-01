@@ -166,6 +166,11 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
                 and imprints and publisher and not publisher_agrees):
             conflicting_run = True
             continue
+        if (family == 'Comics' and series_agrees and read_numbers and catalogue_number
+                and catalogue_number not in read_numbers and imprints and publisher and not publisher_agrees
+                and not is_exact):
+            conflicting_run = True
+            continue
         # This is the pilot's second corroborating field for the series. A
         # title-search number cannot supply an independent volume check.
         supports_series = series_name(row.get('series')) and (
