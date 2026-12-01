@@ -3603,6 +3603,10 @@
         {
           "id": "python:typing_extensions",
           "version": "4.16.0"
+        },
+        {
+          "id": "python:zxing-cpp",
+          "version": "3.0.0"
         }
       ],
       "components": [
@@ -5207,6 +5211,14 @@
             "python-opencv-python-headless-4.13.0.92"
           ],
           "rationale": "Locked package artifact; retain complete wheel notices under third_party/native/cover. Exact bundled-native source review remains a release prerequisite."
+        },
+        {
+          "id": "python:zxing-cpp",
+          "license": "Apache-2.0 AND BSD-3-Clause",
+          "sources": [
+            "python-zxing-cpp-3.0.0"
+          ],
+          "rationale": "Retain the exact PyPI source distribution, including the native ZXing core and bundled libzint sources. Retain the installed wheel license in library notices."
         }
       ],
       "reviewed_non_package_components": [
