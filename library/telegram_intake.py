@@ -15,9 +15,10 @@ from library.bundle_worker import MAX_SOURCE
 from library.catalog import Catalog
 from library.postgres import CommitUnknown
 from library.primitives import LibraryError, digest, telegram_origin_folder, telegram_origin_id, valid_telegram_index_title
-from library.readers import READER_POLICY, fingerprint, sha256
+from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, READER_POLICY, fingerprint, sha256
 from library.stage_model import METHODS, Obligation
-from library.telegram_paths import telegram_filename as _name
+from library.stage_tasks import StageTasks
+from library.telegram_paths import SCOPES, telegram_filename as _name
 
 MAX_ENTRIES = 4096
 MAX_LINE = 64 * 1024
@@ -60,7 +61,9 @@ def _origin(entry: Any, scopes: set[tuple[int, int | None]]) -> tuple[str, dict[
     if not isinstance(relative, str) or not relative.startswith(folder + '/') or '/' in relative[len(folder)+1:]:
         raise LibraryError('Telegram path must be relative to its managed message directory')
     name = _name(relative[len(folder)+1:])
-    if Path(name).suffix.lower() != Path(original_name).suffix.lower():
+    suffix = Path(name).suffix.lower()
+    if (suffix != Path(original_name).suffix.lower()
+            or ((channel, topic) == SCOPES['webtoons-vf'] and suffix in GENERIC_ARCHIVE_SUFFIXES)):
         raise LibraryError('Telegram path and receipt formats differ')
     size, checksum = entry.get('size'), entry.get('sha256')
     if type(size) is not int or not 0 < size <= MAX_SOURCE:
@@ -92,6 +95,19 @@ def _check_repeat(existing: dict[str, Any], proposed: dict[str, Any]) -> None:
         raise LibraryError('Telegram receipt changed for an already submitted channel and message')
 
 
+def _obligation(oid: str, checksum: str) -> Obligation:
+    return Obligation('intake', 'external-' + oid, digest({'origin': oid, 'reader': READER_POLICY,
+        'sha256': checksum}), METHODS['intake'])
+
+
+def retry_size_refusals(catalog: Catalog, tasks: StageTasks, *, now: datetime) -> int:
+    """Reopen recorded Telegram intake without replaying receipt pages."""
+    candidates = catalog.backend().telegram_size_refusals(reader_policy=READER_POLICY, max_file=MAX_FILE)
+    for oid, checksum in candidates:
+        tasks.discover(_obligation(oid, checksum), now=now)
+    return len(candidates)
+
+
 def submit_origin(catalog: Catalog, oid: str, origin: dict[str, Any], *, at: datetime,
                   repeat: Callable[[dict[str, Any], dict[str, Any]], None] = _check_repeat) -> str:
     state = catalog.result_set('retire', {'origins': [oid]}, media=False)
@@ -101,8 +117,7 @@ def submit_origin(catalog: Catalog, oid: str, origin: dict[str, Any], *, at: dat
         return 'already-submitted'
     state['origins'][oid] = origin
     result = catalog.prepare(state)
-    obligation = Obligation('intake', 'external-' + oid, digest({'origin': oid, 'reader': READER_POLICY,
-        'sha256': origin['telegram']['sha256']}), METHODS['intake'])
+    obligation = _obligation(oid, origin['telegram']['sha256'])
     try:
         catalog.backend().commit(result.change, expected_revision=result.revision, conflict=result.conflict,
                                  obligations=[obligation], now=at)

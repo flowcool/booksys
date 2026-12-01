@@ -1,12 +1,14 @@
 """Reference discovery, exact asset binding and work-level metadata orchestration."""
 from __future__ import annotations
 
+from functools import cache
 import re
 from typing import Any
 
 from library.asset_evidence import bind_evidence
 from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
 from library.bdnex import BDneXClient, family_lookup_for
+from library.bdnex_protocol import FamilyLookup
 from library.cover_confirmation import CoverSource, finalize
 from library.primitives import LibraryError, now
 from library.french_metadata import BASE, discover, parse_album_editions
@@ -22,8 +24,39 @@ COMPETING_NUMBERED_SERIES = {'garry': frozenset({
 })}
 
 
+# These wrappers have same-number plain series in the retained catalogue.
+REISSUE_WRAPPER = re.compile(r'\b(?:collection|integrale)\b')
+
+
+def reissue_has_plain_album(candidate: dict[str, Any], candidates: list[dict[str, Any]],
+                            label_series: set[str], title: str, text: str,
+                            family_lookup: FamilyLookup | None) -> bool:
+    from library.printed_model import words
+
+    series, number = numbered_work(candidate)
+    if candidate.get('source') != 'bedetheque' or not present(candidate.get('number')):
+        return False
+    without_wrapper, removed = REISSUE_WRAPPER.subn('', series)
+    plain = ' '.join(without_wrapper.split())
+    if removed != 1 or not plain or (label_series and label_series != {plain}):
+        return False
+
+    def agrees(album: dict[str, Any]) -> bool:
+        if numbered_work(album) != (plain, number):
+            return False
+        # With no usable series label, require the original album's full subtitle.
+        full_title = words(album.get('title') or '')
+        return bool(label_series) or (full_title.startswith(title + ' ') and f' {full_title} ' in text)
+
+    if any(row.get('source') == 'bedetheque' and agrees(row) for row in candidates):
+        return True
+    response = family_lookup(plain, number) if family_lookup is not None else None
+    return response is not None and any(agrees(album) for album in response['albums'])
+
+
 def printed_concordance(evidence: dict[str, Any], asset: dict[str, Any],
-                        candidates: list[dict[str, Any]]) -> dict[str, Any]:
+                        candidates: list[dict[str, Any]], *,
+                        family_lookup: FamilyLookup | None = None) -> dict[str, Any]:
     """Opening-page title AND creator corroboration; no rear advertisements.
 
     OCR locates complete reference phrases. It cannot supply edition fields or
@@ -35,10 +68,14 @@ def printed_concordance(evidence: dict[str, Any], asset: dict[str, Any],
     if printed.get('status') != 'ok' or printed.get('asset') != asset['sha256']:
         return evidence
     text = ' ' + words('\n'.join(p.get('text', '') for p in printed.get('pages', [])[:4])) + ' '
+    label_series = {normalized(a['value'], 'series') for a in asset_assertions(evidence)
+                    if a['field'] == 'series'}
     result = deepcopy(evidence)
     for candidate in candidates:
         title, author = words(candidate.get('title') or ''), words(candidate.get('author') or '')
         if len(title.split()) < 2 or not author or ' '+title+' ' not in text or ' '+author+' ' not in text:
+            continue
+        if reissue_has_plain_album(candidate, candidates, label_series, title, text, family_lookup):
             continue
         for field in ('title', 'series', 'number', 'integral'):
             if field == 'series' and candidate.get('field_provenance', {}).get('series', {}).get('file_series_alias'):
@@ -223,7 +260,8 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 cover_source: CoverSource | None = None) -> None:
     asset = state['assets'][key]
     evidence = bind_evidence(state, key)
-    family_lookup = family_lookup_for(providers)
+    lookup = family_lookup_for(providers)
+    family_lookup = cache(lookup) if lookup is not None else None
     queries: list[str] = []
     # Structured fields are preferred. Unstructured labels only locate references.
     for field in ('series', 'title'):
@@ -235,10 +273,10 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     if not queries and (asset.get('printed') or {}).get('status') == 'ok':
         queries = list(dict.fromkeys(evidence['labels'] + evidence['discovery_queries']))[:2]
     # The complete reference list is identical within a cycle for the same query.
-    cache = getattr(providers, '_french_discovery', None)
-    if cache is None:
-        cache = {}
-        providers._french_discovery = cache
+    discovery_cache = getattr(providers, '_french_discovery', None)
+    if discovery_cache is None:
+        discovery_cache = {}
+        providers._french_discovery = discovery_cache
     candidates: list[dict[str, Any]] = []
     event_start = len(getattr(providers, 'events', []))
     attempts = []
@@ -251,8 +289,8 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     # unknown and records the existing provider retry event.
     candidates.extend(extra or [])
     if hydrate:
-        local_result = evaluate_work(printed_concordance(evidence, asset, candidates), candidates,
-                                     family_lookup=family_lookup)
+        printed_evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
+        local_result = evaluate_work(printed_evidence, candidates, family_lookup=family_lookup)
         early_reference = local_result['status'] == 'no_match'
         matching: list[dict[str, Any]] = []
         file_series_alias = None
@@ -306,14 +344,14 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
             candidates.extend(page_candidates)
     for query in queries if discovery else []:
         try:
-            if query not in cache:
-                cache[query] = discover(source, query)
-            found = cache[query]
+            if query not in discovery_cache:
+                discovery_cache[query] = discover(source, query)
+            found = discovery_cache[query]
             attempts.append({'query': query, 'status': found.status, 'reason': found.reason,
                              'truncated': found.truncated, 'retrieved_at': now()})
             rows = [row.to_match_candidate() for row in found.candidates]
-            preliminary = evaluate_work(printed_concordance(evidence, asset, rows), rows,
-                                        family_lookup=family_lookup)
+            printed_evidence = printed_concordance(evidence, asset, rows, family_lookup=family_lookup)
+            preliminary = evaluate_work(printed_evidence, rows, family_lookup=family_lookup)
             matching = preliminary.get('concordant_candidates', [])
             # Series listings omit creators. OCR may select complete title
             # phrases for bounded page retrieval; final title+creator proof below
@@ -341,7 +379,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
             attempts.append({'status': 'unexpected_response', 'reason': str(exc)})
             truncated = True
     candidates = list({(row.get('source'), row.get('edition_ref')): row for row in candidates}.values())
-    evidence = printed_concordance(evidence, asset, candidates)
+    evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
     evidence['discovery_truncated'] = truncated
     result = evaluate_work(evidence, candidates, family_lookup=family_lookup)
     result['attempts'] = attempts

@@ -9,8 +9,8 @@ from typing import Any
 from library.primitives import LibraryError
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
 
-MAX_FILE = 1024 ** 3
-READER_POLICY = 'single-comic-3'
+MAX_FILE = 2 * 1024 ** 3
+READER_POLICY = 'single-comic-4'
 GENERIC_ARCHIVE_SUFFIXES = {'.zip': '.cbz', '.rar': '.cbr'}
 COMIC_SUFFIXES = frozenset(('.pdf', '.cbz', '.cbr', *GENERIC_ARCHIVE_SUFFIXES))
 
@@ -36,7 +36,7 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
         if fingerprint(path) != first:
             raise LibraryError('Reception bytes are not stable')
         asset_hash = sha256(path) if not generic_archive else None
-        if expected_sha256 is not None and asset_hash != expected_sha256:
+        if expected_sha256 is not None and asset_hash is not None and asset_hash != expected_sha256:
             raise LibraryError('Telegram file SHA-256 differs from the receipt')
         from library.decode import run
         outcome = run('validate_generic' if generic_archive else 'validate', path)
@@ -50,6 +50,8 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
             return outcome
         if asset_hash is None:
             asset_hash = sha256(path)
+            if expected_sha256 is not None and asset_hash != expected_sha256:
+                raise LibraryError('Telegram file SHA-256 differs from the receipt')
         if outcome.pop('input_sha256', None) != asset_hash:
             raise LibraryError('Reader did not inspect the identified reception bytes')
         if fingerprint(path) != first or sha256(path) != asset_hash:
