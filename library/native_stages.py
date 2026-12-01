@@ -30,13 +30,18 @@ class NativeStages:
         self.catalog, self.reception, self.library, self.collector = catalog, reception, library, collector
         self.browser, self.client = browser, client
         self.snapshots = snapshots
+        self._telegram_size_refusals_checked = False
 
     def discover_intake(self, tasks: StageTasks, *, now: datetime) -> int:
         if self.snapshots is None:
             raise LibraryError('Intake requires validated queue snapshots')
+        count = 0
+        if not self._telegram_size_refusals_checked:
+            from library.telegram_intake import retry_size_refusals
+            count = retry_size_refusals(self.catalog, tasks, now=now)
+            self._telegram_size_refusals_checked = True
         monitor = CollectorState(self.collector,database=self.catalog.backend()._database).monitor()
         queue,_ = RuntimeObservation(self.catalog.backend()._database).queue()
-        count = 0
         cursor_state=OperationalState(self.catalog.backend()._database)
         cursor={'after':cursor_state.discovery('intake')}
         sources = sorted(source for source in monitor['submissions'] if source > cursor['after'])[:100]

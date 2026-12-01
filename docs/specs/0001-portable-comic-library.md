@@ -15,6 +15,8 @@ Keep source and output hashes, file origins and transformation journals.
 
 Validate source integrity and converted page content independently.
 Reject unsafe archive paths and incomplete inputs.
+Accept single comic files up to 2 GiB for validation (Florent's decision,
+1 December 2026). Reinspect eligible size refusals from earlier reader policies.
 A bundle contains separate complete files. A published integral remains one work.
 Preserve parent/member hashes and deterministic staging for bundle retries.
 

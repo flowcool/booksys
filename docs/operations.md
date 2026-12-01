@@ -67,8 +67,9 @@ by message identity. Keep the failed stream and its proofs.
 A missing or unreadable archive file waits in intake. A size or SHA-256
 mismatch uses the bounded intake retry path. Keep the receipt, original and
 prior result for investigation. Both managed and archive sources use the
-normal metadata and copies queues after intake. The 1 GiB per-comic limit,
-source retention and CBZ publication rules apply.
+normal metadata and copies queues after intake. The 2 GiB single-file limit,
+source retention and CBZ publication rules apply. When discovery starts,
+it requeues eligible size refusals from an earlier reader policy.
 
 To disable pull after an archive origin exists, restore the disabled stack
 commit and its compatible worker tag. Keep the archive bind, PostgreSQL
@@ -135,7 +136,7 @@ so a later database failure can leave earlier lines queued. A changed receipt
 for an existing channel and message stops the batch with an error.
 
 The manifest limit is 4096 lines. The single-comic reader applies its
-existing 1 GiB validation ceiling during intake. A queued file can still fail
+2 GiB validation ceiling during intake. A queued file can still fail
 technical validation. To return to archive-only operation, stop submitting
 lists and retain the files, receipts and existing tasks.
 

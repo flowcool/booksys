@@ -40,6 +40,35 @@ def image_bytes() -> bytes:
 
 class ReaderTests(unittest.TestCase):
 
+    def test_single_comic_size_boundary(self):
+        size = 2_147_483_648
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'volume.cbz'
+            work = root / 'work'
+            work.mkdir()
+            page = image_bytes()
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', page)
+            zip_size = source.stat().st_size
+            # Keep the ZIP signature at the start and put the readable ZIP
+            # after a sparse prefix, so the real decoder can read the page.
+            with source.open('r+b') as stream:
+                stream.seek(size - zip_size)
+                with zipfile.ZipFile(stream, 'w') as archive:
+                    archive.writestr('1.png', page)
+            self.assertEqual(source.stat().st_size, size)
+            with patch('library.decode.WORK_ROOT', str(work)):
+                result = inspect_file(source, stable_seconds=0)
+                self.assertEqual(result['status'], 'validated', result)
+                self.assertEqual(result['size'], size)
+            with source.open('r+b') as stream:
+                stream.truncate(size + 1)
+            with patch('library.readers.sha256', side_effect=AssertionError('Oversize file hashed')):
+                result = inspect_file(source, stable_seconds=0)
+            self.assertEqual(result['status'], 'rejected')
+            self.assertEqual(result['reason'], 'File size limit or empty file')
+
     def check_small_ancillary_member(self, name: str) -> None:
         from library.reader_worker import inspect_archive
 
