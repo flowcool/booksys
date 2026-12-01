@@ -120,6 +120,18 @@ The running implementation is not evidence that this accepted change is delivere
     chapter folders. Do not split volumes. Keep the source and publish a CBZ copy.
     Bundles of complete PDF, CBZ and CBR files use the bundle rules. Nested containers
     and misleading suffixes remain subject to the existing checks.
+16. Author and title labels (2026-12-01, coordinator decision under Florent's
+    delegation). Use this rule when the file has no series and number proof or
+    reliable title proof. Read a possible author from `Author - Title`,
+    `Title - Author`, `Title (Author)`, `[Author] Title` or `Title_Author`.
+    Query BDneX with at most two title candidates. Require exactly one returned
+    album with the same normalized title. Confirm the title on the canonical
+    Bedetheque page. Use its series when the title is empty. Require a normalized
+    surname from the label to match a writer or artist on that page. Require the
+    existing cover check at threshold 40. Record `label-author-title-cover-v1`
+    and the evidence. Keep creator-only and cover-only results in review with
+    distinct reason codes. Keep the existing rules for bare titles and numbered
+    labels.
 
 ## Metadata and provenance
 

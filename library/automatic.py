@@ -7,7 +7,7 @@ from library.periodicals import PERIODICAL_TITLES
 from library.primitives import digest
 
 
-METHOD = 'work-metadata-2026-11-25-v9-catalogue-unique-cover'
+METHOD = 'work-metadata-2026-12-01-v10-label-author-title-cover'
 WEEK = 7 * 86400
 
 

@@ -377,18 +377,24 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         return state
     from library.asset_evidence import bind_evidence
     from library.periodicals import periodical_result
-    periodical = periodical_result(bind_evidence(state, asset_id))
+    evidence = bind_evidence(state, asset_id)
+    periodical = periodical_result(evidence)
     if periodical is not None:
         asset['work_result'] = periodical
         return state
     from library.origins import resolve_asset
     cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
+    from library.author_title import existing_title_anchor, title_queries
     from library.bdnex import identity_for, inputs_for
     from library.bdnex_protocol import digest
-    from library.work_enrichment import apply_bdnex_decision, enrich_work, exact_bdnex_reference
+    from library.work_enrichment import apply_bdnex_decision, enrich_author_title, enrich_work, exact_bdnex_reference
     local_candidates = []
     exact_page_attempts: list[dict[str, str]] = []
     client = getattr(providers, 'bdnex', None)
+    titles, marked_creator = title_queries(evidence) if client is not None and not references else ({}, False)
+    if client is not None and titles and marked_creator:
+        enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+        return state
     inputs = inputs_for(state, asset_id) if client is not None or asset.get('bdnex', {}).get('decision_input') else []
     identity = identity_for(state, asset_id) if inputs else {}
     decision_input = digest({'inputs': inputs, 'identity': identity})
@@ -418,6 +424,9 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     if client is not None and asset.get('work_result', {}).get('status') != 'identified':
         if inputs:
             response = client.match(asset_id, inputs, identity=identity)
+            if titles and response['status'] == 'ok' and not existing_title_anchor(evidence, response['candidates']):
+                enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+                return state
             if 'decision' in response:
                 response = {**response, 'decision_input': decision_input}
             asset['bdnex'] = response

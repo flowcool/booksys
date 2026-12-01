@@ -5,7 +5,8 @@ import re
 from typing import Any
 
 from library.asset_evidence import bind_evidence
-from library.bdnex import family_lookup_for
+from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
+from library.bdnex import BDneXClient, family_lookup_for
 from library.cover_confirmation import CoverSource, finalize
 from library.primitives import LibraryError, now
 from library.french_metadata import BASE, discover, parse_album_editions
@@ -126,6 +127,93 @@ def bind_cover(rows: list[dict[str, Any]], selected: dict[str, Any]) -> None:
                                       'cover_url': canonical['cover_url']}
     canonical['candidate_lineage'] = selected.get('candidate_lineage', {
         key: selected.get(key) for key in ('source', 'edition_ref', 'url', 'provenance')})
+
+
+def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], providers: Any,
+                        client: BDneXClient, titles: dict[str, list[str]],
+                        cover_source: CoverSource | None) -> None:
+    """Resolve unanchored author/title labels through one canonical album page."""
+    proof: dict[str, Any] = {'method': AUTHOR_TITLE_METHOD, 'queries': list(titles)}
+    evidence = {**evidence, 'author_title': proof}
+    result: dict[str, Any] = {
+        'status': 'review', 'work': {}, 'field_conflicts': {}, 'provenance': [], 'candidates': [],
+        'concordant_candidates': [], 'evidence': evidence, 'attempts': [], 'exact_page_attempts': [],
+        'updated_at': now(),
+    }
+
+    def review(code: str, reason: str) -> None:
+        result.update(reason_code='author_title_' + code, reason=reason)
+        save_work_result(asset, result)
+
+    authors: dict[str, list[str]] = {}
+    inputs: list[dict[str, Any]] = []
+    for title, names in titles.items():
+        key = normalized(title, 'title')
+        if key not in authors:
+            path = re.sub(r'[/\\\x00-\x1f\x7f]', ' ', title)[:200].strip() + '.cbz'
+            inputs.append({'path': path, 'embedded': {}})
+        authors.setdefault(key, []).extend(names)
+    response = client.match(asset['sha256'], inputs, retry_prefix=False)
+    if response['status'] != 'ok':
+        providers.events.append({**response, 'retrieved_at': now()})
+        return review('bdnex_unavailable', 'BDneX title lookup unavailable')
+    candidates = {row['url']: row for row in response['candidates']}
+    result['candidates'] = list(candidates.values())
+    exact = [row for row in candidates.values() if reference_title(row) in authors]
+    if not exact:
+        if not candidates:
+            return review('no_candidate', 'BDneX returned no title candidate')
+        return review('no_title_match', 'No BDneX candidate has the same title')
+    if len(exact) != 1:
+        return review('several_candidates', 'Several BDneX candidates have matching titles')
+
+    selected = exact[0]
+    page = FrenchSource(providers).get(selected['url'])
+    attempt = {'edition_ref': selected['edition_ref'], 'status': page.status}
+    result['exact_page_attempts'].append(attempt)
+    result['attempts'].append({'url': selected['url'], 'status': page.status, 'reason': page.reason})
+    if page.status != 'ok':
+        return review('page_unavailable', 'Bedetheque album page unavailable')
+    try:
+        editions = [edition.to_match_candidate() for edition in
+                    parse_album_editions(page.body, selected['url'], page.retrieved_at)]
+    except LibraryError:
+        attempt['status'] = 'unexpected_response'
+        return review('page_unexpected_response', 'Bedetheque album page could not be parsed')
+    canonical = editions[0]
+    if canonical['provenance'].get('canonical_album_ref') != selected['edition_ref']:
+        attempt['status'] = 'reference_mismatch'
+        return review('page_reference_mismatch', 'Bedetheque page identifies a different album')
+    title = reference_title(canonical)
+    if title != reference_title(selected):
+        attempt['status'] = 'title_mismatch'
+        return review('page_title_mismatch', 'Bedetheque page title differs from the BDneX title')
+
+    attempt['status'] = 'parsed'
+    bind_cover(editions, selected)
+    proof.update(normalized_title=title, label_authors=authors[title], edition_ref=selected['edition_ref'],
+                 creator=creator_agreement(authors[title], canonical),
+                 writers=canonical.get('writers', []), artists=canonical.get('artists', []))
+    result['candidates'] = [row for row in candidates.values() if row is not selected] + editions
+    work: dict[str, Any] = {}
+    for field in WORK_FIELDS:
+        claims = [row for row in editions if known_work_value(field, row.get(field))]
+        values = {normalized(row[field], field) for row in claims}
+        if len(values) > 1:
+            result['field_conflicts'][field] = [
+                {'value': row[field], 'url': row['url'], 'source': row['source']} for row in claims]
+        elif values and len(claims) == len(editions):
+            work[field] = canonical[field]
+    provenance = [{key: row[key] for key in ('source', 'edition_ref', 'url', 'retrieved_at', 'field_provenance')}
+                  for row in editions]
+    if not canonical.get('title') and all(reference_title(row) == title for row in editions):
+        work['title'] = canonical['series']
+        provenance[0]['field_provenance'] = {**canonical['field_provenance'],
+                                             'title': canonical['field_provenance']['series']}
+    result.update(status='identified', reason='Exact title, label creator and cover agree', work=work,
+                  identification_method=AUTHOR_TITLE_METHOD, concordant_candidates=[canonical],
+                  provenance=[{**entry, 'method': AUTHOR_TITLE_METHOD} for entry in provenance])
+    save_work_result(asset, result, providers, cover_source)
 
 
 def enrich_work(state: dict[str, Any], key: str, providers: Any,
@@ -274,13 +362,30 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
 def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: Any = None,
                      cover_source: CoverSource | None = None) -> None:
     finalize(asset, result, providers, cover_source)
+    if result.get('identification_method') == AUTHOR_TITLE_METHOD:
+        evidence = result['evidence']
+        creator = evidence['author_title']['creator']
+        cover_pass = evidence['cover_confirmation']['result'] == 'pass'
+        if creator != 'agree' or not cover_pass:
+            if creator == 'agree':
+                code, reason = 'creator_only', 'Label creator agrees. Cover confirmation did not pass.'
+            elif cover_pass:
+                code, reason = 'cover_only', 'Cover agrees. No label creator matches the page credits.'
+            elif creator == 'conflict':
+                code, reason = 'creator_conflict', 'Label creator conflicts with the page credits.'
+            else:
+                code, reason = 'creator_unavailable', 'Bedetheque page has no usable creator credits.'
+            result.update(status='review', reason=reason, reason_code='author_title_' + code,
+                          work={}, provenance=[], concordant_candidates=[])
+            result.pop('identification_method')
     previous = asset.get('work_result', {})
     prior_receipt = previous.get('evidence', {}).get('cover_confirmation')
     if (result['status'] != 'identified' and prior_receipt
             and prior_receipt.get('result') == 'review'
             and 'cover_confirmation' not in result.get('evidence', {})):
-        result.update(status='review', reason=previous['reason'],
-                      reason_code=previous.get('reason_code', 'cover_confirmation_unavailable'), work={})
+        if 'author_title' not in result.get('evidence', {}):
+            result.update(status='review', reason=previous['reason'],
+                          reason_code=previous.get('reason_code', 'cover_confirmation_unavailable'), work={})
         result.setdefault('evidence', {})['cover_confirmation'] = prior_receipt
         result['candidates'] = list({(row.get('source'), row.get('edition_ref')): row
             for row in [*previous.get('candidates', []), *result.get('candidates', [])]}.values())
