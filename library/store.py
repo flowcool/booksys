@@ -783,7 +783,8 @@ class Store:
         work, claimed = work_claim
         if outcome not in ('done', 'retry', 'uncertain', 'defer'):
             raise LibraryError('Unknown task outcome')
-        if claimed.source and outcome == 'done':
+        # Evidence uses source for queue priority and has no canonical source input.
+        if claimed.source and claimed.stage != 'evidence' and outcome == 'done':
             from library.codec import encode
             from library.operational_state import apply_completion
             if (source_progress is None or (source_progress.source, source_progress.entity, source_progress.input_revision,
