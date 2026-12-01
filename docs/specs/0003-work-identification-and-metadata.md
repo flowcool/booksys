@@ -45,9 +45,10 @@ The running implementation is not evidence that this accepted change is delivere
    marker blocks a candidate title with no shared word. A valid own `Web` can
    explain a noisy title. Record the mode and matched words with method
    `candidate-concordance-r3-v1`. Keep accepted identities in later cycles.
-4. Start with existing metadata, filename and captured source information.
-   Reuse valid prior inspection and metadata evidence. A second upstream source is not mandatory for
-   work-level identification; an unresolved contradiction still prevents it.
+4. Start with existing metadata, filename, captured source information and
+   evidence prepared at intake. Reuse valid prior inspection and metadata
+   evidence. One upstream source can suffice for work-level identification.
+   An unresolved contradiction prevents identification.
 5. Organize classified copies by BD / Manga / Comics, then series and issue.
    Use the title when a series or issue does not exist. Keep genres as multiple
    metadata tags. A genre does not create another physical copy. Keep an unknown
@@ -120,7 +121,24 @@ The running implementation is not evidence that this accepted change is delivere
     chapter folders. Do not split volumes. Keep the source and publish a CBZ copy.
     Bundles of complete PDF, CBZ and CBR files use the bundle rules. Nested containers
     and misleading suffixes remain subject to the existing checks.
-16. Author and title labels (2026-12-01, coordinator decision under Florent's
+16. Evidence prepared at intake (operator decision, 1 December 2026).
+    Prepare evidence for every new asset and backfill existing assets, unresolved
+    first. Keep the original file and its name unchanged. Store a clean label
+    from the filename and captured source (pyLoad link title or Telegram caption).
+    Record the source and method version.
+    Limit page reads to the first two and last three pages. Decode EAN-13
+    barcodes at intake. If no barcode yields a valid ISBN, read printed text
+    with OCR or a vision reader, selected by a measured gate.
+    Store the label, printed text, codes and their page references in the
+    central store. Key the evidence by asset hash and method version.
+    A printed series or title line from the first two pages may supply a search
+    query. Use these queries only to find candidates. Apply the existing exact
+    concordance, printed title with creator, R3, cover confirmation and printed
+    ISBN rules. A BnF result alone never identifies a `BD_X18` asset.
+    Keep the asset in review if valid ISBNs point to different works.
+    Write only confirmed derived fields to ComicInfo. A method version change
+    requeues unresolved assets under rule 11. Keep accepted identities.
+17. Author and title labels (2026-12-01, coordinator decision under Florent's
     delegation). Use this rule when the file has no series and number proof or
     reliable title proof. Read a possible author from `Author - Title`,
     `Title - Author`, `Title (Author)`, `[Author] Title` or `Title_Author`.
@@ -225,6 +243,15 @@ backup or production preparation is required for this lab.
   list returns them to the queue. Dated-series proposals without cover
   confirmation stay in review. Both rules are measured on a holdout lot with zero
   wrong identifications.
+- Every new asset gets intake evidence without a rename. Backfill processes
+  unresolved assets first. Verify the page limits and barcode decode at intake.
+- Read back the stored label, text, codes, page references and their provenance
+  by asset hash and method version. ComicInfo contains only confirmed derived
+  fields from this evidence.
+- Printed lines only find candidates. A BnF result alone cannot identify
+  `BD_X18`. Valid ISBNs for different works keep the asset in review.
+- A method version change makes unresolved assets due under rule 11 and keeps
+  accepted identities.
 - Run relevant seam tests and type checks during work. Run one full integrated
   suite for the final candidate, complete independent review, then commit.
 - Record the exact lab candidate, operation plan, source preservation, readback and

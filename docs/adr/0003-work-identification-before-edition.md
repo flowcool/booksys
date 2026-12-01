@@ -1,10 +1,17 @@
 # ADR 0003: Identify works and reuse metadata components
 
-Status: updated for the catalogue-unique cover decision of 25 November 2026.
+Status: updated for the intake evidence decision of 1 December 2026.
 
-Identify the album from filenames, captured source information and metadata.
+Identify the album from file names, captured source information, metadata and
+evidence prepared at intake.
 Keep unknown values explicit. Retain provenance for supported fields.
 Use the [work identification specification](../specs/0003-work-identification-and-metadata.md).
+
+Prepare barcodes, printed text and captured source information at intake.
+These inputs are expensive to collect later or can disappear. Compute derived
+values such as the parsed name on read. Treat printed text and reader output as
+untrusted input. Use them only to propose candidates under the existing identity
+rules.
 
 Reuse the qualified Bedetheque parser from cbzforge and ComicTagger components.
 Preserve source licences and notices. Pin component versions.

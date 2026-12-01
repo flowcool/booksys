@@ -28,6 +28,7 @@ Compose defines the application, database, downloader and browser boundaries.
 | controller | HTTP pages and catalogue observations | HTTP runs in the controller process |
 | discovery | Discover obligations and refresh observations | Retained source policy and request budgets |
 | collection, intake, metadata, copies, routing | Process work_items | Stage ownership and recoverable file operations |
+| evidence | Read printed text | Separate reader container with bounded reads and one job at a time |
 | retirement | Reconcile completed packages | Retained terminal history before downloader removal |
 | byparr | One browser session | Pinned session extension; no hoster downloads |
 | pyload | Downloader queue and accounts | Sole writer of downloads |
@@ -48,14 +49,21 @@ chapter folders. Intake records multiple volume groups as pending for review.
 Archives of complete PDF, CBZ or CBR files go through bundle intake. The copies
 stage publishes CBZ and keeps the original bytes in reception.
 
+Decision 16 sets the identification path to `intake` → `evidence` → `metadata`.
+Intake captures source information and decodes barcodes. If no barcode yields a
+valid ISBN, the evidence stage reads printed text. The central store keeps
+printed text, codes and page references by asset hash and method version.
+Metadata reads that record to find candidates and applies the
+[work identification rules](specs/0003-work-identification-and-metadata.md#accepted-decisions).
+
 Telegram discovery can pull completed receipts from a read-only feed and refer
 to their files on the read-only archive mount. The manual input also accepts
 an explicit list from `booksys/telegram` in the originals mount. The originals
 scan skips this managed directory. Each accepted channel and message creates one origin and one intake
 item in the same transaction. The external reader verifies the file against
 the submitted SHA-256. Messages with identical bytes share one asset. Business
-discovery creates the normal metadata and copies items. Telegram captions
-remain discovery hints on their message origins.
+discovery creates the evidence and copies items. Metadata follows evidence.
+Telegram captions remain discovery hints on their message origins.
 
 ## Bookys browser session
 
