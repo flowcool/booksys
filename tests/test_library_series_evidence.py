@@ -50,6 +50,15 @@ class SeriesEvidenceTests(unittest.TestCase):
         self.assertEqual(decide(item, [], [RECORD, independent], family='BD_X18')['status'],
                          'series_identified')
 
+    def test_collection_number_cannot_hide_a_different_printed_work_title(self):
+        item = asset('7', series='Example Collection')
+        item['printed']['pages'][0]['fields'].update(title='First Story', authors=[], publisher=None)
+        record = {**RECORD, 'series': 'Example Collection', 'title': 'Second Story',
+                  'number': '7', 'edition_number': '', 'isbns': []}
+        decision = decide(item, ['First Story T07.cbz'], [record], family='BD')
+        self.assertEqual(decision['status'], 'review')
+        self.assertEqual(decision['reason_code'], 'series_proof_conflict')
+
     def test_conflicting_valid_isbns_and_unproven_standalone_stay_in_review(self):
         item = asset(None, None, code=ISBN)
         item['printed']['pages'][1]['fields']['isbn_visible'] = ['9782351801390']

@@ -153,6 +153,13 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
         series_agrees = series in printed_series or (not printed_series and series in titles)
         is_exact = row in edition_rows
         catalogue_number = volume(row.get('number'))
+        # A collection can reuse an issue number for unrelated works. A
+        # different title at the same series and volume is a contradiction.
+        if (series_agrees and catalogue_number in read_numbers and titles - {series}
+                and title and title != series and informative(row['title']) and not title_agrees):
+            result.update(reason='The catalogue volume names a different printed work',
+                          reason_code='series_proof_conflict')
+            return result
         # This is the pilot's second corroborating field for the series. A
         # title-search number cannot supply an independent volume check.
         supports_series = series_name(row.get('series')) and (
