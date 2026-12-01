@@ -80,8 +80,15 @@ jobs:
           cache-suffix: offline-tests
       - name: Install required native and JavaScript test tools
         run: |
+          # Ubuntu's regional mirror can redirect this package to an unavailable mirror.
+          french_ocr="$RUNNER_TEMP/tesseract-ocr-fra_4.1.0-2_all.deb"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/pool/universe/t/tesseract-lang/tesseract-ocr-fra_4.1.0-2_all.deb \
+            --output "$french_ocr"
+          printf '%s  %s\n' ff68830b29c4bc8e66964221fa00a6cbe0efad7003794a44ff697e59e645fce9 "$french_ocr" | sha256sum --check --status
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc libpq-dev bubblewrap unrar tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra poppler-utils fonts-dejavu-core nodejs
+          sudo apt-get install -y --no-install-recommends gcc libpq-dev bubblewrap unrar tesseract-ocr tesseract-ocr-eng poppler-utils fonts-dejavu-core nodejs
+          sudo dpkg --install "$french_ocr"
           for tool in bwrap unrar tesseract pdftoppm node; do command -v "$tool"; done
       - name: Configure isolated test prerequisites on the ephemeral runner
         run: |
