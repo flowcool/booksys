@@ -70,6 +70,86 @@ class TelegramPullTests(unittest.TestCase):
         with self.catalog.backend()._database.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM work_items WHERE stage=\x27intake\x27").fetchone()[0], 3)
 
+    def test_generic_archives_retry_the_saved_page_and_use_normal_intake(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from library.operational_state import CollectorState
+        from library.origins import resolve_asset
+        from library.stage_runtime import StageRuntime
+        from library.telegram_pull import TelegramPull
+        from test_library_bundles import comic
+        from test_library_readers import image_bytes, rar_bytes
+
+        volume = comic()
+        rar = rar_bytes("001.png", image_bytes())
+        bundle = BytesIO()
+        with ZipFile(bundle, "w") as archive:
+            archive.writestr("Volume.cbz", volume)
+        bundle_data = bundle.getvalue()
+        payloads = (volume, rar, bundle_data, bundle_data)
+        archive_root = self.root / "archive"
+        rows = []
+        for message, (name, data) in enumerate(zip(
+                ("Single.ZIP", "Single.rar", "Bundle.zip", "Changed.zip"), payloads), 9100):
+            row = self.row(message=message, name=name, data=data)
+            source = archive_root / row["path"]
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(data)
+            rows.append(row)
+        rows[-1]["sha256"] = "f" * 64
+        self.head("BD_X18", ready=97)
+        self.page("BD_X18", 96, *rows)
+        self.page("BD_X18", 97, self.row(message=9104))
+        checkpoint = CollectorState(self.catalog.directory, database=self.catalog.backend()._database)
+        checkpoint.save_telegram_checkpoint("BD_X18", {
+            "stream_id": "initial", "page": 95, "blocked": "Row 1: Unsupported Telegram format",
+        })
+        pull = TelegramPull(self.catalog, ("BD_X18",), root=self.feed)
+        pull.poll(now=self.now)
+        self.assertEqual(checkpoint.telegram_checkpoint("BD_X18"), {"stream_id": "initial", "page": 96})
+
+        work = self.root / "work"
+        work.mkdir()
+        self.enterContext(patch("library.origins.ARCHIVE_ROOT", archive_root))
+        self.enterContext(patch("library.stage_runtime.require_nas"))
+        self.enterContext(patch("library.decode.WORK_ROOT", str(work)))
+        runtime = StageRuntime(self.root, self.root / "downloads", self.root / "collector",
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+        actor = runtime.actor("intake")
+        self.addCleanup(actor.work.close)
+        for _ in rows:
+            actor.step(now=self.now)
+        state = self.catalog.read()
+        zip_id, rar_id, bundle_id, changed_id = [
+            telegram_origin_id(1235693416, row["message"]) for row in rows
+        ]
+        volume_hash, rar_hash = (row["sha256"] for row in rows[:2])
+        self.assertEqual(state["origins"][zip_id]["availability"], "validated")
+        self.assertEqual(state["assets"][volume_hash]["format"], "cbz")
+        self.assertEqual(state["origins"][rar_id]["availability"], "validated")
+        self.assertEqual(state["assets"][rar_hash]["format"], "cbr")
+        self.assertEqual(state["origins"][bundle_id]["availability"], "bundle")
+        child, = [oid for oid, origin in state["origins"].items() if origin.get("parent_origin")]
+        self.assertEqual(state["origins"][child]["parent_origin"], bundle_id)
+        self.assertEqual(state["origins"][changed_id]["availability"], "pending")
+        state["assets"][volume_hash]["origins"] = [child]
+        self.assertEqual(resolve_asset(self.catalog, runtime.reception, state, volume_hash).read_bytes(), volume)
+        pull.poll(now=self.now)
+        self.assertEqual(checkpoint.telegram_checkpoint("BD_X18"), {"stream_id": "initial", "page": 97})
+
+    def test_generic_archive_receipt_keeps_filename_and_webtoon_checks(self):
+        from library.primitives import LibraryError
+        from library.telegram_pull import receipt_origin
+
+        for row, scope, error in (
+            (self.row(name="../Album.zip"), "BD_X18", "Unsafe Telegram filename"),
+            (self.row(name="Album.part.rar"), "BD_X18", "Partial Telegram filename"),
+            (self.row("webtoons-vf", name="Episode.zip"), "webtoons-vf", "receipt formats differ"),
+            ({**self.row(name="Album.rar"), "size": 0}, "BD_X18", "completion proof, size or SHA-256"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(LibraryError, error):
+                receipt_origin(row, scope)
+
     def test_missing_archive_waits_and_disabled_worker_can_read_queued_source(self):
         from io import BytesIO
         from zipfile import ZipFile

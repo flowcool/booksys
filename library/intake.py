@@ -110,10 +110,37 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
             raise LibraryError('Telegram file size changed since submission')
     elif digest({'external': str(relative), 'size': stamp[2], 'mtime_ns': stamp[3]}) != oid:
         raise LibraryError('External origin bytes changed since discovery')
+    generic_archive = path.suffix.lower() in GENERIC_ARCHIVE_SUFFIXES
     try:
         result = (inspect_file(path, expected_sha256=telegram['sha256'])
                   if archive and telegram is not None else inspect_file(path))
-        if telegram is not None and not (archive and stamp[2] > MAX_FILE):
+        if (telegram is not None and generic_archive and (result['status'] == 'bundle' or (
+                result['status'] == 'pending' and 'Nested container' in result.get('reason', '')))):
+            from library.bundle_worker import MAX_SOURCE
+            from library.bundles import record_bundle, retain
+            try:
+                directory, manifest = retain(path, store.directory, expected_sha256=telegram['sha256'])
+            except LibraryError as exc:
+                if stamp[2] <= MAX_SOURCE and (sha256(path) != telegram['sha256'] or fingerprint(path) != stamp):
+                    raise LibraryError('Telegram file bytes changed since submission') from exc
+                result = {'status': 'rejected', 'reason': str(exc), 'reader_policy': READER_POLICY}
+            else:
+                if fingerprint(path) != stamp:
+                    raise LibraryError('Telegram file bytes changed since submission')
+                if manifest['status'] == 'pending':
+                    result = {**manifest, 'reader_policy': READER_POLICY}
+                else:
+                    members = [member for member in manifest['members'] if member['kind'] == 'comic']
+                    refs = {'origins': [oid, *(digest({'parent_origin': oid, 'member': member['member']})
+                                              for member in members)],
+                            'assets': [member['sha256'] for member in members]}
+                    state = store.result_set('retire', refs, media=False)
+                    if state['origins'].get(oid) != origin:
+                        raise LibraryError('External origin changed during bundle intake')
+                    record_bundle(state, directory, manifest, oid, origin,
+                                  {'title': Path(telegram['original_name']).stem}, stamp=list(stamp))
+                    return store.prepare(state)
+        elif telegram is not None and (generic_archive or not (archive and stamp[2] > MAX_FILE)):
             inspected_hash = result.get('sha256') or sha256(path)
             if inspected_hash != telegram['sha256'] or fingerprint(path) != stamp:
                 raise LibraryError('Telegram file bytes changed since submission')

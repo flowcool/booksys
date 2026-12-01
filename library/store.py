@@ -817,12 +817,8 @@ class Store:
             row = db.execute(f'SELECT payload FROM {table} WHERE id=%s', (key,)).fetchone()
             return self.restore(row[0], media=False) if row else None
         if kind == 'origins' and record.get('parent_origin'):
-            parent = get('origins', record['parent_origin'])
-            if (not parent or record.get('parent_sha256') != parent.get('sha256')
-                    or record.get('member_sha256') != record['sha256']
-                    or not isinstance(record.get('member'), str)
-                    or not record['path'].startswith('bundle-inputs/' + str(parent['sha256']) + '/')):
-                raise LibraryError('Invalid bundle child provenance')
+            from library.primitives import validate_bundle_child
+            validate_bundle_child(record, get('origins', record['parent_origin']))
 
     @staticmethod
     def _relations(db: DeadlineConnection, kind: str, ident: str, record: dict[str, Any]) -> None:
@@ -859,5 +855,5 @@ class Store:
             state = empty()
             # Parent equivalence is checked against actual rows by the caller's
             # closure audit; retain the legacy path/ID/hash checks here.
-            state['origins'][ident] = {k: v for k, v in record.items() if k != 'parent_origin'}
-            validate(state)
+            state['origins'][ident] = record
+            validate(state, origin_links=False)

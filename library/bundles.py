@@ -84,7 +84,8 @@ _RETAINED: dict[tuple[Any, ...], tuple[Path, dict[str, Any]]] = {}
 
 def retain(source: Path, state_dir: Path, *, stable_seconds: float = 2,
            fault: Callable[[str], None] = lambda phase: None,
-           parts: list[Path] | None = None, detached: bool = False) -> tuple[Path, dict[str, Any]]:
+           parts: list[Path] | None = None, detached: bool = False,
+           expected_sha256: str | None = None) -> tuple[Path, dict[str, Any]]:
     source = source.absolute()
     parts = [part.absolute() for part in parts] if parts else None
     if any(p.is_symlink() for p in (source, *source.parents)):
@@ -107,7 +108,8 @@ def retain(source: Path, state_dir: Path, *, stable_seconds: float = 2,
     # kept the intake worker busy for minutes per sweep (py-spy: sha256 under retain and verify_directory).
     memo = (str(source), tuple(stamps), str(state_dir), bool(parts), detached)
     known = _RETAINED.get(memo)
-    if known is not None and known[0].is_dir():
+    if (known is not None and known[0].is_dir()
+            and (expected_sha256 is None or known[1]['parent_sha256'] == expected_sha256)):
         return known
     before = stamps[0]
     if not 0 < sum(stamp[2] for stamp in stamps) <= MAX_SOURCE:
@@ -131,6 +133,8 @@ def retain(source: Path, state_dir: Path, *, stable_seconds: float = 2,
     if hashes is None:
         hashes = [sha256(part) for part in inputs]
     parent_hash = hashes[0]
+    if expected_sha256 is not None and parent_hash != expected_sha256:
+        raise LibraryError('Telegram file SHA-256 differs from the receipt')
     source_parts = [{'name': part.name, 'sha256': key, 'size': stamp[2]}
                     for part,key,stamp in zip(inputs,hashes,stamps)]
     from library.media_paths import bundle_inputs
@@ -208,13 +212,22 @@ def receive_bundle(state: dict[str, Any], state_dir: Path, source: Path, oid: st
                    origin: dict[str, Any], hint: dict[str, Any], *, save: Callable[[], None],
                    stable_seconds: float = 2, parts: list[Path] | None = None, detached: bool = False,
                    load_asset: Callable[[str], None] | None = None) -> None:
-    from library.intake import decoder_readiness, retry_at
-    readiness = decoder_readiness()
     previous = state['origins'].get(oid, {})
     stamp = list(fingerprint(source))
     if previous.get('bundle') and (not matches_retained(source, previous.get('fingerprint', []), previous['sha256']) or sha256(source) != previous['sha256']):
         raise LibraryError('Bundle parent changed after retention')
     directory, manifest = retain(source, state_dir, stable_seconds=stable_seconds, parts=parts, detached=detached)
+    record_bundle(state, directory, manifest, oid, origin, hint, stamp=stamp,
+                  save=save, stable_seconds=stable_seconds, parts=parts, load_asset=load_asset)
+
+
+def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, Any], oid: str,
+                  origin: dict[str, Any], hint: dict[str, Any], *, stamp: list[int],
+                  stable_seconds: float = 2, save: Callable[[], None] = lambda: None,
+                  parts: list[Path] | None = None, load_asset: Callable[[str], None] | None = None) -> None:
+    from library.intake import decoder_readiness, retry_at
+    readiness = decoder_readiness()
+    previous = state['origins'].get(oid, {})
     if manifest.get('status') == 'pending':
         origin.update(availability='pending', reason=manifest['reason'])
         state['origins'][oid] = origin

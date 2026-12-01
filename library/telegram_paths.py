@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 from booksys_core.errors import LibraryError
+from library.readers import GENERIC_ARCHIVE_SUFFIXES
 
 ARCHIVE_ROOT = Path("/data/booksys/telegram-archive")
 ARCHIVE_PREFIX = "telegram-archive/"
@@ -11,7 +12,7 @@ SCOPES: dict[str, tuple[int, int | None]] = {
     "bd_fr": (1219883119, 96714),
     "webtoons-vf": (1288796629, None),
 }
-FORMATS = frozenset((".cbz", ".cbr", ".pdf"))
+FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 
 
 def telegram_filename(value: object) -> str:
