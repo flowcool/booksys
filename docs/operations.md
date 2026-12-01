@@ -85,7 +85,9 @@ Run one evidence worker with `library.stage_worker --queue evidence`. Add
 mounts as intake and a writable decoder work directory. Mount the Mistral
 secret on that worker and set `MISTRAL_API_KEY_FILE` to its path. The default
 model is `mistral-medium-2604`. Use `BOOKSYS_MISTRAL_MODEL` for a qualified
-change. Google Books uses the existing metadata budget and cache. Mount the
+change. Series identification and its copy moves require
+`BOOKSYS_SERIES_IDENTIFIED=1` on metadata. Leave it unset to keep the series
+route disabled. Google Books uses the existing metadata budget and cache. Mount the
 Google Books key on metadata and set `GOOGLE_BOOKS_API_KEY_FILE` if anonymous
 requests exceed the provider quota.
 

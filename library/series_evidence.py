@@ -1,6 +1,7 @@
 """Decision 18. Page and catalogue prove series. Only A, B or C can prove volume."""
 from __future__ import annotations
 
+import os
 from pathlib import PurePosixPath
 import re
 from typing import Any
@@ -238,9 +239,10 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
     current = asset['work_result']
     if current.get('status') in ('webtoon', 'periodical') or current.get('collection') == 'webtoon':
         return
+    enabled = os.environ.get('BOOKSYS_SERIES_IDENTIFIED') == '1'
     codes = visible_codes(asset)
     if len(codes) < 2 and (current['status'] == 'identified' or not readings(asset)):
-        if previous and previous.get('status') == STATUS and current['status'] != 'identified':
+        if enabled and previous and previous.get('status') == STATUS and current['status'] != 'identified':
             retain_series(current, previous)
         return
     names, family = original_context(state, key)
@@ -250,7 +252,7 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
                        reason_code='series_proof_conflict', work={}, concordant_candidates=[])
         current.pop('identification_method', None)
         return
-    if current['status'] == 'identified' or not readings(asset):
+    if not enabled or current['status'] == 'identified' or not readings(asset):
         return
     if asset.get('series_requeue_method') == METHOD:
         return

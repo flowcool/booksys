@@ -1,9 +1,11 @@
+import os
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 from library.admission import projection, publication_comicinfo
 from library.file_evidence import printed_evidence
-from library.series_evidence import decide
+from library.series_evidence import apply, decide
 from library.series_catalogue import parse_sru, parse_google
 
 
@@ -25,6 +27,26 @@ def asset(*numbers, series='Asterix', code=None):
 
 
 class SeriesEvidenceTests(unittest.TestCase):
+    def test_series_release_flag_controls_status_and_copy_destination(self):
+        for setting, status, destination in (
+            (None, 'review', 'holding'),
+            ('0', 'review', 'holding'),
+            ('1', 'series_identified', 'classified'),
+        ):
+            with self.subTest(setting=setting), patch.dict(os.environ):
+                os.environ.pop('BOOKSYS_SERIES_IDENTIFIED', None)
+                if setting is not None:
+                    os.environ['BOOKSYS_SERIES_IDENTIFIED'] = setting
+
+                item = asset('19', '19')
+                item['work_result'] = {'status': 'review', 'work': {}}
+                state = {'assets': {ASSET: item}}
+                with patch('library.series_evidence.query', return_value=[RECORD]):
+                    apply(state, ASSET, None)
+
+                self.assertEqual(item['work_result']['status'], status)
+                self.assertEqual(projection(state, ASSET)['target'].split('/')[0], destination)
+
     def test_only_a_b_or_c_proves_number(self):
         for label, item, originals, record, rule in (
             ('A', asset('019', 'XIX'), [], RECORD, ['A']),
