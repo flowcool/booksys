@@ -315,7 +315,7 @@ class TelegramPullTests(unittest.TestCase):
         from library.telegram_pull import TelegramPull
 
         archive = self.root / "archive"
-        row = {**self.row(), "size": 1024 ** 3 + 1}
+        row = {**self.row(), "size": 2_147_483_649}
         source = archive / row["path"]
         source.parent.mkdir(parents=True)
         with source.open("wb") as stream:
@@ -337,6 +337,63 @@ class TelegramPullTests(unittest.TestCase):
         self.assertIn("File size limit", origin["reason"])
         self.assertEqual(source.stat().st_size, row["size"])
         self.assertFalse(self.catalog.read()["assets"])
+
+    def test_reader_policy_retries_telegram_size_refusal_without_replaying_feed(self):
+        from library.readers import READER_POLICY
+        from library.stage_runtime import StageRuntime
+        from library.telegram_pull import TelegramPull
+        from test_library_readers import image_bytes
+        from zipfile import ZipFile
+
+        archive = self.root / "archive"
+        row = {**self.row(), "size": 1_073_741_825}
+        source = archive / row["path"]
+        source.parent.mkdir(parents=True)
+        with ZipFile(source, "w") as comic:
+            comic.writestr("1.png", image_bytes())
+        zip_size = source.stat().st_size
+        with source.open("r+b") as stream:
+            stream.seek(row["size"] - zip_size)
+            with ZipFile(stream, "w") as comic:
+                comic.writestr("1.png", image_bytes())
+        with source.open("rb") as stream:
+            row["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+
+        self.head("BD_X18")
+        self.page("BD_X18", 1, row)
+        runtime = StageRuntime(self.root, self.root / "downloads", self.root / "collector",
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+        (self.root / "work").mkdir()
+        self.enterContext(patch("library.origins.ARCHIVE_ROOT", archive))
+        self.enterContext(patch("library.intake.EXTERNAL_ROOT", self.root / "missing-originals"))
+        self.enterContext(patch("library.decode.WORK_ROOT", str(self.root / "work")))
+        self.enterContext(patch("library.stage_runtime.require_nas"))
+        actor = runtime.actor("intake")
+        self.addCleanup(actor.work.close)
+        oid = telegram_origin_id(1235693416, 9100)
+
+        with (patch("library.telegram_intake.READER_POLICY", "single-comic-3"),
+              patch("library.readers.READER_POLICY", "single-comic-3"),
+              patch("library.readers.MAX_FILE", 1_073_741_824),
+              patch("library.intake.MAX_FILE", 1_073_741_824)):
+            TelegramPull(self.catalog, ("BD_X18",), root=self.feed).poll(now=self.now)
+            self.assertEqual(actor.step(now=self.now), "done")
+        origin = self.catalog.get("origins", oid)
+        self.assertEqual(origin["availability"], "rejected")
+        self.assertEqual(origin["reason"], "File size limit or empty file")
+        self.assertEqual(origin["reader_policy"], "single-comic-3")
+
+        retry_at = self.now + timedelta(seconds=30)
+        with patch("library.native_stages.RuntimeObservation.queue", return_value=([], {})):
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=retry_at), 1)
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=retry_at), 0)
+        actor.clock = None
+        self.assertEqual(actor.step(now=retry_at), "done")
+        origin = self.catalog.get("origins", oid)
+        self.assertEqual(origin["availability"], "validated", origin)
+        self.assertEqual(origin["reader_policy"], READER_POLICY)
+        self.assertEqual(origin["sha256"], row["sha256"])
+        self.assertEqual(set(self.catalog.read()["assets"]), {row["sha256"]})
 
     def test_reconciles_commit_readback_and_resumes_partial_page(self):
         from library.operational_state import CollectorState

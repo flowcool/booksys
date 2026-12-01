@@ -9,8 +9,8 @@ from typing import Any
 from library.primitives import LibraryError
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
 
-MAX_FILE = 1024 ** 3
-READER_POLICY = 'single-comic-3'
+MAX_FILE = 2 * 1024 ** 3
+READER_POLICY = 'single-comic-4'
 GENERIC_ARCHIVE_SUFFIXES = {'.zip': '.cbz', '.rar': '.cbr'}
 COMIC_SUFFIXES = frozenset(('.pdf', '.cbz', '.cbr', *GENERIC_ARCHIVE_SUFFIXES))
 
