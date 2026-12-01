@@ -145,7 +145,11 @@ def configured_client() -> BDneXClient | None:
         return None
     # Misconfiguration is a deployment error, never silently disable an enabled provider.
     token = Path(os.environ['BOOKSYS_BDNEX_TOKEN_FILE']).read_text().strip()
-    return BDneXClient(endpoint, token)
+    # A client timeout starts the 60 s cooldown, so it must exceed the slowest normal match.
+    timeout = float(os.environ.get('BOOKSYS_BDNEX_TIMEOUT_SECONDS', '30'))
+    if not 1 <= timeout <= 300:
+        raise ValueError('Invalid BDneX timeout')
+    return BDneXClient(endpoint, token, timeout=timeout)
 
 
 def family_lookup_for(providers: Any) -> FamilyLookup | None:
