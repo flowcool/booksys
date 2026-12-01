@@ -6,13 +6,15 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
 from library.decode import run
 from library.file_evidence import (VisionReader, configured_model, has_barcode_isbn,
-                                  image_digest, printed_evidence)
+                                  image_digest, printed_evidence, vision_payload)
 from library.file_pages import BARCODE_METHOD
+from library.mistral_batch import Batch, FILL_SECONDS, POLL_SECONDS, RETRY_SECONDS
 from library.origins import resolve_asset
-from library.primitives import LibraryError, digest
+from library.primitives import LibraryError, digest, lock
 from library.readers import scan_barcodes
 from library.stage_model import Obligation, METHODS, StepResult, Task
 from library.work_stages import work_stages
@@ -28,20 +30,30 @@ def current_barcode(asset: dict[str, Any], asset_id: str) -> dict[str, Any]:
     return barcode if barcode.get('asset_sha256') == asset_id and barcode.get('method') == BARCODE_METHOD else {}
 
 
+def accepted_identity(asset: dict[str, Any]) -> bool:
+    return asset.get('work_result', {}).get('status') in ('identified', 'series_identified')
+
+
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None
     version = revision(asset_id)
-    if asset.get('file_evidence', {}).get('revision') == version and asset['file_evidence'].get('status') == 'ready':
-        return None
-    scanned = current_barcode(asset, asset_id).get('scanned_at')
-    recent = scanned and datetime.fromisoformat(scanned) > now - timedelta(minutes=5)
     prior = asset.get('file_evidence', {})
-    if prior.get('revision') == version:
-        priority = prior['priority']
+    same = prior.get('revision') == version
+    accepted = accepted_identity(asset)
+    if same and prior.get('status') == 'ready' and (accepted or not prior.get('vision_skipped')):
+        return None
+    if accepted:
+        priority = 'barcode'
+    elif same and prior.get('priority') in ('backfill', 'unresolved'):
+        priority = 'backfill'
     else:
-        priority = 'new' if recent else 'backfill' if asset.get('work_result', {}).get('status') == 'identified' else 'unresolved'
-    return Obligation('evidence', asset_id, version, METHODS['evidence'], source=priority)
+        scanned = current_barcode(asset, asset_id).get('scanned_at')
+        recent = scanned and datetime.fromisoformat(scanned) > now - timedelta(minutes=5)
+        priority = 'new' if recent else 'backfill'
+    # Reopen unfinished tasks from the previous routing policy without invalidating page readings.
+    input_revision = version if priority == 'new' else digest({'evidence': version, 'route': priority})
+    return Obligation('evidence', asset_id, input_revision, METHODS['evidence'], source=priority)
 
 
 def waiting_for_evidence(asset: dict[str, Any], asset_id: str, now: datetime) -> bool:
@@ -55,7 +67,8 @@ def waiting_for_evidence(asset: dict[str, Any], asset_id: str, now: datetime) ->
 
 
 def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionReader,
-            scratch: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+            scratch: Path, *, batch_pages: list[dict[str, Any]] | None = None
+            ) -> tuple[dict[str, Any], dict[str, Any]]:
     version = revision(asset_id, reader.model)
     prior = asset.get('file_evidence', {})
     if prior.get('revision') != version:
@@ -66,7 +79,8 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
     readings = {reading['page']: reading for reading in prior.get('readings', [])}
     calls = list(prior.get('calls', []))
     status = 'ready'
-    if not has_barcode_isbn(barcode):
+    skip_vision = accepted_identity(asset)
+    if not skip_vision and not has_barcode_isbn(barcode):
         if not reader.key:
             status = 'provider_unavailable'
         else:
@@ -85,6 +99,9 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                     key = image_digest(data)
                     if readings.get(page, {}).get('image_sha256') == key:
                         continue
+                    if batch_pages is not None:
+                        batch_pages.append({**ref, 'image_sha256': key, 'body': vision_payload(data)})
+                        continue
                     fields, attempts = reader.read(data)
                     calls.extend({'page': page, **attempt} for attempt in attempts)
                     if fields is None:
@@ -95,7 +112,80 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                     readings[page] = {**ref, 'image_sha256': key, 'fields': fields}
     return barcode, {'asset_sha256': asset_id, 'revision': version, 'status': status,
                      'method': METHODS['evidence'], 'model': reader.model,
-                     'readings': list(readings.values()), 'calls': calls}
+                     'readings': list(readings.values()), 'calls': calls, 'vision_skipped': skip_vision}
+
+
+def read_asset(catalog: Catalog, reception: Path, state: dict[str, Any], pending: Obligation,
+               reader: VisionReader, scratch: Path, *, pages: list[dict[str, Any]] | None = None
+               ) -> tuple[dict[str, Any], dict[str, Any]]:
+    asset = state['assets'][pending.entity]
+    try:
+        path = resolve_asset(catalog, reception, state, pending.entity)
+    except (LibraryError, OSError):
+        version = revision(pending.entity, reader.model)
+        previous = asset.get('file_evidence', {})
+        return current_barcode(asset, pending.entity), {
+            **(previous if previous.get('revision') == version else {}),
+            'revision': version, 'status': 'reader_unavailable'}
+    return collect(path, pending.entity, asset, reader, scratch, batch_pages=pages)
+
+
+def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: datetime,
+             barcode: dict[str, Any], result: dict[str, Any], *, delay: int = 0) -> StepResult:
+    from library.business_stages import BusinessStages
+
+    asset = state['assets'][pending.entity]
+    if barcode:
+        asset['barcode'] = barcode
+    asset['file_evidence'] = {**result, 'priority': pending.source}
+    if 'readings' in result:
+        asset['printed'] = printed_evidence(pending.entity, barcode, result['readings'], asset.get('printed'))
+    status = result['status']
+    successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
+                  if item.stage == 'metadata']
+    outcome = 'done' if status == 'ready' else 'defer' if delay else 'retry'
+    return StepResult(outcome, due_at=now + timedelta(seconds=delay) if delay else None,
+                      prepared=catalog.prepare(state), diagnostic={} if status == 'ready' else {'reason': status},
+                      successors=successors)
+
+
+def execute_batch(catalog: Catalog, reception: Path, state: dict[str, Any], pending: Obligation,
+                  reader: VisionReader, scratch: Path, now: datetime) -> StepResult:
+    asset_id = pending.entity
+
+    def needed(key: str, entry: dict[str, Any], receipt: str) -> bool:
+        current = catalog.backend().get('assets', key, media=False)
+        if current is None or accepted_identity(current) or has_barcode_isbn(current_barcode(current, key)):
+            return False
+        due = obligation(current, key, now)
+        return bool(due and due.source == 'backfill' and entry['revision'] == revision(key, reader.model)
+                    and (not receipt or current.get('file_evidence', {}).get('batch_receipt') != receipt))
+
+    with lock(catalog.directory / 'mistral-batch.lock'):
+        batch = Batch(catalog.directory / 'mistral-batch.json', reader.model, reader.key, now.timestamp())
+        batch.advance(needed)
+        member = batch.member(asset_id)
+        if member is not None:
+            if batch.finished:
+                result = {key: value for key, value in member.items() if key != 'barcode'}
+                result['batch_receipt'] = batch.receipt
+                delay = RETRY_SECONDS if result['status'] != 'ready' else 0
+                current = current_barcode(state['assets'][asset_id], asset_id)
+                barcode = max((current, member['barcode']), key=lambda value: value.get('scanned_at', ''))
+                return complete(catalog, state, pending, now, barcode, result, delay=delay)
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'batch_pending'})
+        if not batch.can_add:
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'batch_pending'})
+        pages: list[dict[str, Any]] = []
+        barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, pages=pages)
+        if not pages:
+            return complete(catalog, state, pending, now, barcode, result,
+                            delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0)
+        batch.add(asset_id, {**result, 'barcode': barcode, 'pages': pages})
+        return complete(catalog, state, pending, now, barcode, {**result, 'status': 'batch_pending'},
+                        delay=FILL_SECONDS)
 
 
 def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> StepResult:
@@ -108,23 +198,15 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     pending = obligation(asset, task.entity, now)
     if pending is None or pending.input_revision != task.input_revision:
         return StepResult()
-    reader = VisionReader(catalog.directory)
-    try:
-        path = resolve_asset(catalog, reception, state, task.entity)
-    except (LibraryError, OSError):
-        previous = asset.get('file_evidence', {})
-        asset['file_evidence'] = {**(previous if previous.get('revision') == pending.input_revision else {}),
-                                  'revision': pending.input_revision, 'priority': pending.source,
-                                  'status': 'reader_unavailable'}
-    else:
-        barcode, result = collect(path, task.entity, asset, reader, Path(WORK_ROOT))
-        asset['barcode'] = barcode
-        asset['file_evidence'] = {**result, 'priority': pending.source}
-        asset['printed'] = printed_evidence(task.entity, barcode, result['readings'], asset.get('printed'))
-    status = asset['file_evidence']['status']
-    from library.business_stages import BusinessStages
 
-    successors = [item for item in BusinessStages.obligations(state, task.entity, now=now)
-                  if item.stage == 'metadata']
-    return StepResult('done' if status == 'ready' else 'retry', prepared=catalog.prepare(state),
-                      diagnostic={} if status == 'ready' else {'reason': status}, successors=successors)
+    def verify_unresolved() -> None:
+        current = catalog.backend().get('assets', task.entity, media=False)
+        if current is None or accepted_identity(current):
+            raise ResultInputsChanged('Evidence asset identity changed before a provider read')
+
+    reader = VisionReader(catalog.directory, before_request=verify_unresolved)
+    scratch = Path(WORK_ROOT)
+    if pending.source == 'backfill':
+        return execute_batch(catalog, reception, state, pending, reader, scratch, now)
+    barcode, result = read_asset(catalog, reception, state, pending, reader, scratch)
+    return complete(catalog, state, pending, now, barcode, result)

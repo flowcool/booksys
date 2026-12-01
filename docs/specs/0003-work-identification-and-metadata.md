@@ -139,8 +139,10 @@ The running implementation is not evidence that this accepted change is delivere
     source (pyLoad link title or Telegram caption). Derive the clean label on
     read, so a parser change applies at once.
     Limit page reads to the first two and last three pages. Decode EAN-13
-    barcodes at intake. If no barcode yields a valid ISBN, read printed text
-    with OCR or a vision reader, selected by a measured gate.
+    barcodes at intake. Read printed text with Mistral only when the asset
+    has no accepted album or series identity and no barcode yields a valid
+    ISBN. Read new arrivals synchronously. Send backfill through the provider
+    Batch API. Keep failed or expired batch items due.
     Store the printed text, codes and their page references in the
     central store. Key the evidence by asset hash and method version.
     A printed series or title line from the first two pages may supply a search
