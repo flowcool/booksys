@@ -155,14 +155,21 @@ The running implementation is not evidence that this accepted change is delivere
     Use the status "series identified" when the series and volume are proven
     and album identification is still open. Keep this status separate from
     "identified" and "À identifier".
-    Require two independent sources to agree on both series and volume.
-    Use a reading of the printed page and a catalogue series record, such as
-    BnF or Google Books. A record for an ISBN with a valid checksum can serve
-    as the second source when its series and volume agree with the printed
-    page. A BnF result alone never qualifies a `BD_X18` asset.
-    Keep the asset in review if the series or volume conflicts. For a
-    standalone book without a volume, require the two sources to agree on
-    the title and a creator. Use the title fallback in decision 5.
+    Confirm the series with a reading of the printed page and a concordant
+    catalogue record. A BnF result alone never qualifies a `BD_X18` asset.
+    Use at least one of these checks to prove the volume:
+    - Two distinct pages of the asset show the same volume number.
+    - The number from the qualified original filename parser agrees with the
+      volume number read on the page.
+    - An edition record explicitly gives the volume number. The record carries
+      the same checksum-valid edition ISBN as the asset. If a page shows the
+      volume number, the edition record must agree with it.
+
+    A series or title lookup alone cannot prove the volume, even if the query
+    omits the volume number. Keep the asset in review if the series or volume
+    evidence conflicts or if a printed volume number remains unproven.
+    For a standalone book without a volume, require the two sources to
+    agree on the title and a creator. Use the title fallback in decision 5.
     Publish the CBZ under `<family>/<series>/<volume>` when a volume exists.
     Write the confirmed series and volume to ComicInfo `Series` and `Number`.
     Leave `Number` empty for a standalone book without a volume.
@@ -277,10 +284,12 @@ backup or production preparation is required for this lab.
   accepted identities.
 - Before activation, pass G1 for decision 18. Visually check 30 randomly
   selected proposals for unresolved files, or all proposals if fewer exist.
-  Compare the printed page with the source record. Require zero wrong series.
+  Compare the printed pages and recorded evidence. Require zero wrong series
+  and zero wrong volumes among proven volumes.
 - Run a read-only replay on a holdout of 200 real unresolved assets. Report
   the number evaluated, the number accepted as "series identified", and the
-  numbers of wrong series and wrong volumes for each family.
+  numbers of proven volumes, wrong series and wrong volumes for each family.
+  Require zero wrong series and zero wrong volumes among proven volumes.
 - Run relevant seam tests and type checks during work. Run one full integrated
   suite for the final candidate, complete independent review, then commit.
 - Record the exact lab candidate, operation plan, source preservation, readback and
