@@ -1009,6 +1009,10 @@
         {
           "id": "python:typing_extensions",
           "version": "4.16.0"
+        },
+        {
+          "id": "python:zxing-cpp",
+          "version": "3.0.0"
         }
       ],
       "components": [
@@ -2421,6 +2425,14 @@
             "python-opencv-python-headless-4.13.0.92"
           ],
           "rationale": "Locked package artifact; retain complete wheel notices under third_party/native/cover. Exact bundled-native source review remains a release prerequisite."
+        },
+        {
+          "id": "python:zxing-cpp",
+          "license": "Apache-2.0 AND BSD-3-Clause",
+          "sources": [
+            "python-zxing-cpp-3.0.0"
+          ],
+          "rationale": "Retain the exact PyPI source distribution, including the native ZXing core and bundled libzint sources. Retain the installed wheel license in worker notices."
         }
       ],
       "reviewed_non_package_components": [
@@ -12544,6 +12556,10 @@
     "python-numpy-2.4.6": {
       "url": "https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-2.4.6.tar.gz",
       "sha256": "f3a3570c4a2a16746ac2c31a7c7c7b0c186b95ce902e33db6f28094ed7387dda"
+    },
+    "python-zxing-cpp-3.0.0": {
+      "url": "https://files.pythonhosted.org/packages/f1/c6/ac2a12cdc2b1c296804fc6a65bf112b607825ca7f47742a5aca541134711/zxing_cpp-3.0.0.tar.gz",
+      "sha256": "703353304de24d947bd68044fac4e062953a7b64029de6941ba8ffeb4476b60d"
     }
   }
 }
