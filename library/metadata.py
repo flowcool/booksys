@@ -334,12 +334,14 @@ def _corroborated_heading_candidates(state: dict[str, Any], asset_id: str,
 
     asset = state['assets'][asset_id]
     evidence = bind_evidence(state, asset_id)
-    outcome = evaluate_work(evidence, candidates, family_lookup=family_lookup_for(providers))
+    family_lookup = family_lookup_for(providers)
+    outcome = evaluate_work(evidence, candidates, family_lookup=family_lookup)
     if uses_candidate_concordance(outcome):
         matches: list[dict[str, Any]] = outcome['concordant_candidates']
         return matches
     evidence = bind_evidence(state, asset_id, include_capture=False)
-    outcome = _evaluate_exact_work(printed_concordance(evidence, asset, candidates), candidates)
+    evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
+    outcome = _evaluate_exact_work(evidence, candidates)
     return outcome['concordant_candidates'] if outcome['status'] == 'identified' else []
 
 

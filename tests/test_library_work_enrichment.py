@@ -1,6 +1,7 @@
 """Reference transport to catalogue seam; no hoster or live state."""
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from library.metadata import Providers, enrich
@@ -76,3 +77,37 @@ class WorkEnrichmentTests(unittest.TestCase):
         self.assertEqual(result['status'], 'identified')
         asset['printed']['pages'] = [{'text': ''}]*4 + asset['printed']['pages']
         self.assertEqual(evaluate_work(printed_concordance(evidence, asset, [row]), [row])['status'], 'review')
+
+    def test_opening_ocr_does_not_promote_jerry_spring_reissue_over_plain_series(self):
+        from library.work_enrichment import enrich_work
+
+        key = 'a' * 64
+        reissue = {'source': 'bedetheque', 'edition_ref': '502757',
+                   'url': 'https://www.bedetheque.com/BD-Collection-Jerry-Spring-Tome-1-Golden-Creek-502757.html',
+                   'series': 'Collection Jerry Spring', 'number': '1', 'title': 'Golden Creek', 'author': 'Jijé'}
+        plain = {'source': 'bedetheque', 'edition_ref': '18794',
+                 'url': 'https://www.bedetheque.com/BD-Jerry-Spring-Tome-1-Golden-Creek-18794.html',
+                 'series': 'Jerry Spring', 'number': '1',
+                 'title': 'Golden Creek le secret de la mine abandonnée', 'author': 'Jijé'}
+        text = 'Collection Jerry Spring\nGolden Creek - Le Secret de la Mine Abandonnée\nJijé\nÉditions Dupuis\n1'
+
+        def lookup_family(series, number):
+            self.assertEqual((series, number), ('jerry spring', '1'))
+            return {'albums': [{**plain, 'album_id': '18794'}]}
+
+        for label, rows, family, expected in (
+                (None, [reissue, plain], None, '18794'),
+                (None, [reissue], lookup_family, None),
+                (None, [reissue], None, '502757'),
+                (None, [reissue, {**plain, 'number': '2', 'title': 'Yucca ranch'}], None, '502757'),
+                ('Collection Jerry Spring - T01 - Golden Creek.cbz', [reissue, plain], None, '502757')):
+            with self.subTest(label=label, expected=expected):
+                asset = {'sha256': key, 'origins': ['origin'] if label else [],
+                         'printed': {'asset': key, 'status': 'ok', 'pages': [{'text': text}]}}
+                state = {'assets': {key: asset}, 'origins': {'origin': {'sha256': key, 'path': label, 'source': 'fixture'}}}
+                providers = SimpleNamespace(bdnex=SimpleNamespace(lookup_family=family))
+                enrich_work(state, key, providers, rows, discovery=False)
+                result = asset['work_result']
+                self.assertEqual(result['status'], 'identified' if expected else 'review')
+                self.assertEqual([entry['edition_ref'] for entry in result['provenance']],
+                                 [expected] if expected else [])
