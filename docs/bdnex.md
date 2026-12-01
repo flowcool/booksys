@@ -2,6 +2,8 @@
 
 The metadata worker can query a private BDneX service before public discovery.
 Set `BOOKSYS_BDNEX_URL` and `BOOKSYS_BDNEX_TOKEN_FILE` in the metadata role.
+`BOOKSYS_BDNEX_TIMEOUT_SECONDS` (default 30, range 1-300) bounds one match request.
+A timeout starts a 60 s client cooldown in which every lookup reports `unavailable`.
 Leave the URL unset to keep the existing providers only.
 The token file must be readable by the worker and service users.
 

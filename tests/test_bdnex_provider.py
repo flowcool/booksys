@@ -621,3 +621,25 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(work['work'], {})
         self.assertEqual(work['reason_code'], 'cover_page_unavailable')
         self.assertEqual(work['concordant_candidates'][0]['score'], 89)
+
+
+class ConfiguredClientTests(unittest.TestCase):
+    def test_timeout_defaults_to_30_seconds_and_accepts_an_override(self) -> None:
+        import os, tempfile
+        from unittest import mock
+        from library.bdnex import configured_client
+        with tempfile.NamedTemporaryFile('w', suffix='.token') as token:
+            token.write('secret\n'); token.flush()
+            env = {'BOOKSYS_BDNEX_URL': 'http://bdnex:8766', 'BOOKSYS_BDNEX_TOKEN_FILE': token.name}
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop('BOOKSYS_BDNEX_TIMEOUT_SECONDS', None)
+                client = configured_client()
+                assert client is not None
+                self.assertEqual(client.timeout, 30)
+            with mock.patch.dict(os.environ, {**env, 'BOOKSYS_BDNEX_TIMEOUT_SECONDS': '45'}):
+                client = configured_client()
+                assert client is not None
+                self.assertEqual(client.timeout, 45)
+            with mock.patch.dict(os.environ, {**env, 'BOOKSYS_BDNEX_TIMEOUT_SECONDS': '0'}):
+                with self.assertRaises(ValueError):
+                    configured_client()
