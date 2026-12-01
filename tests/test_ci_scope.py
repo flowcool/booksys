@@ -47,34 +47,48 @@ class EventScopeTests(unittest.TestCase):
 
     def test_rename_out_of_runtime_into_docs_keeps_old_path(self):
         self.git("mv", "Dockerfile.library", "reader.md")
-        self.assertEqual(self.run_event("pull_request", self.pr(self.commit())), {"worker": "false", "library": "true", "byparr": "false", "bdnex": "false"})
+        self.assertEqual(self.run_event("pull_request", self.pr(self.commit())), {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "false", "source_inventory": "true"})
 
     def test_push_uses_complete_range(self):
         (self.root / "unknown.file").write_text("Unclassified\n")
         head = self.commit()
-        self.assertEqual(set(self.run_event("push", {"before": self.base, "after": head}).values()), {"true"})
+        self.assertEqual(self.run_event("push", {"before": self.base, "after": head}),
+                         {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "true", "source_inventory": "false"})
 
     def test_rename_into_runtime_includes_new_path(self):
         self.git("mv", "README.md", "Dockerfile.byparr")
-        self.assertEqual(self.run_event("pull_request", self.pr(self.commit())), {"worker": "false", "library": "false", "byparr": "true", "bdnex": "false"})
+        self.assertEqual(self.run_event("pull_request", self.pr(self.commit())), {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "false", "source_inventory": "true"})
 
     def test_multi_commit_push_keeps_an_earlier_runtime_change(self):
         (self.root / "Dockerfile.library").write_text("FROM scratch\n# reader change\n")
         self.commit()
         (self.root / "README.md").write_text("Later docs change\n")
-        self.assertEqual(self.run_event("push", {"before": self.base, "after": self.commit()}), {"worker": "false", "library": "true", "byparr": "false", "bdnex": "false"})
+        self.assertEqual(self.run_event("push", {"before": self.base, "after": self.commit()}), {"worker": "false", "library": "true", "byparr": "false",
+                          "bdnex": "false", "source_inventory": "false"})
 
     def test_missing_fork_history_runs_full(self):
         self.assertEqual(set(self.run_event("pull_request", self.pr("1" * 40)).values()), {"true"})
 
     def test_schedule_runs_full(self):
-        self.assertEqual(set(self.run_event("schedule", {}).values()), {"true"})
+        self.assertEqual(self.run_event("schedule", {}),
+                         {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "true", "source_inventory": "false"})
 
     def test_shared_library_module_rebuilds_application_and_reader(self):
         (self.root / "library").mkdir()
         (self.root / "library/work_enrichment.py").write_text("# synthetic shared runtime module\n")
         self.assertEqual(self.run_event("pull_request", self.pr(self.commit())),
-                         {"worker": "true", "library": "true", "byparr": "false", "bdnex": "false"})
+                         {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "false", "source_inventory": "true"})
+
+    def test_notice_only_pr_builds_release_images_and_checks_the_inventory(self):
+        (self.root / "THIRD_PARTY_NOTICES.md").write_text("Synthetic notice\n")
+        self.assertEqual(self.run_event("pull_request", self.pr(self.commit())),
+                         {"worker": "true", "library": "true", "byparr": "true",
+                          "bdnex": "false", "source_inventory": "true"})
 
     def test_bdnex_paths_select_only_bdnex(self):
         for path in ("bdnex_service/engine.py", "Dockerfile.bdnex", "tests/test_bdnex_engine.py"):
@@ -104,8 +118,8 @@ class EventScopeTests(unittest.TestCase):
 
 class RequiredResultTests(unittest.TestCase):
     def run_gate(self, selected, overrides=None):
-        results = {"scope": {"result": "success", "outputs": dict.fromkeys(("worker", "library", "byparr", "bdnex"), str(selected).lower())}, "policy": {"result": "success"}}
-        for name in ("offline-tests", "worker-image", "library-image", "byparr-image", "bdnex-image"):
+        results = {"scope": {"result": "success", "outputs": dict.fromkeys(("worker", "library", "byparr", "bdnex", "source_inventory"), str(selected).lower())}, "policy": {"result": "success"}}
+        for name in ("offline-tests", "worker-image", "library-image", "byparr-image", "bdnex-image", "source-inventory"):
             results[name] = {"result": "success" if selected else "skipped"}
         for name, value in (overrides or {}).items():
             results[name]["result"] = value
@@ -119,16 +133,18 @@ class RequiredResultTests(unittest.TestCase):
 
     def test_selected_job_skip_failure_or_cancellation_blocks(self):
         for result in ("skipped", "failure", "cancelled"):
-            with self.subTest(result=result):
-                self.assertNotEqual(self.run_gate(True, {"library-image": result}), 0)
+            for job in ("library-image", "source-inventory"):
+                with self.subTest(job=job, result=result):
+                    self.assertNotEqual(self.run_gate(True, {job: result}), 0)
 
     def test_bdnex_only_requires_image_and_offline_tests(self):
         results = {"scope": {"result": "success", "outputs": {
-            "worker": "false", "library": "false", "byparr": "false", "bdnex": "true"}},
+            "worker": "false", "library": "false", "byparr": "false", "bdnex": "true",
+            "source_inventory": "false"}},
             "policy": {"result": "success"}, "offline-tests": {"result": "success"},
             "bdnex-image": {"result": "success"}}
-        for name in ("worker", "library", "byparr"):
-            results[f"{name}-image"] = {"result": "skipped"}
+        for name in ("worker-image", "library-image", "byparr-image", "source-inventory"):
+            results[name] = {"result": "skipped"}
         require_results(results)
         for job in ("offline-tests", "bdnex-image"):
             results[job]["result"] = "skipped"
