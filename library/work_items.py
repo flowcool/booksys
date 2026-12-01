@@ -186,7 +186,7 @@ class WorkItems:
     def claim(self, stage: str, worker: str, *, now: datetime | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
-        priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
         with self._tx() as db:
             row = db.execute(
                 "WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ("

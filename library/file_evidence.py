@@ -18,7 +18,7 @@ from library.french_source import NoRedirect
 from library.primitives import lock
 
 MODEL = 'mistral-medium-2604'
-API = 'https://api.mistral.ai/v1/chat/completions'
+CHAT_ENDPOINT = '/v1/chat/completions'
 MAX_RESPONSE = 2 * 1024**2
 ARRAY_KEYS = {'authors', 'isbn_visible'}
 STRING_KEYS = {'series', 'title', 'publisher', 'page_role'}
@@ -74,26 +74,51 @@ def normalize_reply(payload: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
-def request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, Any]]:
-    req = Request(API, data=json.dumps(payload).encode(),
-                  headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json',
-                           'Accept': 'application/json'})
+def api_request(path: str, key: str, *, data: bytes | None = None,
+                content_type: str = 'application/json', limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
+    req = Request('https://api.mistral.ai' + path, data=data,
+                  headers={'Authorization': 'Bearer ' + key, 'Content-Type': content_type})
     try:
         with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=30) as reply:
             status = reply.status
-            raw = reply.read(MAX_RESPONSE + 1)
+            raw = reply.read(limit + 1)
     except HTTPError as exc:
         with exc:
-            return exc.code, {}
+            return exc.code, b''
     except (OSError, ValueError):
-        return 0, {}
-    if len(raw) > MAX_RESPONSE:
-        return status, {}
+        return 0, b''
+    return status, raw if len(raw) <= limit else b''
+
+
+def json_object(raw: bytes) -> dict[str, Any]:
     try:
         value = json.loads(raw)
     except ValueError:
-        return status, {}
-    return status, value if isinstance(value, dict) else {}
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, Any]]:
+    status, raw = api_request(CHAT_ENDPOINT, key, data=json.dumps(payload).encode())
+    return status, json_object(raw)
+
+
+def vision_payload(image: bytes) -> dict[str, Any]:
+    data_url = 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii')
+    return {'temperature': 0, 'max_tokens': 512,
+            'response_format': {'type': 'json_object'},
+            'messages': [{'role': 'user', 'content': [
+                {'type': 'text', 'text': PROMPT}, {'type': 'image_url', 'image_url': data_url}]}]}
+
+
+def call_usage(status: int, reply: dict[str, Any]) -> dict[str, int]:
+    call = {'status': status}
+    usage = reply.get('usage')
+    if isinstance(usage, dict):
+        for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+            if type(usage.get(key)) is int and usage[key] >= 0:
+                call[key] = usage[key]
+    return call
 
 
 def configured_key() -> str:
@@ -113,19 +138,16 @@ def configured_model() -> str:
 
 class VisionReader:
     def __init__(self, state: Path, *, key: str | None = None, model: str | None = None,
-                 transport: Transport = request):
+                 transport: Transport = request, before_request: Callable[[], None] | None = None):
         self.state, self.transport = state, transport
         self.key = configured_key() if key is None else key
         self.model = model or configured_model()
+        self.before_request = before_request
 
     def read(self, image: bytes) -> tuple[dict[str, Any] | None, list[dict[str, int]]]:
         if not self.key:
             return None, []
-        data_url = 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii')
-        payload = {'model': self.model, 'temperature': 0, 'max_tokens': 512,
-                   'response_format': {'type': 'json_object'},
-                   'messages': [{'role': 'user', 'content': [
-                       {'type': 'text', 'text': PROMPT}, {'type': 'image_url', 'image_url': data_url}]}]}
+        payload = {'model': self.model, **vision_payload(image)}
         calls = []
         # Persist the gap across restarts. The lock also serializes calls if a worker is replaced.
         with lock(self.state / 'mistral-reader.lock'), (self.state / 'mistral-clock').open('a+') as clock:
@@ -138,6 +160,8 @@ class VisionReader:
                 guard = effect_guard.get()
                 if guard is not None:
                     guard()
+                if self.before_request is not None:
+                    self.before_request()
                 # Persist the request start so a successor still observes the gap.
                 clock.seek(0)
                 clock.truncate()
@@ -149,13 +173,7 @@ class VisionReader:
                 clock.truncate()
                 clock.write(str(last_end))
                 clock.flush()
-                usage = reply.get('usage')
-                call = {'status': status}
-                if isinstance(usage, dict):
-                    for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
-                        if type(usage.get(key)) is int and usage[key] >= 0:
-                            call[key] = usage[key]
-                calls.append(call)
+                calls.append(call_usage(status, reply))
                 if status == 200:
                     return normalize_reply(reply), calls
                 if status not in (0, 429) and not 500 <= status <= 599:
