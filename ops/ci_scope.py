@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 SLICES = ("worker", "library", "byparr", "bdnex")
+RELEASE_IMAGES = ("worker", "library", "byparr")
 SHA = re.compile(r"[0-9a-f]{40,64}\Z")
 
 
@@ -68,16 +69,35 @@ def scope(paths: list[str] | None) -> dict[str, bool]:
     return selected
 
 
+def needs_source_inventory(event_name: str, paths: list[str] | None) -> bool:
+    if event_name != "pull_request":
+        return False
+    if paths is None:
+        return True
+    return any(
+        path.startswith(("Dockerfile", "release/", "library/", "booksys_core/", "third_party/"))
+        or path in {
+            "pyproject.toml", "uv.lock", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES.md",
+            "booksys.py", "pipeline.py", "fiches.py", "mirrors.py", "mirror_routing.py",
+            "retirement_history.py", "ops/library_service.py", "ops/library_cycle.py",
+            "ops/retire_packages.py", "ops/route_mirrors.py", "ops/byparr/session_api.py",
+            ".github/workflows/validate.yml", ".github/workflows/image-validation.yml",
+        }
+        for path in paths
+    )
+
+
 def require_results(results: dict[str, Any]) -> None:
     """Accept skips only for slices that the successful scope job excluded."""
     for name in ("scope", "policy"):
         if results.get(name, {}).get("result") != "success":
             raise SystemExit(f"{name} did not succeed")
     selected = results["scope"].get("outputs", {})
-    if any(selected.get(name) not in ("true", "false") for name in SLICES):
+    if any(selected.get(name) not in ("true", "false") for name in (*SLICES, "source_inventory")):
         raise SystemExit("Incomplete scope outputs")
     expected = {f"{name}-image": selected[name] == "true" for name in SLICES}
-    expected["offline-tests"] = any(value == "true" for value in selected.values())
+    expected["offline-tests"] = any(expected.values())
+    expected["source-inventory"] = selected["source_inventory"] == "true"
     for name, enabled in expected.items():
         wanted = "success" if enabled else "skipped"
         if results.get(name, {}).get("result") != wanted:
@@ -100,8 +120,12 @@ def main() -> None:
         paths = changed_paths(args.event_name, json.loads(args.event_path.read_text()))
     except (OSError, ValueError):
         paths = None
+    selected = scope(paths)
+    selected["source_inventory"] = needs_source_inventory(args.event_name, paths)
+    if selected["source_inventory"]:
+        selected.update(dict.fromkeys(RELEASE_IMAGES, True))
     with args.output.open("a") as output:
-        for name, enabled in scope(paths).items():
+        for name, enabled in selected.items():
             print(f"{name}={str(enabled).lower()}", file=output)
 
 
