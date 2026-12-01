@@ -143,6 +143,7 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
         return result
 
     candidates = []
+    conflicting_run = False
     for row in rows:
         series, title = title_key(row.get('series')), title_key(row.get('title'))
         creators = [author for author in row.get('authors', []) if any(
@@ -160,6 +161,11 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
             result.update(reason='The catalogue volume names a different printed work',
                           reason_code='series_proof_conflict')
             return result
+        if (series_agrees and catalogue_number in read_numbers and not title_agrees and not is_exact
+                and author_keys and row.get('authors') and not creators
+                and imprints and publisher and not publisher_agrees):
+            conflicting_run = True
+            continue
         # This is the pilot's second corroborating field for the series. A
         # title-search number cannot supply an independent volume check.
         supports_series = series_name(row.get('series')) and (
@@ -172,6 +178,9 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
         if supports_series or standalone:
             candidates.append((series if supports_series else title, row, creators, publisher_agrees, standalone))
 
+    if conflicting_run and not candidates:
+        result.update(reason='The catalogue volume credits a different run', reason_code='series_proof_conflict')
+        return result
     proposal_keys = {key for key, *_ in candidates}
     if len(proposal_keys) > 1:
         result.update(reason='Catalogue records support different series', reason_code='series_proof_conflict')

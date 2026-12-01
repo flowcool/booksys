@@ -59,6 +59,15 @@ class SeriesEvidenceTests(unittest.TestCase):
         self.assertEqual(decision['status'], 'review')
         self.assertEqual(decision['reason_code'], 'series_proof_conflict')
 
+    def test_same_series_name_and_number_do_not_override_conflicting_credits(self):
+        item = asset('2', series='Example Comic')
+        item['printed']['pages'][0]['fields'].update(title=None, authors=['Kelly'], publisher='Marvel')
+        record = {**RECORD, 'series': 'Example Comic', 'title': 'Second Run', 'number': '2',
+                  'authors': ['Zeb Wells'], 'publisher': 'Panini Comics', 'isbns': []}
+        decision = decide(item, ['Example Comic T02.cbz'], [record], family='Comics')
+        self.assertEqual(decision['status'], 'review')
+        self.assertEqual(decision['reason_code'], 'series_proof_conflict')
+
     def test_conflicting_valid_isbns_and_unproven_standalone_stay_in_review(self):
         item = asset(None, None, code=ISBN)
         item['printed']['pages'][1]['fields']['isbn_visible'] = ['9782351801390']
