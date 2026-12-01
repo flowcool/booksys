@@ -193,3 +193,26 @@ def image_digest(image: bytes) -> str:
 
 def has_barcode_isbn(barcode: dict[str, Any]) -> bool:
     return any(isbn13(hit.get('ean', '')) for hit in barcode.get('codes', []))
+
+
+def opening_readings(asset: dict[str, Any]) -> list[dict[str, Any]]:
+    printed = asset.get('printed') or {}
+    if printed.get('status') != 'ok' or printed.get('asset') != asset['sha256']:
+        return []
+    return [page for page in printed.get('pages', []) if page.get('page') in (1, 2)
+            and isinstance(page.get('fields'), dict)
+            and not re.search(r'\b(?:advertisement|advertising|blank|publicit[ée])\b',
+                              clean(page['fields'].get('page_role')), re.I)]
+
+
+def discovery_lines(asset: dict[str, Any]) -> list[str]:
+    from library.printed_model import words
+
+    values: dict[str, str] = {}
+    for page in opening_readings(asset):
+        for field in ('series', 'title'):
+            line = clean(page['fields'].get(field))
+            key = words(line)
+            if key and len(line) <= 256 and line.isprintable():
+                values.setdefault(key, line)
+    return list(values.values())[:2]

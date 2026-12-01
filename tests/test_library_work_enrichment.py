@@ -3,12 +3,28 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from library.metadata import Providers, enrich
 from test_library_publish import setup_library
 
 
 class WorkEnrichmentTests(unittest.TestCase):
+
+    def test_printed_series_and_title_supply_search_without_label_anchor(self):
+        from library.work_enrichment import enrich_work
+
+        key = 'a' * 64
+        asset = {'sha256': key, 'origins': [], 'printed': {'status': 'ok', 'asset': key, 'pages': [
+            {'page': 1, 'fields': {'series': 'Asterix', 'title': 'Le devin'}},
+            {'page': 2, 'fields': {'series': 'Asterix', 'title': 'Other'}}]}}
+        state = {'assets': {key: asset}, 'origins': {}}
+        with patch('library.work_enrichment.discover', return_value=SimpleNamespace(
+                status='no_candidate', reason='', truncated=False, candidates=[])) as discover:
+            enrich_work(state, key, SimpleNamespace())
+        self.assertEqual([call.args[1] for call in discover.call_args_list], ['Asterix', 'Le devin'])
+        self.assertEqual(asset['work_result']['status'], 'review')
+        self.assertEqual(asset['work_result']['evidence']['provenance'], {})
 
     def match_naruto(self, label, *, embedded=None, number='1', ambiguous=False):
         from library.work_enrichment import enrich_work
