@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from library.evidence_stage import collect, execute, obligation, waiting_for_evidence
-from library.file_evidence import VisionReader, printed_evidence
+from library.evidence_stage import collect, execute, obligation, revision, waiting_for_evidence
+from library.file_evidence import VisionReader, normalize_reply, printed_evidence
 from library.file_pages import BARCODE_METHOD
 from library.primitives import empty
 from library.stage_model import Task, instant
@@ -273,6 +273,45 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(list(next_batch['members']), [next_member])
         self.assertEqual(self.batch.call_count, 4)
         self.sync.assert_not_called()
+
+    def test_metadata_method_reopens_task_with_stored_reading_only(self):
+        from library.automatic import evidence_version
+        from library.business_stages import BusinessStages
+        from library.metadata import Providers
+        from library.stage_model import METHODS
+
+        key = 'a' * 64
+        self.add_asset(key)
+        asset = self.assets[key]
+        asset['printed'] = printed_evidence(key, {}, [{
+            'page': 1, 'fields': normalize_reply(self.reply()),
+        }])
+        asset['file_evidence'] = {'revision': revision(key), 'status': 'ready'}
+        self.use_store()
+        state = self.catalog.working_set('identify', {'assets': [key]})
+        record = state['assets'][key]
+        record['stage_metadata'] = {
+            'method': 'metadata-step-v11-file-evidence', 'evidence': evidence_version(record),
+            'next_at': instant(self.now + timedelta(days=7)), 'evaluation': 'previous',
+        }
+        self.catalog.save(state, expected=state['revision'])
+
+        providers = Providers(self.root / 'cache', fetch=lambda url: (200, ''), interval=0)
+        with patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'}):
+            stages = BusinessStages(self.catalog, self.root, self.root, providers)
+            stages.discover(self.tasks, now=self.now, keys=[key])
+            actor = WorkActor(self.catalog.backend(), self.work, 'metadata',
+                              lambda task, now: stages.execute(task, now=now))
+            self.assertEqual(actor.step(now=self.now), 'done', self.work.events('metadata', key))
+
+        record = self.catalog.get('assets', key)
+        self.assertEqual(record['stage_metadata']['method'], METHODS['metadata'])
+        self.assertEqual(record['printed'], asset['printed'])
+        self.assertEqual(record['work_result']['evidence']['series_queries'],
+                         {'Asterix': ['printed'], 'Le devin': ['printed']})
+        self.assertFalse(self.work.counts('evidence').get('evidence'))
+        self.sync.assert_not_called()
+        self.batch.assert_not_called()
 
     def test_retained_assets_share_one_job_and_cache_results_by_asset(self):
         for key in ('asset-a', 'asset-b'):

@@ -1,4 +1,4 @@
-"""Bounded title hypotheses from file labels that carry a possible creator."""
+"""Bounded title hypotheses with a possible creator."""
 from __future__ import annotations
 
 from pathlib import PurePosixPath
@@ -7,6 +7,7 @@ from typing import Any
 from unicodedata import normalize
 
 from library.candidate_concordance import decide
+from library.file_evidence import catalogue_text, qualified_opening_readings
 from library.work_identity import asset_assertions, informative, normalized
 
 METHOD = 'label-author-title-cover-v1'
@@ -75,8 +76,8 @@ def _label_pairs(stem: str) -> tuple[list[tuple[str, str]], bool]:
     return pairs, False
 
 
-def title_queries(evidence: dict[str, Any]) -> tuple[dict[str, list[str]], bool]:
-    """Return bounded title hypotheses and whether a bracket or suffix marks the creator."""
+def title_queries(evidence: dict[str, Any], asset: dict[str, Any]) -> tuple[dict[str, dict[str, list[str]]], bool]:
+    """Return title hypotheses with source credits and the label's creator marker."""
     if (evidence.get('web') or evidence.get('identity_conflicts')
             or any(item['field'] in ('title', 'number') for item in asset_assertions(evidence))):
         return {}, False
@@ -87,15 +88,43 @@ def title_queries(evidence: dict[str, Any]) -> tuple[dict[str, list[str]], bool]
         parts = DASH.split(stem)
         if len(parts) == 2 and re.search(r'\D\s\d{1,3}$', parts[0]):
             return {}, False
+    labels: dict[str, list[str]] = {}
+    marked_creator = False
     for stem in sorted(stems):
         pairs, marked_creator = _label_pairs(stem)
-        titles: dict[str, list[str]] = {}
         for author, title in pairs:
             if _possible_creator(author) and informative(title):
-                titles.setdefault(title, []).append(author)
-        if titles:
-            return titles, marked_creator
-    return {}, False
+                labels.setdefault(title, []).append(author)
+        if labels:
+            break
+    marked_creator = marked_creator and bool(labels)
+
+    queries: dict[str, dict[str, list[str]]] = {}
+    display: dict[str, str] = {}
+
+    def add(title: str, source: str, names: list[str]) -> None:
+        key = normalized(title, 'title')
+        if key in display or len(display) < 2:
+            credits = queries.setdefault(display.setdefault(key, title), {}).setdefault(source, [])
+            credits.extend(name for name in names if name not in credits)
+
+    label_pairs = list(labels.items())
+    for title, names in label_pairs[:1]:
+        add(title, 'label', names)
+    for page in qualified_opening_readings(asset):
+        fields = page['fields']
+        title = catalogue_text(fields.get('title'))
+        if not informative(title):
+            continue
+        raw_authors = fields.get('authors')
+        names = ([name for value in raw_authors[:8]
+                  if (name := catalogue_text(value)) and _possible_creator(name)]
+                 if isinstance(raw_authors, list) else [])
+        if names or marked_creator:
+            add(title, 'printed', names)
+    for title, names in label_pairs[1:]:
+        add(title, 'label', names)
+    return queries, marked_creator
 
 
 def reference_title(row: dict[str, Any]) -> str:
