@@ -229,17 +229,37 @@ class EvidenceStageTests(unittest.TestCase):
         for key in [*members, next_member]:
             self.add_asset(key)
         actor = self.use_store()
-        for key in members:
-            self.assertEqual(self.discover(key, self.now), 'backfill')
-            self.assertEqual(actor.step(now=self.now), 'defer')
-        self.assertEqual(actor.step(now=self.now + timedelta(seconds=30)), 'defer')
+        from booksys_core.diagnostics import event
+        waiting = []
+        batch_file = self.root / 'mistral-batch.json'
+
+        def capture(value):
+            if value['code'] == 'waiting':
+                waiting.append(event(**value))
+            return True
+
+        with patch('booksys_core.diagnostics._default') as sink:
+            sink.emit.side_effect = capture
+            for key in members:
+                self.assertEqual(self.discover(key, self.now), 'backfill')
+                self.assertEqual(actor.step(now=self.now), 'defer')
+            self.assertEqual(actor.step(now=self.now + timedelta(seconds=30)), 'defer')
+        receipt = json.loads(batch_file.read_text())['id']
+        self.assertEqual(len(waiting), 4)
+        for value in waiting:
+            self.assertEqual(value['reason'], 'batch_pending')
+            self.assertIn(f'batch_id={receipt}', value['message'])
+        with self.catalog.backend()._database.connection() as db:
+            errors = db.execute("SELECT last_error FROM work_items WHERE stage='evidence' AND state='waiting'").fetchall()
+        self.assertEqual(len(errors), 3)
+        for (error,) in errors:
+            self.assertTrue(error.startswith('batch_pending '))
+            self.assertIn(f'batch_id={receipt}', error)
         self.assertEqual([request['custom_id'] for request in self.requests], [f'{key}:1' for key in members])
         poll_at = self.now + timedelta(seconds=90)
         for _ in members:
             self.assertEqual(actor.step(now=poll_at), 'done')
         self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 3}})
-        batch_file = self.root / 'mistral-batch.json'
-        receipt = json.loads(batch_file.read_text())['id']
         for key in members:
             asset = self.catalog.get('assets', key)
             self.assertEqual(asset['file_evidence']['batch_receipt'], receipt)
@@ -292,6 +312,7 @@ class EvidenceStageTests(unittest.TestCase):
                 self.assertEqual(failure.outcome, 'defer')
                 self.assertGreater(failure.due_at, self.now + timedelta(seconds=seconds + 90))
                 self.assertEqual(failure.diagnostic['reason'], 'batch_unavailable')
+                self.assertIn('batch_id=', failure.diagnostic['message'])
                 self.assertEqual([value.stage for value in failure.successors], ['metadata'])
                 self.assertIsNotNone(obligation(self.assets[key], key, failure.due_at))
                 self.assertFalse(waiting_for_evidence(self.assets[key], key, failure.due_at))
@@ -316,3 +337,20 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(self.sync.call_args.args, ('/v1/chat/completions', 'fixture'))
         self.assertEqual(self.assets['arrival']['printed']['pages'][0]['text'], 'Asterix\nLe devin')
         self.batch.assert_not_called()
+
+    def test_unavailable_reader_reports_caught_exception_without_source_text(self):
+        key = 'a' * 64
+        self.add_asset(key)
+        actor = self.use_store()
+        self.discover(key, self.now)
+        with patch('library.evidence_stage.resolve_asset', side_effect=OSError('PRIVATE-SOURCE-TEXT')), \
+             patch('booksys_core.diagnostics._default') as sink:
+            self.assertEqual(actor.step(now=self.now), 'retry')
+        waiting = [args[0] for args, _ in sink.emit.call_args_list if args[0]['code'] == 'waiting']
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(waiting[0]['reason'], 'reader_unavailable')
+        self.assertEqual(waiting[0]['exception_type'], 'OSError')
+        self.assertEqual(waiting[0]['message'], 'Evidence asset could not be opened')
+        with self.catalog.backend()._database.connection() as db:
+            error = db.execute("SELECT last_error FROM work_items WHERE stage='evidence'").fetchone()[0]
+        self.assertEqual(error, 'reader_unavailable exception_type=OSError Evidence asset could not be opened')

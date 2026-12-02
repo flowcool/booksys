@@ -138,7 +138,7 @@ class DiagnosticBoundaryTests(unittest.TestCase):
         self.assertEqual([row['http_status'] for row in events], [503, 502])
         self.assertEqual(events[-1]['repeat_count'], 1)
 
-    def test_fiche_failure_preserves_cause_without_guessing_provider_outage(self):
+    def test_fiche_failure_uses_typed_reason_without_replaying_source_text(self):
         from library.native_stages import NativeStages
         source = 'synthetic-source'
         catalog = SimpleNamespace(backend=lambda: SimpleNamespace(_database=None))
@@ -150,7 +150,7 @@ class DiagnosticBoundaryTests(unittest.TestCase):
             state.return_value.fiches.return_value = {'items': {source: {'status': 'retry', 'error': 'Permission denied'}}}
             result = stages.execute(task, now=AT)
         self.assertEqual(result.outcome, 'retry')
-        self.assertEqual(result.diagnostic, {'reason': 'unknown', 'detail': 'Permission denied'})
+        self.assertEqual(result.diagnostic, {'reason': 'fiche_incomplete', 'message': 'Fiche did not complete'})
 
     def test_provider_dns_failure_keeps_the_sanitized_underlying_cause(self):
         import socket
