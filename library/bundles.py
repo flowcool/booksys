@@ -154,7 +154,7 @@ def retain(source: Path, state_dir: Path, *, stable_seconds: float = 2,
         retained = yaml.safe_load(binding.read_text())
         same_parts = retained.get('source_parts') == source_record.get('source_parts')
         if (retained.get('sha256') != parent_hash or not same_parts
-                or not matches_retained(source, retained.get('fingerprint', []), parent_hash)):
+                or not matches_retained(source, retained.get('fingerprint', []), parent_hash, allow_remount=True)):
             raise LibraryError('Bundle source changed since extraction intent')
     else:
         atomic_yaml(binding, source_record, exclusive=True)
@@ -214,7 +214,9 @@ def receive_bundle(state: dict[str, Any], state_dir: Path, source: Path, oid: st
                    load_asset: Callable[[str], None] | None = None) -> None:
     previous = state['origins'].get(oid, {})
     stamp = list(fingerprint(source))
-    if previous.get('bundle') and (not matches_retained(source, previous.get('fingerprint', []), previous['sha256']) or sha256(source) != previous['sha256']):
+    if previous.get('bundle') and (not matches_retained(source, previous.get('fingerprint', []), previous['sha256'],
+                                                       allow_remount=previous.get('path') == origin['path'])
+                                   or sha256(source) != previous['sha256']):
         raise LibraryError('Bundle parent changed after retention')
     directory, manifest = retain(source, state_dir, stable_seconds=stable_seconds, parts=parts, detached=detached)
     record_bundle(state, directory, manifest, oid, origin, hint, stamp=stamp,
@@ -245,7 +247,7 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
             if (len(retained_parts) != len(current_parts) or len(parts) != len(retained_parts)
                     or any({k: v for k, v in old.items() if k != 'fingerprint'} !=
                            {k: v for k, v in new.items() if k != 'fingerprint'}
-                           or not matches_retained(path, old['fingerprint'], old['sha256'])
+                           or not matches_retained(path, old['fingerprint'], old['sha256'], allow_remount=True)
                            for old, new, path in zip(retained_parts, current_parts, parts))):
                 raise LibraryError('Multipart source provenance changed')
             origin['source_parts'] = retained_parts  # Preserve the original proof.

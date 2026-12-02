@@ -6,8 +6,8 @@ import copy
 import os
 import shutil
 import time
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from library.catalog import Catalog
@@ -15,14 +15,18 @@ from library.multipart_model import is_multipart
 from library.origins import TelegramSourceUnavailable, archive_source_stamp, external_source_path, is_archive_origin
 from library.store import PreparedResult
 from library.primitives import LibraryError, WorkingState, digest, now
-from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
+from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS, same_file_identity
 from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, inspect_file, fingerprint, sha256, READER_POLICY
 
 
 from library.reception import reception_path as reception_path
 
+if TYPE_CHECKING:
+    from library.postgres import DeadlineConnection
+
 EXTERNAL_ROOT = Path(os.environ.get('BOOKSYS_ORIGINALS_ROOT', '/data/booksys/comics-originals'))
 GENERIC_ARCHIVE_POLICY = 'generic-image-archive-1'
+_REVISION_PREFIX = 'intake-v2-'
 
 
 def decoder_readiness() -> str:
@@ -48,7 +52,7 @@ def retry_at(origin: dict[str, Any], *, bundle: bool = False) -> float | None:
     return None
 
 
-def intake_signature(root: Path, package: dict[str, Any]) -> str:
+def _intake_inputs(root: Path, package: dict[str, Any]) -> dict[str, Any]:
     """Only external inputs can reopen intake; saved outcomes never fence its claim."""
     from library.bundle_worker import POLICY as BUNDLE_POLICY
     files = []
@@ -64,9 +68,59 @@ def intake_signature(root: Path, package: dict[str, Any]) -> str:
             except (LibraryError, OSError) as exc:
                 record['fingerprint'] = type(exc).__name__
         files.append(record)
-    return digest({'package': {key: package.get(key) for key in ('pid', 'name', 'folder', 'retirement')},
-                   'files': files, 'reader': READER_POLICY, 'bundle': BUNDLE_POLICY,
-                   'decoder_readiness': decoder_readiness()})
+    return {'package': {key: package.get(key) for key in ('pid', 'name', 'folder', 'retirement')},
+            'files': files, 'reader': READER_POLICY, 'bundle': BUNDLE_POLICY,
+            'decoder_readiness': decoder_readiness()}
+
+
+def _signature(inputs: dict[str, Any], devices: dict[tuple[int, int], int] | None = None) -> str:
+    pid = inputs['package']['pid']
+    files = []
+    for record in inputs['files']:
+        stamp = record.get('fingerprint')
+        if isinstance(stamp, list):
+            # NFS st_dev identifies a client superblock. The inode and timestamps
+            # still distinguish writes and replacements within the same export.
+            identity = stamp[1:]
+            if devices is not None:
+                identity.insert(0, devices.get((pid, record['fid']), stamp[0]))
+            record = {**record, 'fingerprint': identity}
+        files.append(record)
+    return digest({**inputs, 'files': files})
+
+
+def intake_signature(root: Path, package: dict[str, Any]) -> str:
+    return _signature(_intake_inputs(root, package))
+
+
+def intake_revision(
+    root: Path, packages: list[dict[str, Any]], source: str,
+) -> tuple[str, Callable[[DeadlineConnection, str], bool]]:
+    """Build the current source revision and check legacy rows on demand."""
+    inputs = [_intake_inputs(root, package) for package in sorted(packages, key=lambda p: p['pid'])]
+    revision = _REVISION_PREFIX + digest([_signature(package) for package in inputs])
+
+    def matches_previous(db: DeadlineConnection, previous: str) -> bool:
+        if previous.startswith(_REVISION_PREFIX):
+            return False
+        if previous == digest([_signature(package, {}) for package in inputs]):
+            return True
+        # Try the last device recorded by intake, keeping every other part of
+        # the signature live. The legacy digest must still match in full.
+        origins = {}
+        for package in inputs:
+            pid = package['package']['pid']
+            for record in package['files']:
+                if isinstance(record.get('fingerprint'), list):
+                    fid = record['fid']
+                    origins[digest({'source': source, 'pid': pid, 'fid': fid})] = (pid, fid)
+        if not origins:
+            return False
+        devices = {origins[oid]: device for oid, device in db.execute(
+            'SELECT origin,device FROM origin_fingerprint WHERE origin=ANY(%s)', (list(origins),))}
+        return bool(devices) and previous == digest([_signature(package, devices) for package in inputs])
+
+    return revision, matches_previous
 
 
 def external_origins(root: Path) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -320,7 +374,10 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                         continue
                     generic_archive = path.suffix.lower() in GENERIC_ARCHIVE_SUFFIXES
                     engine_policy = generic_bundle_engine if generic_archive else bundle_engine
-                    same_attempt = (previous.get('fingerprint') == stamp and
+                    previous_stamp = previous.get('fingerprint')
+                    same_file = (previous_stamp == stamp or (previous.get('path') == origin['path']
+                                 and same_file_identity(previous_stamp, stamp)))
+                    same_attempt = (same_file and
                                     previous.get('bundle_engine_policy') == engine_policy)
                     nested = (previous.get('availability') == 'pending'
                               and 'Nested container' in previous.get('reason', ''))
@@ -332,7 +389,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                     if not use_bundle:
                         due = retry_at(previous)
                         retry_due = due is not None and due <= time.time()
-                        if (incremental and not retry_due and not policy_retry and previous.get('fingerprint') == stamp
+                        if (incremental and not retry_due and not policy_retry and same_file
                                 and previous.get('path') == origin['path']
                                 and previous.get('availability') in ('validated', 'rejected', 'pending')):
                             if previous.get('availability') == 'validated' and previous.get('sha256') not in state['assets']:
@@ -366,7 +423,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                         from booksys_core.diagnostics import emit
                         emit(service='library', stage='local', code='failed', reason='invalid_archive')
                     count = (int(previous.get('intake_attempts', 0)) + 1
-                             if previous.get('fingerprint') == stamp and not policy_retry else 1)
+                             if same_file and not policy_retry else 1)
                     origin.update(intake_attempts=count, intake_next_attempt=time.time() + (300 if count == 1 else 900))
                     if list(fingerprint(path)) == stamp:
                         origin['fingerprint'] = stamp

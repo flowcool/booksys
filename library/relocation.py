@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from library.primitives import LibraryError, sync_dir
+from library.reader_inputs import same_file_identity
 from library.readers import fingerprint, sha256
 
 _cache: tuple[object, dict[str, Any]] | None = None
@@ -38,14 +39,15 @@ def record_relocation(files: list[tuple[Path, Path, Path]], receipt: Path) -> No
     sync_dir(receipt.parent)
 
 
-def matches_retained(path: Path, expected: list[int], checksum: str | None = None) -> bool:
-    """Compare physical identity; use relocation only for an exact old identity.
+def matches_retained(path: Path, expected: list[int], checksum: str | None = None, *,
+                     allow_remount: bool = False) -> bool:
+    """Compare retained source identity or verify a recorded relocation.
 
-    This does not alter fingerprint(), so in-flight stability checks always use
-    the current physical file. A later mutation invalidates the relocation.
+    Callers that supply a checksum verify the bytes before accepting the source.
+    In-flight stability checks still use the full physical fingerprint.
     """
     actual = list(fingerprint(path))
-    if actual == expected:
+    if actual == expected or (allow_remount and checksum is not None and same_file_identity(expected, actual)):
         return True
     configured = os.environ.get('BOOKSYS_RELOCATION_RECEIPT')
     if not configured:

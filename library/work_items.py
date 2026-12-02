@@ -11,9 +11,9 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
-from library.postgres import Database
+from library.postgres import Database, DeadlineConnection
 from library.primitives import LibraryError
 
 STATES = ('ready', 'claimed', 'waiting', 'blocked', 'done', 'failed', 'superseded')
@@ -136,7 +136,8 @@ class WorkItems:
             return self.add_in(db, stage, item, input_rev=input_rev, method=method, source=source, next_at=next_at, now=now, replay=replay, blocked=blocked)
 
     def add_in(self, db: Any, stage: str, item: str, *, input_rev: str, method: str, source: str = '',
-               next_at: datetime | None = None, now: datetime | None = None, replay: bool = False, blocked: str = '') -> str:
+               next_at: datetime | None = None, now: datetime | None = None, replay: bool = False, blocked: str = '',
+               matches_previous: Callable[[DeadlineConnection, str], bool] | None = None) -> str:
         """Same as add, inside the caller's transaction (Store.commit creates the successors with the result).
 
         blocked is the reason an obligation gives (a source scan): the item is held until a later call gives none.
@@ -151,7 +152,11 @@ class WorkItems:
             db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,NULL,%s,'created')",
                        (stage, item, at, 'blocked' if blocked else 'ready'))
             return 'created'
-        if row[0] == input_rev:
+        if row[0] == input_rev or (matches_previous is not None and matches_previous(db, row[0])):
+            if row[0] != input_rev and row[1] != 'claimed':
+                # Normalize an equivalent revision without resetting its work.
+                # A running claim still has to finish against its original revision.
+                db.execute('UPDATE work_items SET input_rev=%s WHERE stage=%s AND item=%s', (input_rev, stage, item))
             # Same input. A new step version re-runs unfinished work, and finished work only when the obligation says replay.
             if row[2] != method and row[1] != 'superseded' and (row[1] != 'done' or replay) and row[1] != 'claimed':
                 db.execute("UPDATE work_items SET state='ready', method=%s, attempts=0, last_error='', wait_reason='', state_at=%s, "
