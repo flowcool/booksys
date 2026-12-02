@@ -226,6 +226,19 @@ def opening_readings(asset: dict[str, Any]) -> list[dict[str, Any]]:
                               clean(page['fields'].get('page_role')), re.I)]
 
 
+def qualified_opening_readings(asset: dict[str, Any]) -> list[dict[str, Any]]:
+    return [page for page in opening_readings(asset)
+            if type(confidence := page['fields'].get('confidence')) in (int, float)
+            and .48 <= confidence <= 1]
+
+
+def catalogue_text(value: Any) -> str:
+    """Keep short, printable fields for catalogue search parameters."""
+    if isinstance(value, str) and len(value) <= 200 and value.isprintable():
+        return clean(value)
+    return ''
+
+
 def discovery_lines(asset: dict[str, Any]) -> list[str]:
     from library.printed_model import words
 

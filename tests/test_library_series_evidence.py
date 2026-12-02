@@ -1,6 +1,7 @@
 import os
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
 from library.admission import projection, publication_comicinfo
@@ -27,6 +28,31 @@ def asset(*numbers, series='Asterix', code=None):
 
 
 class SeriesEvidenceTests(unittest.TestCase):
+    def test_series_search_combines_printed_and_label_terms_in_existing_request_budget(self):
+        item = asset('19', '19')
+        item['origins'] = ['o']
+        item['work_result'] = {'status': 'review', 'work': {}}
+        state = {'assets': {ASSET: item}, 'origins': {'o': {'path': 'Astérix T19.cbz', 'family': 'BD'}}}
+        urls = []
+
+        class NoResults:
+            def get(self, url):
+                urls.append(urlsplit(url))
+                return {'status': 'unavailable'}
+
+        with patch.dict(os.environ, {'BOOKSYS_SERIES_IDENTIFIED': '1'}):
+            apply(state, ASSET, NoResults())
+
+        self.assertEqual(len(urls), 2)
+        cql, = parse_qs(urls[0].query)['query']
+        self.assertEqual(cql.count('bib.title adj'), 3)
+        self.assertIn('bib.title adj "asterix tome 19"', cql)
+        self.assertEqual(parse_qs(urls[1].query)['q'], ['intitle:"asterix"'])
+        self.assertEqual(item['work_result']['evidence']['series_queries'],
+                         {'Asterix': ['printed', 'label'], 'Le devin': ['printed'],
+                          'Asterix Tome 19': ['printed']})
+        self.assertEqual(item['work_result']['status'], 'review')
+
     def test_series_release_flag_controls_status_and_copy_destination(self):
         for setting, status, destination in (
             (None, 'review', 'holding'),
