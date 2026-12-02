@@ -13,9 +13,9 @@ suite, but run workflow/security policy checks and generic Compose validation.
 A failed scope calculation selects all slices. A failed scope job fails the aggregate.
 Weekly and manual validation run all slices and publish nothing.
 
-Merge queue checks use the same required check names on the merge group commit.
-`.github/rulesets/main.json` describes the target ruleset for a repository that
-supports merge queues. GitHub requires an organization-owned repository.
+This user-owned repository has no merge queue. Agents merge pull requests with
+`gh pr merge <n> --repo flowcool/booksys --auto --merge`. Auto-merge and
+update-branch are enabled. `.github/rulesets/main.json` records the active ruleset.
 
 `ops/ci_scope.py` compares complete local Git ranges. PRs use the merge base and
 both PR SHAs, not a paginated file API. Renames include old and new paths. Shared
