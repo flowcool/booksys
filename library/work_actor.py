@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from contextlib import nullcontext
 
-from booksys_core.diagnostics import REASONS, context, emit, exception_details, opaque, diagnostic_fields, diagnostic_text
+from booksys_core.diagnostics import context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
 from library.locking import commit_guard, effect_guard, mutation_guard
 from library.primitives import LibraryError
 from booksys_core.network_admission import before_native_write
@@ -47,7 +47,6 @@ class WorkActor:
 
     # -- reporting (same event codes as StageActor, so logs and health stay comparable) --
     def report(self, code: str, reason: str = 'none', *, item: Item | None = None, **fields: object) -> None:
-        reason = MAPPED.get(reason, reason)
         refs: list[dict[str, str]] = []
         extra: dict[str, Any] = {}
         if item is not None:
@@ -56,7 +55,7 @@ class WorkActor:
                 refs.append({'kind': 'source', 'id': item.item[7:]})
             extra = {'refs': refs, 'request_id': hashlib.sha256(item.item.encode()).hexdigest(), 'attempt': item.attempts}
         emit(service='collector' if self.queue == 'collection' else 'library', stage=STAGE_OF[self.queue], queue=self.queue,
-             code=code, reason=reason if reason in REASONS else 'unknown', **extra, **fields)
+             code=code, reason=reason, **extra, **fields)
 
     def _now(self, now: datetime) -> datetime:
         return self.clock() if self.clock is not None else now
@@ -81,15 +80,16 @@ class WorkActor:
             with context(queue=self.queue):
                 outcome = self._step(now=now)
         except Exception as exc:
-            self.report('failed', **exception_details(exc))
+            details = exception_details(exc)
+            self.report('failed', **{**details, **work_diagnostic(details)})
             raise
-        if outcome not in ('done', 'retry', 'defer', 'idle'):
-            self.report('waiting', outcome, next_attempt=(now + timedelta(seconds=1)).isoformat())
         return outcome
 
     def _step(self, *, now: datetime) -> str:
         closed = self.gate(now)                              # NAS or the shared pyLoad budget: waits for the whole stage
         if closed:
+            self.report('waiting', **work_diagnostic({'reason': MAPPED.get(closed, closed)}, deferred=True),
+                        next_attempt=(now + timedelta(seconds=1)).astimezone(timezone.utc).isoformat())
             return closed
         item = self.work.claim(self.queue, self.worker, now=self._now(now))
         if item is None:
@@ -115,8 +115,11 @@ class WorkActor:
             reason = self.ready(task, self._now(now))
             if reason:
                 delay = timedelta(seconds=WAIT_BACKOFF.get(reason, 30))
-                self.work.wait(item, reason, self._now(now) + delay, now=self._now(now))
-                self.report('waiting', reason, item=item, next_attempt=(self._now(now) + delay).isoformat())
+                stamp = self._now(now)
+                due = stamp + delay
+                details = work_diagnostic({'reason': MAPPED.get(reason, reason)}, deferred=True)
+                self.work.wait(item, reason, due, now=stamp, error=diagnostic_text(details))
+                self.report('waiting', item=item, next_attempt=due.astimezone(timezone.utc).isoformat(), **details)
                 return reason
             return self._run(item, task, now=self._now(now))
         except Deferred as exc:
@@ -125,16 +128,16 @@ class WorkActor:
             if due <= stamp:
                 due = stamp + timedelta(seconds=300)
             reason = exc.record.get('wait_reason') or 'processing_lock_busy'
-            self.work.wait(item, reason, due, now=stamp)
-            self.report('waiting', reason, item=item, next_attempt=due.isoformat(), outcome='defer')
+            diagnostic = {**exception_details(exc), 'reason': MAPPED.get(reason, reason)}
+            details = work_diagnostic(diagnostic, deferred=True)
+            self.work.wait(item, reason, due, now=stamp, error=diagnostic_text(details))
+            self.report('waiting', item=item, next_attempt=due.astimezone(timezone.utc).isoformat(),
+                        outcome='defer', stack=diagnostic['stack'], **details)
             return 'defer'
         except Exception as exc:
             details = exception_details(exc)
             # Persist the same filtered cause that reaches stderr, never raw exception text.
-            error = diagnostic_text(details)
-            if details.get('message'):
-                error = (error + ': ' + details['message'])[:200]
-            self.work.retry(item, error, retry_delay(item.attempts), now=self._now(now))
+            self.work.retry(item, diagnostic_text(work_diagnostic(details)), retry_delay(item.attempts), now=self._now(now))
             self._report_result(item, 'retry', details)
             return 'retry'
 
@@ -171,9 +174,10 @@ class WorkActor:
     def _commit(self, item: Item, step: StepResult, outcome: str, now: datetime) -> None:
         """Result, end of claim and successors in one transaction (Store.commit with the work claim)."""
         prepared = step.prepared
+        diagnostic = step.diagnostic if outcome == 'done' else work_diagnostic(step.diagnostic, deferred=outcome == 'defer')
         self.store.commit(prepared.change if prepared else Change(), expected_revision=prepared.revision if prepared else 0,
                           conflict=prepared.conflict if prepared else None, work_claim=(self.work, item), now=now,
-                          outcome=outcome, due_at=step.due_at, proof=diagnostic_text(step.diagnostic) if step.diagnostic else '', obligations=step.successors,
+                          outcome=outcome, due_at=step.due_at, proof=diagnostic_text(diagnostic) if diagnostic else '', obligations=step.successors,
                           source_progress=step.source_progress, completions=prepared.completions if prepared else None)
         # No commit_key: the store derives it from the content, so an identical retry is idempotent and a different result
         # after a given-back attempt is a different commit (a key built from the attempt number collided: 49 lost results).
@@ -207,7 +211,7 @@ class WorkActor:
         return outcome
 
     def _report_result(self, item: Item, outcome: str, diagnostic: dict[str, Any], **fields: Any) -> None:
-        reason = 'none' if outcome == 'done' else diagnostic_fields(diagnostic).get('reason', 'unknown')
+        reason = 'none'
         if outcome != 'done':
             # Input drift and exhausted attempts can change the requested outcome.
             try:
@@ -221,9 +225,11 @@ class WorkActor:
             if row is not None:
                 fields['task_state'] = row[0]
                 if row[0] == 'waiting':
-                    fields['next_attempt'] = row[1].isoformat()
-            fields.update({key: value for key, value in diagnostic_fields(diagnostic).items() if key != 'reason'})
+                    fields['next_attempt'] = row[1].astimezone(timezone.utc).isoformat()
+            details = work_diagnostic(diagnostic, deferred=outcome == 'defer')
+            reason = details.pop('reason')
+            fields.update(details)
             fields.update({key: value for key, value in diagnostic.items()
-                           if key in ('stack', 'message', 'cause_type')})
+                           if key in ('stack', 'cause_type')})
         self.report('failed' if fields.get('task_state') == 'failed' else 'completed' if outcome == 'done' else 'waiting',
                     reason, item=item, outcome=outcome, **fields)

@@ -148,7 +148,8 @@ class NativeStages:
             try:
                 return StepResult('done', prepared=receive_external(self.catalog, task.entity.removeprefix('external-')))
             except TelegramSourceUnavailable:
-                return StepResult('defer', diagnostic={'reason': 'recovery_wait'})
+                return StepResult('defer', diagnostic={'reason': 'recovery_wait',
+                                  'exception_type': 'TelegramSourceUnavailable', 'message': 'Telegram archive source unavailable'})
         source, entry, monitor = self.binding(task)
         if task.stage == 'intake':
             if self.snapshots is None:
@@ -199,8 +200,8 @@ class NativeStages:
                 value = run_fiche_once(self.collector, self.browser, self.client, fiche_root, source_only=source,completions=completions)
                 progress = CollectorState(self.collector,database=self.catalog.backend()._database).fiches()
                 if not completions and progress.get('items', {}).get(source, {}).get('status') != 'complete':
-                    return StepResult('retry', diagnostic={'reason': 'unknown',
-                        'detail': str(progress.get('items', {}).get(source, {}).get('error', 'Fiche did not complete'))})
+                    return StepResult('retry', diagnostic={'reason': 'fiche_incomplete',
+                                                          'message': 'Fiche did not complete'})
         else:
             state = self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False) if task.stage != 'routing' else {}
             attempt = (task.key, task.generation) if task.native_attempt is not None else None
