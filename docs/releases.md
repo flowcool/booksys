@@ -7,6 +7,19 @@ publish. Public publication needs the maintainer's separate operation approval.
 
 ## Release qualification
 
+Preview a stable release with `ops/release.sh vX.Y.Z --dry-run`. The preview
+prints the plan without contacting GitHub or GHCR.
+
+After publication approval and the checks below, run `ops/release.sh vX.Y.Z`
+from a Booksys checkout whose HEAD is on protected `main`. The script requires
+Git, an authenticated GitHub CLI and Python 3. It refuses an existing version
+tag and pins the release to the fetched `origin/main` commit. It waits for the
+exact `release.yml` run to succeed and prints the three versioned GHCR index
+digests. The anonymous readback checks image metadata and revision labels.
+Use the release verification workflow for complete public artifact proof.
+If publication or readback fails, inspect the existing release and its run
+before taking any recovery action.
+
 Use an exact numeric `vX.Y.Z` tag. Protect tags against replacement and deletion.
 The tag must resolve to the checked-out commit and an ancestor of protected
 `main`. The workflow rechecks the release ID, published time, draft/prerelease

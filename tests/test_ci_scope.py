@@ -69,6 +69,20 @@ class EventScopeTests(unittest.TestCase):
         self.assertEqual(self.run_event("push", {"before": self.base, "after": self.commit()}), {"worker": "false", "library": "true", "byparr": "false",
                           "bdnex": "false", "source_inventory": "false"})
 
+    def test_docs_only_merge_group_skips_heavy_jobs(self):
+        (self.root / "README.md").write_text("Queue documentation change\n")
+        event = {"merge_group": {"base_sha": self.base, "head_sha": self.commit()}}
+        self.assertEqual(set(self.run_event("merge_group", event).values()), {"false"})
+
+    def test_merge_group_scopes_the_complete_queue_range(self):
+        (self.root / "Dockerfile.library").write_text("FROM scratch\n# Queue reader change\n")
+        self.commit()
+        (self.root / "README.md").write_text("Another queue documentation change\n")
+        event = {"merge_group": {"base_sha": self.base, "head_sha": self.commit()}}
+        self.assertEqual(self.run_event("merge_group", event), {
+            "worker": "true", "library": "true", "byparr": "true", "bdnex": "false", "source_inventory": "true",
+        })
+
     def test_missing_fork_history_runs_full(self):
         self.assertEqual(set(self.run_event("pull_request", self.pr("1" * 40)).values()), {"true"})
 
@@ -133,7 +147,7 @@ class RequiredResultTests(unittest.TestCase):
 
     def test_selected_job_skip_failure_or_cancellation_blocks(self):
         for result in ("skipped", "failure", "cancelled"):
-            for job in ("library-image", "source-inventory"):
+            for job in ("offline-tests", "library-image", "source-inventory"):
                 with self.subTest(job=job, result=result):
                     self.assertNotEqual(self.run_gate(True, {job: result}), 0)
 
