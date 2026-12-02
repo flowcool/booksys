@@ -24,6 +24,7 @@ from library.primitives import LibraryError, TABLES, empty, sync_dir, validate
 from library.codec import decode, encode
 from library.postgres import Database, DeadlineConnection, guards
 from library.operational_fields import entity_columns, entity_record
+from library.reader_identity import READY_SQL, install as install_reader_identity, require_complete
 
 
 from library.stage_model import Change as Change, PreparedResult as PreparedResult, SourceProgress as SourceProgress
@@ -51,6 +52,15 @@ def _trace_full_read(what: str) -> None:
 
 QUERY_COLUMNS = ('source_ref', 'pid', 'fid', 'work_id', 'edition_id', 'asset_id', 'state', 'next_attempt', 'identity_status', 'technical_status', 'resolution_status', 'disposition', 'admission_status')
 ACTIONS = ('identify', 'admit', 'publish', 'retire')
+CLASSIFIED_WORKS_SQL = """
+    SELECT a.id, a.edition_id, a.reader_identity
+    FROM assets a JOIN asset_admission p ON p.asset=a.id
+    JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+    WHERE a.technical_status='validated' AND a.identity_status='identified'
+        AND (a.disposition IS NULL OR a.disposition NOT IN ('exclude','defer'))
+        AND p.status='classified' AND o.phase='committed'
+    ORDER BY o.created_at, a.id
+"""
 
 
 def query_values(kind: str, record: dict[str, Any]) -> tuple[Any, ...]:
@@ -143,7 +153,6 @@ class Store:
         from library.media_paths import media_root
         self.payloads = media_root('BOOKSYS_ATTACHMENT_ROOT', self.directory/'catalogue/payloads')
         self.authority = authority
-        self._classified_works: tuple[int, dict[str, dict[str, Any]]] = (-1, {})
 
     @classmethod
     def create(cls, directory: Path, *, database: Database, authority: str,
@@ -178,6 +187,8 @@ class Store:
             operational_schema(db)
             from library.operational_fields import schema as fields_schema
             fields_schema(db)
+            install_reader_identity(db, database.schema)
+            require_complete(db)
             for kind in TABLES:
                 for ident,payload,attachments,query in prepared[kind]:
                     for aid, length in attachments.items():
@@ -200,10 +211,13 @@ class Store:
 
     def verify(self, db: DeadlineConnection, *, importing: bool = False) -> tuple[int, list[str]]:
         """Authority, schema and ledger head. Returns (global_revision, ledger)."""
-        row = db.execute('SELECT authority_id,schema_version,global_revision,ledger,ready,required_runtime FROM meta WHERE singleton=1').fetchone()
+        row = db.execute('SELECT authority_id,schema_version,global_revision,ledger,ready,required_runtime,'
+                         + READY_SQL + ' FROM meta WHERE singleton=1').fetchone()
         if (not row or row[0] != self.authority or row[1] != 2 or row[4] not in ((0,1) if importing else (1,))
                 or row[5] != 'postgresql>=18.6'):
             raise LibraryError('Catalogue authority or schema mismatch')
+        if not row[6]:
+            raise LibraryError('Catalogue reader identity conversion required')
         ledger = decode(row[3])
         if not isinstance(ledger, list) or len(set(ledger)) != len(ledger):
             raise LibraryError('Invalid catalogue ledger head')
@@ -381,28 +395,11 @@ class Store:
             return [row[0] for row in db.execute(f'SELECT id FROM {kind} WHERE revision > %s ORDER BY id', (since_revision,))]
 
     def classified_works(self) -> list[tuple[str, dict[str, Any]]]:
-        """Read identity evidence without pages, originals, covers or full-asset exports."""
-        previous_revision, previous = self._classified_works
+        """Read the stored identity projection in publication order."""
         with self._database.connection() as db:
-            revision, _ = self.verify(db)
-            if revision < previous_revision:
-                previous_revision, previous = -1, {}
-            rows = db.execute("""
-                SELECT a.id, a.edition_id, CASE WHEN a.revision > %s OR NOT (a.id=ANY(%s))
-                    THEN COALESCE(a.payload::jsonb->'record'->'work_result', '{}'::jsonb)
-                         - ARRAY['candidates','provenance','evidence','candidate_concordance']
-                    END
-                FROM assets a JOIN asset_admission p ON p.asset=a.id
-                JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-                WHERE a.technical_status='validated' AND a.identity_status='identified'
-                    AND (a.disposition IS NULL OR a.disposition NOT IN ('exclude','defer'))
-                    AND p.status='classified' AND o.phase='committed'
-                ORDER BY o.created_at, a.id
-                """, (previous_revision, list(previous))).fetchall()
-        current = {key: previous[key] if result is None else {'edition': edition, 'work_result': result}
-                   for key, edition, result in rows}
-        self._classified_works = (revision, current)
-        return list(current.items())
+            self.verify(db)
+            rows = db.execute(CLASSIFIED_WORKS_SQL).fetchall()
+        return [(key, {'edition': edition, 'work_result': result}) for key, edition, result in rows]
 
     def default_in_use(self, key: str) -> bool:
         with self._database.connection() as db:

@@ -252,8 +252,9 @@ transaction leaves schema 1 and its rows unchanged. A report that only says
 `conversion_started` is not success. If commit acknowledgement is lost, read
 back the schema marker and retain the report before any dependent action.
 
-After successful conversion, bind the exact candidate with the existing
-activation command while roles remain stopped. Recreate the selected roles
+After successful conversion, run the reader identity conversion below if the
+candidate requires it. Bind the exact candidate with the existing activation
+command while roles remain stopped. Recreate the selected roles
 through the deployment runbook. Verify the delivered version and business
 progress. This conversion command does not authorize a live migration or start
 workers. After schema selection or new writes, retain later data and effects
@@ -264,3 +265,42 @@ The focused conversion test is `tests.test_operational_conversion`. Set
 `BOOKSYS_TEST_PG_DSN_FILE` to a private credential for a throwaway PostgreSQL
 18.6 instance. The tests create separate random schemas. Never point this
 variable at shared mutable state.
+
+## Reader identity conversion on schema 2
+
+The copies worker reads a compact identity projection from `assets.reader_identity`.
+PostgreSQL computes it on insert and when the payload is written. Schema version
+2 and the original payloads remain in place. The candidate requires the
+completed conversion. If the source uses schema 1, run the schema 2 conversion
+above first.
+
+1. Stop all Booksys application writers and verify they are stopped. Keep the
+   database running. Retain a consistent source dump and the technical recovery
+   set. Use the exact candidate worker image for the following one-shot command.
+2. Run as the PostgreSQL migration role (`booksys_migration` for Booksys Lab).
+   Supply the selected authority ID and the private migration DSN file. Use a
+   new report path on a retained mount.
+
+   ```sh
+   python -m library.operational_conversion --reader-identity \
+     --dsn-file /private/migration.dsn --schema booksys \
+     --authority YOUR_AUTHORITY_ID --writers-stopped --seconds 600 \
+     --report /private/proof/reader-identity.json
+   ```
+
+3. Before recreating roles, read the report. Require `conversion_committed`,
+   schema version 2, the expected authority ID and `assets_checked` equal to
+   the asset count. The command verifies every value against its payload.
+   Recreate the roles with the candidate tag in the normal deployment order,
+   with intake last.
+
+The command commits batches of 200 rows. A failed or interrupted run keeps
+completed batches. Keep the writers stopped, retain the previous report and
+rerun with a fresh report path. A report that says `conversion_started` requires
+readback. A repeat run checks every row again. Stop on a readback mismatch and
+retain the asset ID from the diagnostic.
+
+To roll back the application, recreate the roles with the preceding worker
+tag. Keep the column, trigger and later data. v0.2.65 uses schema 2 and explicit
+asset column lists, so it can write with the additive schema. The same trigger
+keeps the projection current during rollback.
