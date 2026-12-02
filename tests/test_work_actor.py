@@ -42,6 +42,22 @@ class WorkActorTests(unittest.TestCase):
         with self.store._database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
 
+    def test_routing_prerequisites_wait_one_hour_before_reclaim(self) -> None:
+        from library.work_actor import WorkActor
+
+        self.work.add('routing', 'package', input_rev='r', method='m', now=T0)
+        actor = WorkActor(self.store, self.work, 'routing', lambda task, now: self.fail('Routing must wait for prerequisites'),
+                          ready=lambda task, now: 'routing_prerequisites')
+        self.assertEqual(actor.step(now=T0), 'routing_prerequisites')
+        self.assertEqual(self.state('routing', 'package'), 'waiting')
+
+        # Discovery can see the same submission again before the next check.
+        rediscovered = T0 + timedelta(minutes=5)
+        self.work.add('routing', 'package', input_rev='r', method='m', now=rediscovered)
+        self.assertEqual(actor.step(now=rediscovered), 'idle')
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=59, seconds=59)), 'idle')
+        self.assertEqual(actor.step(now=T0 + timedelta(hours=1)), 'routing_prerequisites')
+
     def test_browser_deferred_keeps_deadline_without_spending_attempt(self):
         from booksys_core.scheduler import Deferred, Schedule
         from booksys_core.browser_outcomes import Outcome, BrowserOutcome
