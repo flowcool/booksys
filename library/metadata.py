@@ -433,9 +433,11 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
     local_candidates = []
     exact_page_attempts: list[dict[str, str]] = []
     client = getattr(providers, 'bdnex', None)
-    titles, marked_creator = title_queries(evidence) if client is not None and not references else ({}, False)
+    titles, marked_creator = title_queries(evidence, asset) if client is not None and not references else ({}, False)
+    label_titles = any('label' in sources for sources in titles.values())
+    title_fallback = bool(titles) and not label_titles
     if client is not None and titles and marked_creator:
-        enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+        enrich_author_title(asset, evidence, providers, client, titles, cover_source, marked_creator=True)
         return state
     inputs = inputs_for(state, asset_id) if client is not None or asset.get('bdnex', {}).get('decision_input') else []
     identity = identity_for(state, asset_id) if inputs else {}
@@ -466,9 +468,12 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
     if client is not None and asset.get('work_result', {}).get('status') != 'identified':
         if inputs:
             response = client.match(asset_id, inputs, identity=identity)
-            if titles and response['status'] == 'ok' and not existing_title_anchor(evidence, response['candidates']):
-                enrich_author_title(asset, evidence, providers, client, titles, cover_source)
-                return state
+            if titles:
+                unanchored = response['status'] == 'ok' and not existing_title_anchor(evidence, response['candidates'])
+                if label_titles and unanchored:
+                    enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+                    return state
+                title_fallback = title_fallback and unanchored
             if 'decision' in response:
                 response = {**response, 'decision_input': decision_input}
             asset['bdnex'] = response
@@ -563,6 +568,8 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
         candidates = list({(candidate['source'], candidate['edition_ref']): candidate
                            for candidate in candidates}.values())
     enrich_work(state, asset_id, providers, candidates, exact_page_attempts=exact_page_attempts, cover_source=cover_source)
+    if title_fallback and client is not None and asset['work_result']['status'] != 'identified':
+        enrich_author_title(asset, evidence, providers, client, titles, cover_source)
     return state
 
 

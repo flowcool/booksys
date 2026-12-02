@@ -8,7 +8,7 @@ from typing import Any
 
 from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
-from library.file_evidence import clean, discovery_lines, opening_readings
+from library.file_evidence import catalogue_text, clean, opening_readings, qualified_opening_readings
 from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
@@ -38,6 +38,34 @@ def series_name(value: Any) -> bool:
 def readings(asset: dict[str, Any]) -> list[dict[str, Any]]:
     return [page for page in opening_readings(asset)
             if (page['fields'].get('confidence') or 0) >= .48]
+
+
+def _series_queries(asset: dict[str, Any], originals: list[str]) -> dict[str, list[str]]:
+    queries: dict[str, list[str]] = {}
+    display: dict[str, str] = {}
+
+    def add(line: str, source: str, limit: int) -> None:
+        key = title_key(line)
+        if key and (key in display or len(display) < limit):
+            sources = queries.setdefault(display.setdefault(key, line), [])
+            if source not in sources:
+                sources.append(source)
+
+    pages = qualified_opening_readings(asset)
+    for page in pages:
+        for field in ('series', 'title'):
+            add(catalogue_text(page['fields'].get(field)), 'printed', 2)
+    for original in originals:
+        parsed = parse_name(original)
+        for field in ('series', 'title'):
+            add(catalogue_text(parsed.get(field)), 'label', 3)
+    for page in pages:
+        fields = page['fields']
+        series = catalogue_text(fields.get('series'))
+        number = volume(fields.get('volume_number'))
+        if series and number:
+            add(catalogue_text(f'{series} Tome {number}'), 'printed', 4)
+    return queries
 
 
 def visible_codes(asset: dict[str, Any]) -> set[str]:
@@ -257,7 +285,9 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
         return
     if asset.get('series_requeue_method') == METHOD:
         return
-    lines = discovery_lines(asset)
+    queries = _series_queries(asset, names)
+    lines = list(queries)
+    current.setdefault('evidence', {})['series_queries'] = queries
     rows.extend(query(providers, 'bnf', lines))
     decision = decide(asset, names, rows, family=family)
     if decision['status'] != STATUS or family == 'BD_X18':

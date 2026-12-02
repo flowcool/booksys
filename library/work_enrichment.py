@@ -167,10 +167,11 @@ def bind_cover(rows: list[dict[str, Any]], selected: dict[str, Any]) -> None:
 
 
 def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], providers: Any,
-                        client: BDneXClient, titles: dict[str, list[str]],
-                        cover_source: CoverSource | None) -> None:
-    """Resolve unanchored author/title labels through one canonical album page."""
-    proof: dict[str, Any] = {'method': AUTHOR_TITLE_METHOD, 'queries': list(titles)}
+                        client: BDneXClient, titles: dict[str, dict[str, list[str]]],
+                        cover_source: CoverSource | None, *, marked_creator: bool = False) -> None:
+    """Resolve title hypotheses through one canonical album page."""
+    proof: dict[str, Any] = {'method': AUTHOR_TITLE_METHOD, 'queries': list(titles),
+                             'query_sources': {title: list(sources) for title, sources in titles.items()}}
     evidence = {**evidence, 'author_title': proof}
     result: dict[str, Any] = {
         'status': 'review', 'work': {}, 'field_conflicts': {}, 'provenance': [], 'candidates': [],
@@ -182,14 +183,13 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
         result.update(reason_code='author_title_' + code, reason=reason)
         save_work_result(asset, result)
 
-    authors: dict[str, list[str]] = {}
+    authors: dict[str, dict[str, list[str]]] = {}
     inputs: list[dict[str, Any]] = []
-    for title, names in titles.items():
+    for title, sources in titles.items():
         key = normalized(title, 'title')
-        if key not in authors:
-            path = re.sub(r'[/\\\x00-\x1f\x7f]', ' ', title)[:200].strip() + '.cbz'
-            inputs.append({'path': path, 'embedded': {}})
-        authors.setdefault(key, []).extend(names)
+        path = re.sub(r'[/\\\x00-\x1f\x7f]', ' ', title)[:200].strip() + '.cbz'
+        inputs.append({'path': path, 'embedded': {}})
+        authors[key] = sources
     response = client.match(asset['sha256'], inputs, retry_prefix=False)
     if response['status'] != 'ok':
         providers.events.append({**response, 'retrieved_at': now()})
@@ -228,8 +228,15 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
 
     attempt['status'] = 'parsed'
     bind_cover(editions, selected)
-    proof.update(normalized_title=title, label_authors=authors[title], edition_ref=selected['edition_ref'],
-                 creator=creator_agreement(authors[title], canonical),
+    label_authors = authors[title].get('label', [])
+    if marked_creator and not label_authors:
+        # An alternative title query still needs to agree with the explicit label creator.
+        label_authors = next(sources['label'] for sources in titles.values() if 'label' in sources)
+    printed_authors = authors[title].get('printed', [])
+    creator_source = 'label' if label_authors else 'printed'
+    proof.update(normalized_title=title, label_authors=label_authors, printed_authors=printed_authors,
+                 edition_ref=selected['edition_ref'], creator_source=creator_source,
+                 creator=creator_agreement(label_authors or printed_authors, canonical),
                  writers=canonical.get('writers', []), artists=canonical.get('artists', []))
     result['candidates'] = [row for row in candidates.values() if row is not selected] + editions
     work: dict[str, Any] = {}
@@ -247,7 +254,7 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
         work['title'] = canonical['series']
         provenance[0]['field_provenance'] = {**canonical['field_provenance'],
                                              'title': canonical['field_provenance']['series']}
-    result.update(status='identified', reason='Exact title, label creator and cover agree', work=work,
+    result.update(status='identified', reason=f'Exact title, {creator_source} creator and cover agree', work=work,
                   identification_method=AUTHOR_TITLE_METHOD, concordant_candidates=[canonical],
                   provenance=[{**entry, 'method': AUTHOR_TITLE_METHOD} for entry in provenance])
     save_work_result(asset, result, providers, cover_source)
@@ -404,15 +411,17 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
     finalize(asset, result, providers, cover_source)
     if result.get('identification_method') == AUTHOR_TITLE_METHOD:
         evidence = result['evidence']
-        creator = evidence['author_title']['creator']
+        proof = evidence['author_title']
+        creator = proof['creator']
+        source = proof.get('creator_source', 'label')
         cover_pass = evidence['cover_confirmation']['result'] == 'pass'
         if creator != 'agree' or not cover_pass:
             if creator == 'agree':
-                code, reason = 'creator_only', 'Label creator agrees. Cover confirmation did not pass.'
+                code, reason = 'creator_only', f'{source.capitalize()} creator agrees. Cover confirmation did not pass.'
             elif cover_pass:
-                code, reason = 'cover_only', 'Cover agrees. No label creator matches the page credits.'
+                code, reason = 'cover_only', f'Cover agrees. No {source} creator matches the page credits.'
             elif creator == 'conflict':
-                code, reason = 'creator_conflict', 'Label creator conflicts with the page credits.'
+                code, reason = 'creator_conflict', f'{source.capitalize()} creator conflicts with the page credits.'
             else:
                 code, reason = 'creator_unavailable', 'Bedetheque page has no usable creator credits.'
             result.update(status='review', reason=reason, reason_code='author_title_' + code,

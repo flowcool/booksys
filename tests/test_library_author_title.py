@@ -12,6 +12,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from library import decode
+from library.file_evidence import printed_evidence
 from library.metadata import prepare_enrichment
 from library.readers import READER_POLICY
 
@@ -72,7 +73,8 @@ class AuthorTitleTests(unittest.TestCase):
     def identify(self, label: str, *, credit: str = 'René Léger', cover: bytes | None = None,
                  candidates: list[dict[str, Any]] | None = None, page_title: str = TITLE,
                  embedded: dict[str, str] | None = None,
-                 original_candidates: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], Providers]:
+                 original_candidates: list[dict[str, Any]] | None = None,
+                 printed: dict[str, Any] | None = None) -> tuple[dict[str, Any], Providers]:
         with TemporaryDirectory() as directory:
             reception = Path(directory)
             archive = reception / (label + '.cbz')
@@ -86,6 +88,12 @@ class AuthorTitleTests(unittest.TestCase):
                                      'embedded': embedded or {}}},
                      'origins': {'o': {'sha256': key, 'path': archive.name, 'source': 'fixture',
                                        'availability': 'validated'}}}
+            if printed is not None:
+                state['assets'][key]['printed'] = printed_evidence(key, {}, [{
+                    'page': 1, 'fields': {'title': TITLE, 'authors': ['René Léger'], 'series': None,
+                                          'publisher': None, 'volume_number': None, 'isbn_visible': [],
+                                          'confidence': .95, 'page_role': 'cover', **printed},
+                }])
             snapshot = SimpleNamespace(result_set=lambda *args: deepcopy(state))
             providers = Providers(self.original if cover is None else cover, credit=credit,
                                   candidates=[ROW] if candidates is None else candidates,
@@ -104,6 +112,46 @@ class AuthorTitleTests(unittest.TestCase):
         self.assertEqual(result['evidence']['cover_confirmation']['result'], 'pass')
         self.assertEqual(providers.queries, [(TITLE + '.cbz', False)])
         self.assertEqual(providers.pages, [URL, COVER_URL])
+
+    def test_printed_title_supplies_missing_label_query_and_still_needs_cover(self) -> None:
+        for cover, status in ((self.original, 'identified'), (self.other_cover, 'review')):
+            with self.subTest(status=status):
+                result, providers = self.identify('Scan label', printed={}, cover=cover,
+                                                  original_candidates=[])
+                self.assertEqual(result['status'], status, result.get('reason'))
+                proof = result['evidence']['author_title']
+                self.assertEqual(proof['query_sources'], {TITLE: ['printed']})
+                self.assertEqual(proof['printed_authors'], ['René Léger'])
+                self.assertEqual(proof['creator'], 'agree')
+                self.assertEqual(providers.queries, [('Scan label.cbz', True), (TITLE + '.cbz', False)])
+
+    def test_printed_title_replaces_second_label_guess_and_keeps_label_creator_check(self) -> None:
+        for label_creator, status in (('René Léger', 'identified'), ('René Dubois', 'review')):
+            with self.subTest(status=status):
+                result, providers = self.identify(f'{TITLE} - OS ({label_creator})', printed={})
+                self.assertEqual(result['status'], status)
+                self.assertEqual(providers.queries, [(TITLE + ' - OS.cbz', False), (TITLE + '.cbz', False)])
+                self.assertEqual(result['evidence']['author_title']['query_sources'],
+                                 {TITLE + ' - OS': ['label'], TITLE: ['printed']})
+                self.assertEqual(result['evidence']['author_title']['label_authors'], [label_creator])
+
+    def test_repeated_title_keeps_both_sources_and_one_query(self) -> None:
+        result, providers = self.identify(f'{TITLE} (René Léger)', printed={'title': 'Ile des brumes'})
+        self.assertEqual(providers.queries, [(TITLE + '.cbz', False)])
+        self.assertEqual(result['evidence']['author_title']['query_sources'], {TITLE: ['label', 'printed']})
+
+    def test_unqualified_printed_query_and_numbered_label_do_not_open_route(self) -> None:
+        for label, fields in (
+            ('Scan label', {'confidence': .47}),
+            ('Scan label', {'page_role': 'advertisement'}),
+            ('Scan label', {'title': 'A' * 201}),
+            ('Scan label', {'title': TITLE + '\x00'}),
+            ('Example Comic 17 - scan.example', {}),
+        ):
+            with self.subTest(label=label, fields=fields):
+                result, providers = self.identify(label, printed=fields, original_candidates=[])
+                self.assertNotIn('author_title', result['evidence'])
+                self.assertTrue(all(original for _, original in providers.queries))
 
     def test_supported_label_orders_and_separators(self) -> None:
         for label in (f'René Léger - {TITLE}', f'{TITLE} - René Léger',
