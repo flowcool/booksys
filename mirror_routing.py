@@ -14,6 +14,7 @@ from booksys_core.network_admission import native_operation, native_receipt
 from library.catalog import lock, now
 from booksys_core.values import digest
 from library.intake import reception_path
+from library.reader_inputs import same_file_identity
 from library.readers import fingerprint, sha256
 from mirrors import host_sets, link_identity
 from library.operational_state import NativeHistory,CollectorState,OperationalCompletion
@@ -182,7 +183,9 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                 raise CollectionError('Package IDs or URLs changed during parking')
             for proof in operation['files'].values():
                 file = reception / proof['path']
-                if list(fingerprint(file)) != proof['fingerprint'] or sha256(file) != proof['sha256']:
+                stamp = fingerprint(file)
+                if (not same_file_identity(proof['fingerprint'], list(stamp)) or sha256(file) != proof['sha256']
+                        or fingerprint(file) != stamp):
                     raise CollectionError('Completed source changed during routing')
             save('stopped')
         if operation['kind'] == 'park':

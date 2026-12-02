@@ -15,6 +15,7 @@ def receive_parts(state: dict[str, Any], directory: Any, root: Any, source: str,
     from library.bundles import receive_bundle
     from library.bundle_worker import POLICY, MAX_SOURCE
     from library.primitives import digest, now
+    from library.reader_inputs import same_file_identity
     from library.readers import fingerprint, sha256
     seen: set[int] = set()
     for item in package.get('links', []):
@@ -49,7 +50,11 @@ def receive_parts(state: dict[str, Any], directory: Any, root: Any, source: str,
                           source_set_sha256=digest([{'name': p.name, 'sha256': r['sha256'],
                               'size': r['fingerprint'][2]} for p,r in zip(paths,records)]))
             policy = digest({'policy': POLICY})
-            unchanged = previous.get('source_parts') == records and previous.get('multipart_policy') == policy
+            previous_parts = previous.get('source_parts', [])
+            unchanged = (previous.get('multipart_policy') == policy and len(previous_parts) == len(records)
+                         and all(same_file_identity(old.get('fingerprint'), new['fingerprint'])
+                                 and old == {**new, 'fingerprint': old['fingerprint']}
+                                 for old, new in zip(previous_parts, records)))
             if unchanged and previous.get('availability') == 'rejected':
                 state['origins'][oid] = {**previous, 'observed_at': now()}
                 continue

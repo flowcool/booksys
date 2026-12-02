@@ -5,10 +5,12 @@ import json
 import copy
 import io
 import os
+import stat
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 from typing import Any
 import unittest
 from unittest.mock import MagicMock, patch
@@ -41,6 +43,27 @@ def memory_catalog(root: Path) -> tuple[Any, dict[str, Any]]:
 
 
 class IntakeSignatureTests(unittest.TestCase):
+    def test_remount_preserves_the_revision_and_replacement_changes_it(self) -> None:
+        from library.intake import intake_signature
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'unsupported.txt'
+            path.write_text('unchanged')
+            package = {'pid': 1, 'name': 'tracked', 'folder': '.', 'links': [
+                {'fid': 1, 'name': path.name, 'status': 0, 'size': 9}]}
+            actual_lstat = Path.lstat
+            stamp = SimpleNamespace(st_mode=stat.S_IFREG, st_dev=101, st_ino=42, st_size=9,
+                                    st_mtime_ns=123, st_ctime_ns=456)
+            with patch.object(Path, 'lstat', lambda p: stamp if p == path else actual_lstat(p)):
+                revision = intake_signature(root, package)
+                stamp.st_dev = 202
+                self.assertEqual(intake_signature(root, package), revision)
+                stamp.st_ctime_ns = 457
+                self.assertNotEqual(intake_signature(root, package), revision)
+                stamp.st_ctime_ns = 456
+                stamp.st_ino = 43
+                self.assertNotEqual(intake_signature(root, package), revision)
+
     def test_real_input_and_policy_changes_change_revision(self) -> None:
         from library.intake import intake_signature
         with tempfile.TemporaryDirectory() as folder:
@@ -203,7 +226,7 @@ class IntakeReuseTests(unittest.TestCase):
             child_bytes = io.BytesIO()
             with zipfile.ZipFile(child_bytes, 'w') as archive:
                 for name in ('album-a/001.png', 'album-b/001.png'):
-                    archive.writestr(name, image_bytes())  # type: ignore[no-untyped-call]
+                    archive.writestr(name, image_bytes())
             reception, _, captured, journal, queue = inputs(root, [('ambiguous.cbz', child_bytes.getvalue())])  # type: ignore[no-untyped-call]
             catalog, records = memory_catalog(root)
             work = root / 'work'
@@ -267,6 +290,8 @@ class IntakeReuseTests(unittest.TestCase):
             with patch('library.decode.WORK_ROOT', str(work)):
                 receive(catalog, reception, captured, journal, queue, incremental=True, stable_seconds=0)
                 first = copy.deepcopy(records['origins'])
+                parent = next(row for row in records['origins'].values() if row.get('bundle'))
+                parent['fingerprint'][0] += 1
                 receive(catalog, reception, captured, journal, queue, incremental=True, stable_seconds=0)
             self.assertEqual(before, intake_signature(reception, queue[0]))
             parent = next(row for row in first.values() if row.get('bundle'))
@@ -275,9 +300,10 @@ class IntakeReuseTests(unittest.TestCase):
             self.assertEqual(first[child_id]['availability'], 'rejected')
             self.assertEqual(records['origins'][child_id]['intake_attempts'], 1)
             current_parent = next(row for row in records['origins'].values() if row.get('bundle'))
+            self.assertEqual(current_parent['availability'], 'bundle')
             self.assertEqual(current_parent['bundle_attempts'], 1)
 
-    def test_unchanged_unsupported_input_is_parked(self) -> None:
+    def test_unchanged_unsupported_input_stays_parked_across_remount(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             reception = root / 'reception'
@@ -290,9 +316,9 @@ class IntakeReuseTests(unittest.TestCase):
                 {'fid': 1, 'name': 'unsupported.txt', 'status': 0, 'size': 9}]}]
             from library.readers import inspect_file
             with patch('library.intake.inspect_file', wraps=inspect_file) as reader:
-                for _ in range(2):
-                    receive(catalog, reception, captured, journal, queue, incremental=True,
-                            stable_seconds=0)
+                receive(catalog, reception, captured, journal, queue, incremental=True, stable_seconds=0)
+                next(iter(records['origins'].values()))['fingerprint'][0] += 1
+                receive(catalog, reception, captured, journal, queue, incremental=True, stable_seconds=0)
             self.assertEqual(reader.call_count, 1)
             origin = next(iter(records['origins'].values()))
             self.assertEqual(origin['availability'], 'pending')
@@ -351,6 +377,62 @@ class IntakeSaveTests(unittest.TestCase):
 
 
 class IntakeQueueTests(unittest.TestCase):
+    def test_legacy_revision_survives_upgrade_and_remount(self) -> None:
+        from postgres_fixture import create_catalog
+        from library.operational_state import CollectorState, RuntimeObservation
+        from library.stage_model import METHODS
+        from library.work_items import WorkItems
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'intake'}):
+            root = Path(folder)
+            path = root / 'unsupported.txt'
+            path.write_text('unchanged')
+            state = empty()
+            oid = digest({'source': SOURCE, 'pid': 1, 'fid': 1})
+            state['origins'][oid] = {'source': SOURCE, 'pid': 1, 'fid': 1, 'path': path.name,
+                                     'sha256': None, 'availability': 'rejected',
+                                     'fingerprint': [101, 42, 9, 123, 456]}
+            catalog: Catalog = create_catalog(self, root / 'state', state)  # type: ignore[no-untyped-call]
+            backend = catalog.backend()
+            tasks = StageTasks(backend)
+            StageTasks.upgrade(backend)
+            work = WorkItems(backend._database)
+            self.addCleanup(work.close)
+            CollectorState(root / 'collector', database=backend._database).submission(
+                SOURCE, {'status': 'queued', 'package_id': 1, 'name': 'tracked'})
+            queue = [{'pid': 1, 'name': 'tracked', 'folder': '.', 'links': [
+                {'fid': 1, 'name': path.name, 'status': 0, 'size': 9}]}]
+            RuntimeObservation(backend._database).publish(queue, at=AT.timestamp(), remaining=None, overshoot=None)
+            stages = NativeStages(catalog, root, root / 'library', root / 'collector',
+                                  browser=None, client=None, snapshots=root / 'snapshots')
+            # Captured with the pre-upgrade formula on device 101.
+            legacy = '4064348291bf1c1159d901d69e1253be58cc80536776d5af7237a1a6422a7506'
+            entity = 'source-' + digest(SOURCE)
+            work.add('intake', entity, input_rev=legacy, method=METHODS['intake'], now=AT)
+            claimed = work.claim('intake', 'test-worker', now=AT)
+            assert claimed is not None
+            actual_lstat = Path.lstat
+            stamp = SimpleNamespace(st_mode=stat.S_IFREG, st_dev=202, st_ino=42, st_size=9,
+                                    st_mtime_ns=123, st_ctime_ns=456)
+            with patch.object(Path, 'lstat', lambda p: stamp if p == path else actual_lstat(p)), \
+                    patch('library.intake.decoder_readiness', return_value='tools-ready'), \
+                    patch('library.intake.READER_POLICY', 'single-comic-4'), \
+                    patch('library.bundle_worker.POLICY', 'comic-bundle-3'), \
+                    patch('library.intake.EXTERNAL_ROOT', root / 'absent'):
+                stages.discover_intake(tasks, now=AT)
+                self.assertTrue(work.done(claimed, now=AT))
+                self.assertEqual(work.counts('intake'), {'intake': {'done': 1}})
+                stages.discover_intake(tasks, now=AT)
+                stamp.st_dev = 303
+                stages.discover_intake(tasks, now=AT)
+                self.assertEqual(work.counts('intake'), {'intake': {'done': 1}})
+                with backend._database.connection() as db:
+                    self.assertEqual(db.execute('SELECT completed_at FROM work_items').fetchone(), (AT,))
+                    self.assertEqual(db.execute('SELECT detail FROM work_events ORDER BY id').fetchall(),
+                                     [('created',), ('test-worker',), ('done',)])
+                stamp.st_mtime_ns = 124
+                stages.discover_intake(tasks, now=AT)
+                self.assertEqual(work.counts('intake'), {'intake': {'ready': 1}})
+
     def test_discovery_preserves_the_active_claim_and_done_until_inputs_change(self) -> None:
         from postgres_fixture import create_catalog
         from library.operational_state import CollectorState, RuntimeObservation

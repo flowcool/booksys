@@ -80,7 +80,8 @@ def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[
     for part in parts:
         relative = Path(part['path'])
         path = reception_path(reception, str(relative.parent), relative.name)
-        if not matches_retained(path, part['fingerprint'], part['sha256']) or sha256(path) != part['sha256']:
+        if (not matches_retained(path, part['fingerprint'], part['sha256'], allow_remount=True)
+                or sha256(path) != part['sha256']):
             raise LibraryError('Multipart source part changed')
 
 
@@ -101,7 +102,8 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
                 # Existing package_missing parents still need every proof below.
                 if (parent.get('availability') not in ('bundle', 'package_missing')
                         or parent.get('sha256') != origin['parent_sha256']
-                        or not matches_retained(parent_path, parent.get('fingerprint', []), origin['parent_sha256'])
+                        or not matches_retained(parent_path, parent.get('fingerprint', []),
+                                                origin['parent_sha256'], allow_remount=True)
                         or sha256(parent_path) != origin['parent_sha256']):
                     raise LibraryError('Bundle parent changed or unavailable')
                 from library.media_paths import bundle_inputs
