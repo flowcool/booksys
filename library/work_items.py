@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
+from uuid import uuid4
 
 from library.postgres import Database
 from library.primitives import LibraryError
@@ -183,23 +184,45 @@ class WorkItems:
                    (stage, item, at, row[1], 'blocked' if blocked else 'ready'))
         return 'superseded'
 
-    def claim(self, stage: str, worker: str, *, now: datetime | None = None) -> Item | None:
+    def claim(self, stage: str, worker: str, *, now: datetime | None = None,
+              batch_phase: str = '', batch_members: list[str] | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
+                    " OR (state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s))")
+        if stage == 'evidence' and batch_phase:
+            # Held backfill stays unclaimed. A saved result is fresh proof for a terminal member.
+            if batch_phase == 'finished':
+                eligible = (f"(({eligible}) AND (item=ANY(%(members)s) OR source NOT IN ('backfill','unresolved')))"
+                            " OR (item=ANY(%(members)s) AND (state IN ('failed','done','blocked','superseded') "
+                            "OR (state='waiting' AND starts_with(last_error, 'batch_pending '))))")
+            else:
+                eligible = (f"({eligible}) AND item<>ALL(%(members)s) "
+                            "AND (%(collecting)s OR source NOT IN ('backfill','unresolved'))")
+        parameters: dict[str, Any] = {'s': stage, 'n': at, 'l': self.lease_seconds_by_stage.get(stage, self.lease_seconds),
+                                      'w': worker, 'recovery': worker}
+        if stage == 'evidence' and batch_phase:
+            parameters['members'] = batch_members or []
+            if batch_phase == 'finished':
+                parameters['recovery'] = f'{worker}-{uuid4().hex}'
+            else:
+                parameters['collecting'] = batch_phase == 'collecting'
+        terminal = ("pick.state IN ('failed','done','blocked','superseded') AND pick.item=ANY(%(members)s)"
+                    if stage == 'evidence' and batch_phase == 'finished' else 'FALSE')
         with self._tx() as db:
             row = db.execute(
-                "WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ("
-                "  ((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
-                "  OR (state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)))"
+                f"WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
-                "upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
+                "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "
+                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s END, "
+                f"  attempts=CASE WHEN {terminal} THEN 1 ELSE w.attempts+1 END "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, pick.state AS before), "
                 "ev AS (INSERT INTO work_events(stage,item,at,from_state,to_state,detail) "
                 "  SELECT stage, item, %(n)s, before, 'claimed', %(w)s FROM upd) "
                 "SELECT stage, item, input_rev, method, source, attempts, claimed_by, ready_at FROM upd",
-                {'s': stage, 'n': at, 'l': self.lease_seconds_by_stage.get(stage, self.lease_seconds), 'w': worker}).fetchone()
+                parameters).fetchone()
         return Item(*row) if row else None
 
     def _finish(self, item: Item, to_state: str, *, detail: str, now: datetime | None, error: str = '', reason: str = '',

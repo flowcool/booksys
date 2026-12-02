@@ -91,7 +91,13 @@ class WorkActor:
             self.report('waiting', **work_diagnostic({'reason': MAPPED.get(closed, closed)}, deferred=True),
                         next_attempt=(now + timedelta(seconds=1)).astimezone(timezone.utc).isoformat())
             return closed
-        item = self.work.claim(self.queue, self.worker, now=self._now(now))
+        stamp = self._now(now)
+        if self.queue == 'evidence':
+            from library.evidence_stage import claim
+
+            item = claim(self.store, self.work, self.worker, stamp)
+        else:
+            item = self.work.claim(self.queue, self.worker, now=stamp)
         if item is None:
             return 'idle'
         try:

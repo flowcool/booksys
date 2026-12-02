@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from library.evidence_stage import collect, execute, obligation, revision, waiting_for_evidence
+from library.evidence_stage import advance_batch, collect, execute, obligation, revision, waiting_for_evidence
 from library.file_evidence import VisionReader, normalize_reply, printed_evidence
 from library.file_pages import BARCODE_METHOD
+from library.mistral_batch import Batch, JOB_SECONDS
 from library.primitives import empty
 from library.stage_model import Task, instant
 from library.stage_tasks import StageTasks
@@ -113,8 +114,13 @@ class EvidenceStageTests(unittest.TestCase):
             'assets': deepcopy(self.assets), 'origins': {'origin': {'availability': 'validated'}},
         }
         self.catalog.backend.return_value.get.side_effect = lambda kind, key, **kwargs: deepcopy(self.assets.get(key))
+        self.catalog.backend.return_value.get_many.side_effect = lambda kind, keys, **kwargs: {
+            key: deepcopy(self.assets[key]) for key in keys if key in self.assets}
         self.catalog.prepare.side_effect = lambda state: deepcopy(state)
         self.job_status = 'SUCCESS'
+        self.member_errors = set()
+        self.unusable_results = set()
+        self.two_pages = set()
         self.requests = []
         self.pending_job = None
 
@@ -126,13 +132,16 @@ class EvidenceStageTests(unittest.TestCase):
                         'scanned_at': instant(self.now - timedelta(days=0 if arrival else 1))},
         }
 
-    @staticmethod
-    def render(operation, path, payload, dest):
+    def render(self, operation, path, payload, dest):
         if operation != 'printed_pages':
             raise AssertionError(operation)
-        (dest / '1.jpg').write_bytes(payload['asset_sha256'].encode())
-        return {'images': [{'page': 1, 'member': '1.jpg', 'source_sha256': payload['asset_sha256']}],
-                'incomplete': False}
+        key = payload['asset_sha256']
+        images = []
+        for page in (1, 2) if key in self.two_pages else (1,):
+            member = f'{page}.jpg'
+            (dest / member).write_bytes(key.encode())
+            images.append({'page': page, 'member': member, 'source_sha256': key})
+        return {'images': images, 'incomplete': False}
 
     @staticmethod
     def reply(title='Le devin'):
@@ -151,16 +160,32 @@ class EvidenceStageTests(unittest.TestCase):
             self.pending_job = json.loads(data)
             return 200, b'{"id":"fixture-job"}'
         if path == '/v1/batch/jobs/fixture-job':
-            return 200, json.dumps({'status': self.job_status, 'output_file': 'fixture-output'}).encode()
-        if path == '/v1/files/fixture-output/content':
-            return 200, '\n'.join(json.dumps({
-                'custom_id': request['custom_id'],
-                'response': {'status_code': 200, 'body': self.reply(request['custom_id'].split(':')[0])},
-            }) for request in reversed(self.requests)).encode()
+            job = {'status': self.job_status}
+            if self.job_status == 'SUCCESS' or self.member_errors:
+                job['output_file'] = 'fixture-output'
+            if self.member_errors:
+                job['error_file'] = 'fixture-errors'
+            return 200, json.dumps(job).encode()
+        if path in ('/v1/files/fixture-output/content', '/v1/files/fixture-errors/content'):
+            errors = path.endswith('fixture-errors/content')
+            results = []
+            for request in reversed(self.requests):
+                custom_id = request['custom_id']
+                if (custom_id in self.member_errors) != errors:
+                    continue
+                if errors:
+                    response = {'status_code': 429, 'body': {}}
+                else:
+                    body = {} if custom_id in self.unusable_results else self.reply(custom_id.split(':')[0])
+                    response = {'status_code': 200, 'body': body}
+                results.append(json.dumps({'custom_id': custom_id, 'response': response}))
+            return 200, '\n'.join(results).encode()
         self.fail(f'unexpected Mistral endpoint {path}')
 
     def run_stage(self, key, seconds=0, *, commit=True):
         now = self.now + timedelta(seconds=seconds)
+        batch = Batch(self.root / 'mistral-batch.json', VisionReader(self.root).model, 'fixture', now.timestamp())
+        advance_batch(self.catalog.backend(), batch, now)
         due = obligation(self.assets[key], key, now)
         task = Task(due.key, due.stage, key, due.input_revision, due.method, instant(now), instant(now))
         result = execute(self.catalog, self.root, task, now)
@@ -243,9 +268,9 @@ class EvidenceStageTests(unittest.TestCase):
             for key in members:
                 self.assertEqual(self.discover(key, self.now), 'backfill')
                 self.assertEqual(actor.step(now=self.now), 'defer')
-            self.assertEqual(actor.step(now=self.now + timedelta(seconds=30)), 'defer')
+            self.assertEqual(actor.step(now=self.now + timedelta(seconds=120)), 'idle')
         receipt = json.loads(batch_file.read_text())['id']
-        self.assertEqual(len(waiting), 4)
+        self.assertEqual(len(waiting), 3)
         for value in waiting:
             self.assertEqual(value['reason'], 'batch_pending')
             self.assertIn(f'batch_id={receipt}', value['message'])
@@ -256,7 +281,7 @@ class EvidenceStageTests(unittest.TestCase):
             self.assertTrue(error.startswith('batch_pending '))
             self.assertIn(f'batch_id={receipt}', error)
         self.assertEqual([request['custom_id'] for request in self.requests], [f'{key}:1' for key in members])
-        poll_at = self.now + timedelta(seconds=90)
+        poll_at = self.now + timedelta(seconds=180)
         for _ in members:
             self.assertEqual(actor.step(now=poll_at), 'done')
         self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 3}})
@@ -317,7 +342,7 @@ class EvidenceStageTests(unittest.TestCase):
         for key in ('asset-a', 'asset-b'):
             self.add_asset(key)
             self.assertEqual(self.run_stage(key).outcome, 'defer')
-        self.assertEqual(self.run_stage('asset-a', 30).outcome, 'defer')
+        self.assertEqual(self.run_stage('asset-a', 120).outcome, 'defer')
         self.assertEqual([row['custom_id'] for row in self.requests], ['asset-a:1', 'asset-b:1'])
         self.assertEqual(self.pending_job['endpoint'], '/v1/chat/completions')
         self.assertEqual(self.pending_job['input_files'], ['fixture-input'])
@@ -327,17 +352,107 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(first_body['messages'][0]['content'][1]['image_url'],
                          'data:image/jpeg;base64,YXNzZXQtYQ==')
         self.job_status = 'RUNNING'
-        self.assertEqual(self.run_stage('asset-b', 90).outcome, 'defer')
+        self.assertEqual(self.run_stage('asset-b', 180).outcome, 'defer')
         self.job_status = 'SUCCESS'
-        self.assertEqual(self.run_stage('asset-b', 150, commit=False).outcome, 'done')
-        self.assertEqual(self.run_stage('asset-b', 151).outcome, 'done')
-        self.assertEqual(self.run_stage('asset-a', 151).outcome, 'done')
+        self.assertEqual(self.run_stage('asset-b', 240, commit=False).outcome, 'done')
+        self.assertEqual(self.run_stage('asset-b', 241).outcome, 'done')
+        self.assertEqual(self.run_stage('asset-a', 241).outcome, 'done')
         self.assertEqual(self.batch.call_count, 5)
         for key, asset in self.assets.items():
             self.assertEqual(asset['printed']['pages'][0]['source_sha256'], key)
             self.assertEqual(asset['printed']['pages'][0]['text'], f'Asterix\n{key}')
             self.assertIsNone(obligation(asset, key, self.now + timedelta(days=1)))
         self.sync.assert_not_called()
+
+    def test_batch_recovers_failed_work_and_persists_per_member_errors(self):
+        failed, rejected, healthy, following, unusable = (letter * 64 for letter in 'abcde')
+        for key in (failed, rejected, healthy, following, unusable):
+            self.add_asset(key)
+        self.two_pages.add(rejected)
+        actor = self.use_store()
+        for key in (failed, rejected, healthy, unusable):
+            self.discover(key, self.now)
+            self.assertEqual(actor.step(now=self.now), 'defer')
+        failed_claim = self.work.claim_item('evidence', failed, 'fixture', now=self.now)
+        self.assertIsNotNone(failed_claim)
+        self.assertTrue(self.work.fail(failed_claim, 'fixture failure', now=self.now))
+        self.job_status = 'TIMEOUT_EXCEEDED'
+        self.member_errors.add(f'{rejected}:2')
+        self.unusable_results.add(f'{unusable}:1')
+        actor.step(now=self.now + timedelta(seconds=120))
+        receipt = json.loads((self.root / 'mistral-batch.json').read_text())['id']
+
+        # A worker that resumes at the local deadline still reads the provider job.
+        finished_at = self.now + timedelta(seconds=120 + JOB_SECONDS)
+        for _ in range(4):
+            actor.step(now=finished_at)
+        for key in (failed, healthy):
+            asset = self.catalog.get('assets', key)
+            self.assertEqual(asset['file_evidence']['batch_receipt'], receipt)
+            self.assertEqual(asset['printed']['pages'][0]['text'], f'Asterix\n{key}')
+        evidence = self.catalog.get('assets', rejected)['file_evidence']
+        self.assertEqual(evidence['batch_receipt'], receipt)
+        self.assertEqual(evidence['status'], 'batch_unavailable')
+        self.assertEqual(evidence['calls'], [{'page': 1, 'status': 200}, {'page': 2, 'status': 429}])
+        self.assertEqual([page['page'] for page in evidence['readings']], [1])
+        invalid = self.catalog.get('assets', unusable)['file_evidence']
+        self.assertEqual((invalid['batch_receipt'], invalid['status']), (receipt, 'batch_unavailable'))
+        self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 2, 'waiting': 2}})
+
+        self.discover(following, finished_at)
+        actor.step(now=finished_at)
+        next_batch = json.loads((self.root / 'mistral-batch.json').read_text())
+        self.assertNotEqual(next_batch['id'], receipt)
+        self.assertEqual(list(next_batch['members']), [following])
+        self.assertEqual(self.batch.call_count, 5)
+
+        actor.step(now=finished_at + timedelta(seconds=120))
+        self.job_status = 'SUCCESS'
+        self.member_errors.clear()
+        self.assertEqual(actor.step(now=finished_at + timedelta(seconds=180)), 'done')
+        self.assertEqual(actor.step(now=finished_at + timedelta(seconds=300)), 'defer')
+        self.assertEqual(actor.step(now=finished_at + timedelta(seconds=300)), 'defer')
+        actor.step(now=finished_at + timedelta(seconds=420))
+        self.assertEqual([request['custom_id'] for request in self.requests], [f'{rejected}:2', f'{unusable}:1'])
+        self.sync.assert_not_called()
+
+    def test_waiting_job_polls_once_per_interval_without_claiming_backfill(self):
+        members = [f'{index:064x}' for index in range(17)]
+        backlog, barcode, arrival = (letter * 64 for letter in 'abc')
+        for key in [*members, backlog, barcode, arrival]:
+            self.add_asset(key, arrival=key == arrival)
+        self.assets[barcode]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Asterix', 'number': '19', 'title': 'Le devin',
+        }}
+        self.sync.side_effect = None
+        self.sync.return_value = (200, json.dumps(self.reply()).encode())
+        actor = self.use_store()
+        for index, key in enumerate(members):
+            now = self.now + timedelta(seconds=index * 3)
+            self.discover(key, now)
+            self.assertEqual(actor.step(now=now), 'defer')
+
+        submitted_at = self.now + timedelta(seconds=120)
+        for key in (backlog, barcode, arrival):
+            self.discover(key, submitted_at)
+        self.job_status = 'RUNNING'
+        self.assertEqual(actor.step(now=submitted_at), 'done')
+        self.assertEqual(actor.step(now=submitted_at), 'done')
+        before = {key: self.work.events('evidence', key) for key in [*members, backlog]}
+
+        for elapsed in (1, 15, 59, 60, 61, 119):
+            self.assertEqual(actor.step(now=submitted_at + timedelta(seconds=elapsed)), 'idle')
+        self.assertEqual({key: self.work.events('evidence', key) for key in before}, before)
+        self.assertEqual(self.batch.call_count, 3)  # Upload, submit, one scheduled poll.
+        self.assertEqual([row['custom_id'] for row in self.requests], [f'{key}:1' for key in members])
+        self.sync.assert_called_once()
+
+        self.job_status = 'SUCCESS'
+        finished_at = submitted_at + timedelta(seconds=120)
+        for _ in members:
+            self.assertEqual(actor.step(now=finished_at), 'done')
+        self.assertEqual(actor.step(now=finished_at), 'defer')
+        self.assertEqual(self.work.counts('evidence'), {'evidence': {'done': 19, 'waiting': 1}})
 
     def test_failed_or_expired_job_leaves_assets_due_and_metadata_eligible(self):
         for seconds, status in ((0, 'FAILED'), (1000, 'TIMEOUT_EXCEEDED')):
@@ -346,10 +461,10 @@ class EvidenceStageTests(unittest.TestCase):
                 self.job_status = status
                 self.add_asset(key)
                 self.assertEqual(self.run_stage(key, seconds).outcome, 'defer')
-                self.assertEqual(self.run_stage(key, seconds + 30).outcome, 'defer')
-                failure = self.run_stage(key, seconds + 90)
+                self.assertEqual(self.run_stage(key, seconds + 120).outcome, 'defer')
+                failure = self.run_stage(key, seconds + 180)
                 self.assertEqual(failure.outcome, 'defer')
-                self.assertGreater(failure.due_at, self.now + timedelta(seconds=seconds + 90))
+                self.assertGreater(failure.due_at, self.now + timedelta(seconds=seconds + 180))
                 self.assertEqual(failure.diagnostic['reason'], 'batch_unavailable')
                 self.assertIn('batch_id=', failure.diagnostic['message'])
                 self.assertEqual([value.stage for value in failure.successors], ['metadata'])
@@ -364,7 +479,7 @@ class EvidenceStageTests(unittest.TestCase):
         self.run_stage('asset-a')
         self.run_stage('asset-b')
         self.assets['asset-a']['work_result'] = {'status': 'identified'}
-        self.run_stage('asset-b', 30)
+        self.run_stage('asset-b', 120)
         self.assertEqual([row['custom_id'] for row in self.requests], ['asset-b:1'])
 
     def test_arrival_reads_synchronously(self):
