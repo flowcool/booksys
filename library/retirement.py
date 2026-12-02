@@ -141,7 +141,9 @@ class Retirement:
             root = self.reception if proof['scope'] == 'reception' else self.store.directory
             relative = proof['path']
             path = reception_path(root, str(Path(relative).parent), Path(relative).name)
-            if not matches_retained(path, proof['fingerprint'], proof.get('sha256')) or sha256(path) != proof['sha256']:
+            if (not matches_retained(path, proof['fingerprint'], proof.get('sha256'),
+                                     allow_remount=proof['scope'] == 'reception')
+                    or sha256(path) != proof['sha256']):
                 raise LibraryError('Retained source changed during retirement')
 
     def _confirm(self, history: dict[str, Any], operation: dict[str, Any], completions: list[OperationalCompletion] | None = None) -> dict[str, Any]:

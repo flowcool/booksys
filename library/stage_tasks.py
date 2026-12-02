@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 from library.postgres import DeadlineConnection, guards
-from typing import Any, TYPE_CHECKING
+from typing import Any, Callable, TYPE_CHECKING
 from pathlib import Path
 
 if TYPE_CHECKING:
@@ -34,12 +34,14 @@ class StageTasks:
     def _check(self, db: DeadlineConnection) -> None:
         self.store.verify(db)
 
-    def discover(self, obligation: Obligation, *, now: datetime) -> Task:
+    def discover(self, obligation: Obligation, *, now: datetime,
+                 matches_previous: Callable[[DeadlineConnection, str], bool] | None = None) -> Task:
         with self.store._database.connection(write=True) as db:
             self._check(db)
-            return self._discover(db, obligation, now=now)
+            return self._discover(db, obligation, now=now, matches_previous=matches_previous)
 
-    def _discover(self, db: DeadlineConnection, obligation: Obligation, *, now: datetime, guarded: bool=False) -> Task:
+    def _discover(self, db: DeadlineConnection, obligation: Obligation, *, now: datetime, guarded: bool=False,
+                  matches_previous: Callable[[DeadlineConnection, str], bool] | None = None) -> Task:
         """Create the work item of an obligation, inside the caller's transaction (stage_tasks no longer exists)."""
         from library.work_stages import work_stages
         if obligation.stage not in work_stages():
@@ -49,7 +51,7 @@ class StageTasks:
         from library.work_items import WorkItems
         outcome = WorkItems(self.store._database).add_in(db, obligation.stage, obligation.entity, input_rev=obligation.input_revision,
             method=obligation.method, source=obligation.source, next_at=obligation.due_at, now=now, replay=obligation.replay,
-            blocked=obligation.blocked)
+            blocked=obligation.blocked, matches_previous=matches_previous)
         if outcome != 'same':
             self.changes += 1
         return Task(obligation.key, obligation.stage, obligation.entity, obligation.input_revision, obligation.method,

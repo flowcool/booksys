@@ -25,3 +25,8 @@ def fingerprint(path: Path) -> tuple[int, int, int, int, int]:
     if not stat.S_ISREG(info.st_mode):
         raise LibraryError('Not a regular file')
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def same_file_identity(expected: object, current: list[int]) -> bool:
+    """Compare retained fingerprints at the same path across a remount."""
+    return isinstance(expected, list) and len(expected) == len(current) == 5 and expected[1:] == current[1:]

@@ -12,7 +12,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library.catalog import Catalog
 from library.primitives import LibraryError, atomic_yaml, digest
-from library.reader_inputs import fingerprint, sha256
+from library.reader_inputs import fingerprint, same_file_identity, sha256
 from library.stage_execution import effect_scopes, record_scopes
 
 REASONS = {'Unsupported Docker bind source syntax', 'RarCannotExec: Cannot find working tool'}
@@ -53,7 +53,7 @@ def main() -> None:
                 raise LibraryError('Unsafe selected source path')
             stamp = list(fingerprint(path))
             checksum = sha256(path)
-            if (stamp != entry['fingerprint'] or checksum != entry['sha256']
+            if (not same_file_identity(entry['fingerprint'], stamp) or checksum != entry['sha256']
                     or list(fingerprint(path)) != stamp
                     or (origin.get('sha256') and origin['sha256'] != checksum)):
                 raise LibraryError('Selected source changed')

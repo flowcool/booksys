@@ -54,9 +54,10 @@ class NativeStages:
                                     and p.get('mirror_original_pid') == entry.get('package_id')]
             if not any(p.get('retirement') or any(item.get('status') == 0 for item in p.get('links', [])) for p in packages):
                 continue
-            from library.intake import intake_signature
-            revision = digest([intake_signature(self.reception, p) for p in sorted(packages, key=lambda p: p['pid'])])
-            tasks.discover(Obligation('intake', 'source-' + digest(source), revision, METHODS['intake']), now=now)
+            from library.intake import intake_revision
+            revision, matches_previous = intake_revision(self.reception, packages, source)
+            tasks.discover(Obligation('intake', 'source-' + digest(source), revision, METHODS['intake']),
+                           now=now, matches_previous=matches_previous)
             count += 1
         # Discover at most one hundred source obligations per pass and save the continuation cursor.
         cursor_state.save_discovery(sources[-1] if len(sources) == 100 else '',kind='intake')
