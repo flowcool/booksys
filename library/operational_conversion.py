@@ -1,7 +1,6 @@
-"""Explicit schema-1 to schema-2 conversion with all Booksys writers stopped.
+"""Explicit operational conversions with all Booksys writers stopped.
 
-No network/native/media calls. One transaction retains all original columns and
-raw evidence; the final marker is selected only after a complete audit.
+No network/native/media calls. The final marker is selected after a complete audit.
 """
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ from library.codec import decode, encode
 from library.operational_fields import FIELDS, KEYS, values, schema, sync, records, entity_columns, entity_record, at
 from library.postgres import Database, DeadlineConnection
 from library.primitives import LibraryError
+from library.reader_identity import backfill as backfill_reader_identity
 from library.versioned import TABLES, install_in
 
 CHILDREN = ('asset_destinations','origin_destinations','asset_metadata','asset_admission',
@@ -154,6 +154,8 @@ def main() -> None:
     parser.add_argument('--writers-stopped',action='store_true',required=True)
     parser.add_argument('--seconds',type=int,default=600)
     parser.add_argument('--report',type=Path,required=True)
+    parser.add_argument('--reader-identity', action='store_true',
+                        help='backfill the additive reader identity column on schema 2')
     args=parser.parse_args()
     if not Database._private(args.dsn_file) or args.seconds<=0:
         raise LibraryError('Use an owned private credential file and a positive deadline')
@@ -163,12 +165,18 @@ def main() -> None:
     # descriptor open so a parent-directory permission change cannot lose the result.
     descriptor=os.open(args.report,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(descriptor,'w') as output:
-        json.dump({'status':'conversion_started','schema':args.schema,'authority':args.authority},output)
+        json.dump({'status':'conversion_started','schema':args.schema,'authority':args.authority,
+                   'reader_identity':args.reader_identity},output)
         output.write('\n'); output.flush(); os.fsync(output.fileno())
-        result=convert(Database(args.dsn_file.read_text().strip(),args.schema),authority=args.authority,seconds=args.seconds)
+        database=Database(args.dsn_file.read_text().strip(),args.schema)
+        conversion=backfill_reader_identity if args.reader_identity else convert
+        result=conversion(database,authority=args.authority,seconds=args.seconds)
         output.seek(0); output.truncate()
         json.dump(result,output,indent=2); output.write('\n'); output.flush(); os.fsync(output.fileno())
-    print('Schema 2 committed; original values and evidence unchanged; forward recovery only after new writes')
+    if args.reader_identity:
+        print(f"Reader identity verified for {result['assets_checked']} assets; schema version remains 2")
+    else:
+        print('Schema 2 committed; original values and evidence unchanged; forward recovery only after new writes')
 
 
 if __name__=='__main__':
