@@ -110,7 +110,8 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
                 external = parent['source'].startswith('external:')
                 parent_path = (external_source_path(parent) if external
                                else reception_path(reception, str(relative.parent), relative.name))
-                if (parent.get('availability') not in ('bundle', 'package_missing')
+                allowed_states = ('bundle', 'package_missing') if external else ('bundle', 'package_missing', 'rejected')
+                if (parent.get('availability') not in allowed_states
                         or parent.get('sha256') != origin['parent_sha256']
                         or not _source_matches(parent_path, parent.get('fingerprint', []),
                                                origin['parent_sha256'], allow_missing=not external)):
@@ -119,10 +120,16 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
                 directory = bundle_inputs(store.directory) / str(origin['parent_sha256'])
                 manifest = verify_directory(directory, origin['parent_sha256'])
                 verify_source_parts(reception, parent, manifest, allow_missing=not external)
-                if not same_members(parent.get('bundle', {}).get('members'), manifest['members']):
+                bundle = parent.get('bundle', {})
+                if not external and isinstance(bundle, dict) and 'members' not in bundle:
+                    # Legacy intake could drop the parent list. The child record still anchors the selected member.
+                    if manifest.get('status') != 'extracted':
+                        raise LibraryError('Invalid retained bundle manifest')
+                elif not isinstance(bundle, dict) or not same_members(bundle.get('members'), manifest['members']):
                     raise LibraryError('Retained bundle manifest changed from canonical parent')
                 member = next((item for item in manifest['members'] if item['member'] == origin['member']), None)
                 if (member is None or member['kind'] != 'comic' or member['sha256'] != asset_id
+                        or origin.get('member_sha256') != asset_id
                         or member['size'] != origin['size']
                         or origin['path'] != str(Path('bundle-inputs') / origin['parent_sha256'] / member['file'])):
                     raise LibraryError('Derived bundle provenance changed')

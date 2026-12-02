@@ -141,6 +141,111 @@ class BundleTests(unittest.TestCase):
                 resolve_asset(store, reception, state, asset)
 
 
+    def test_intake_keeps_bundle_provenance_after_rejection_and_package_loss(self):
+        from library.origins import resolve_asset
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reception, source, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
+            store = create_catalog(self, root / 'state')
+            work = root / 'decoder-work'
+            work.mkdir()
+            with patch('library.decode.WORK_ROOT', str(work)):
+                state = receive(store, reception, captured, journal, queue, stable_seconds=0)
+                asset, = state['assets']
+                child = state['origins'][state['assets'][asset]['origins'][0]]
+                parent_id = child['parent_origin']
+                parent = state['origins'][parent_id]
+
+                source.write_bytes(b'replaced archive')
+                receive(store, reception, captured, journal, queue, stable_seconds=0)
+                rejected = store.get('origins', parent_id)
+                self.assertEqual(rejected['availability'], 'rejected')
+                self.assertEqual(rejected['reason'], 'Bundle parent changed after retention')
+                self.assertEqual(rejected['bundle'], parent['bundle'])
+                self.assertEqual(rejected['fingerprint'], parent['fingerprint'])
+                self.assertEqual(rejected['sha256'], child['parent_sha256'])
+                with self.assertRaisesRegex(LibraryError, 'Bundle parent changed or unavailable'):
+                    resolve_asset(store, reception, store.working_set('admit', {'assets': [asset]}), asset)
+
+                source.unlink()
+                receive(store, reception, captured, journal, queue, stable_seconds=0)
+                missing = store.get('origins', parent_id)
+                self.assertEqual(missing['availability'], 'missing')
+                self.assertEqual(missing['bundle'], parent['bundle'])
+
+                receive(store, reception, captured, journal, [], stable_seconds=0)
+                retired = store.get('origins', parent_id)
+                self.assertEqual(retired['availability'], 'package_missing')
+                self.assertEqual(retired['bundle'], parent['bundle'])
+                self.assertEqual(retired['sha256'], child['parent_sha256'])
+
+    def test_legacy_parent_without_bundle_recovers_only_a_verified_member(self):
+        import yaml
+        from library.evidence_stage import read_asset
+        from library.file_evidence import VisionReader
+        from library.origins import resolve_asset
+        from library.primitives import atomic_yaml
+        from library.stage_model import METHODS, Obligation
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reception, source, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
+            store = create_catalog(self, root / 'state')
+            work = root / 'decoder-work'
+            work.mkdir()
+            with patch('library.decode.WORK_ROOT', str(work)):
+                state = receive(store, reception, captured, journal, queue, stable_seconds=0)
+                asset, = state['assets']
+                child_id, = state['assets'][asset]['origins']
+                child = state['origins'][child_id]
+                parent_id = child['parent_origin']
+                parent = state['origins'][parent_id]
+                del parent['bundle'], parent['fingerprint']
+                source.unlink()
+
+                path = store.directory / child['path']
+                manifest_path = path.with_name('manifest.yaml')
+                manifest = yaml.safe_load(manifest_path.read_text())
+                manifest['policy'] = 'comic-bundle-2'
+                atomic_yaml(manifest_path, manifest)
+                for availability in ('package_missing', 'rejected'):
+                    with self.subTest(availability=availability):
+                        parent['availability'] = availability
+                        store.save(state, expected=state['revision'])
+                        state = store.working_set('admit', {'assets': [asset]})
+                        parent = state['origins'][parent_id]
+                        self.assertEqual(resolve_asset(store, reception, state, asset).read_bytes(), comic())
+                        pending = Obligation('evidence', asset, 'fixture', METHODS['evidence'])
+                        with patch.dict(state['assets'][asset], work_result={'status': 'identified'}):
+                            _, evidence = read_asset(store, reception, state, pending, VisionReader(work, key=''),
+                                                     work, diagnostic={})
+                        self.assertEqual(evidence['status'], 'ready')
+                        self.assertNotIn('bundle', store.get('origins', parent_id))
+
+                state['origins'][child_id]['size'] += 1
+                with self.assertRaisesRegex(LibraryError, 'Derived bundle provenance changed'):
+                    resolve_asset(store, reception, state, asset)
+                state['origins'][child_id]['size'] -= 1
+
+                member, = manifest['members']
+                atomic_yaml(manifest_path, {**manifest, 'members': [{**member, 'sha256': '0' * 64}]})
+                with self.assertRaisesRegex(LibraryError, 'Derived bundle provenance changed'):
+                    resolve_asset(store, reception, state, asset)
+                atomic_yaml(manifest_path, {**manifest, 'parent_sha256': '0' * 64})
+                with self.assertRaisesRegex(LibraryError, 'Invalid retained bundle manifest'):
+                    resolve_asset(store, reception, state, asset)
+                atomic_yaml(manifest_path, {**manifest, 'status': 'pending'})
+                with self.assertRaisesRegex(LibraryError, 'Invalid retained bundle manifest'):
+                    resolve_asset(store, reception, state, asset)
+                atomic_yaml(manifest_path, manifest)
+
+                stamp = path.stat()
+                path.write_bytes(b'\0' * stamp.st_size)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                with self.assertRaisesRegex(LibraryError, 'Origin bytes changed'):
+                    resolve_asset(store, reception, state, asset)
+
     def test_retained_bundle_accepts_member_order_only(self):
         from library.origins import resolve_asset
 

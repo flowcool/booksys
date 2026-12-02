@@ -464,6 +464,12 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                 previous_hash = state['origins'].get(oid, {}).get('sha256')
                 if previous_hash:
                     origin['sha256'] = previous_hash
+            canonical = state['origins'].get(oid, {})
+            if canonical.get('bundle'):
+                # This observation concerns the source archive. Children still link to the retained bundle.
+                origin = {**canonical, **origin, 'path': canonical['path'], 'sha256': canonical['sha256']}
+                if 'fingerprint' in canonical:
+                    origin['fingerprint'] = canonical['fingerprint']
             state['origins'][oid] = origin
             save()
     for origin in state['origins'].values():
