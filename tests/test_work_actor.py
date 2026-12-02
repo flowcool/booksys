@@ -56,6 +56,9 @@ class WorkActorTests(unittest.TestCase):
         actor = self.actor(execute)
         self.assertEqual(actor.step(now=T0), 'defer')
         self.assertEqual(self.state('intake', 'source'), 'waiting')
+        with self.store._database.connection() as db:
+            error = db.execute("SELECT last_error FROM work_items WHERE stage='intake' AND item='source'").fetchone()[0]
+        self.assertEqual(error, 'remote_rate_limited exception_type=Deferred Remote rate limited')
         self.assertIsNone(self.work.claim('intake', 'next', now=due - timedelta(seconds=1)))
         item = self.work.claim('intake', 'next', now=due)
         self.assertEqual(item.attempts, 1)
@@ -84,6 +87,32 @@ class WorkActorTests(unittest.TestCase):
         self.assertEqual(failures[0]['refs'], [{'kind': 'source', 'id': 'synthetic-source'}])
         self.assertEqual(failures[0]['request_id'], failures[1]['request_id'])
         self.assertEqual([value['attempt'] for value in failures], [1, 1])
+
+    def test_evidence_exception_keeps_type_and_filtered_message_at_attempt_limit(self):
+        from unittest.mock import patch
+        from booksys_core.diagnostics import event
+        from booksys_core.errors import ResultInputsChanged
+
+        def execute(task, now):
+            raise ResultInputsChanged('Evidence result conflicts with current input {"api_key": "CANARY"}')
+
+        self.work.max_attempts['evidence'] = 1
+        self.work.add('evidence', 'asset', input_rev='r', method='m', now=T0)
+        events = []
+        with patch('booksys_core.diagnostics._default') as sink:
+            sink.emit.side_effect = lambda value: events.append(event(**value)) or True
+            self.assertEqual(self.actor(execute, queue='evidence').step(now=T0), 'retry')
+        failed = [value for value in events if value['code'] == 'failed']
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]['task_state'], 'failed')
+        self.assertEqual(failed[0]['reason'], 'inputs_changed')
+        self.assertEqual(failed[0]['exception_type'], 'ResultInputsChanged')
+        self.assertEqual(failed[0]['message'], 'Evidence result conflicts with current input {[private field]}')
+        with self.store._database.connection() as db:
+            error = db.execute("SELECT last_error FROM work_items WHERE stage='evidence' AND item='asset'").fetchone()[0]
+        self.assertIn('inputs_changed exception_type=ResultInputsChanged', error)
+        self.assertIn(failed[0]['message'], error)
+        self.assertNotIn('CANARY', error)
 
 
 

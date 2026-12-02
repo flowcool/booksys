@@ -236,9 +236,9 @@ class WorkItems:
     def done(self, item: Item, *, detail: str = '', now: datetime | None = None) -> bool:
         return self._finish(item, 'done', detail=detail or 'done', now=now)
 
-    def wait(self, item: Item, reason: str, until: datetime, *, now: datetime | None = None) -> bool:
+    def wait(self, item: Item, reason: str, until: datetime, *, now: datetime | None = None, error: str = '') -> bool:
         """A prerequisite is missing. No attempt is consumed; the oldest-first order is kept."""
-        return self._finish(item, 'waiting', detail=reason, now=now, reason=reason, next_at=until, refund=True)
+        return self._finish(item, 'waiting', detail=reason, now=now, error=error, reason=reason, next_at=until, refund=True)
 
     def retry(self, item: Item, error: str, delay: timedelta, *, now: datetime | None = None) -> bool:
         """The step failed. Retry later, or fail for good at the stage limit."""

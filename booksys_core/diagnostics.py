@@ -29,10 +29,13 @@ REASONS = frozenset(('none', 'unknown', 'browser_busy', 'remote_rate_limited', '
     'domain_prerequisites', 'source_policy_changed', 'nas_unavailable', 'conflict_wait',
     'blocked_capacity', 'external_capacity_unknown', 'output_capacity', 'older_waiter',
     'queue_snapshot_unavailable', 'native_package_unavailable', 'routing_prerequisites',
-    'retirement_prerequisites', 'native_prerequisites_unavailable', 'reconciliation_required'))
+    'retirement_prerequisites', 'native_prerequisites_unavailable', 'reconciliation_required',
+    'batch_pending', 'batch_unavailable', 'reader_unavailable', 'evidence_pending', 'intake_pending',
+    'step_failed', 'step_deferred', 'fiche_incomplete'))
 REF_KINDS = ('source', 'package', 'file', 'origin', 'asset', 'decision', 'operation', 'task')
 ERRORS = frozenset(('TimeoutError', 'OSError', 'ValueError', 'TypeError', 'KeyError', 'LibraryError',
-                   'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired'))
+                   'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired',
+                   'BudgetWait', 'LibraryLockBusy', 'ResultInputsChanged', 'TelegramSourceUnavailable'))
 FIELDS = frozenset(('schema', 'event_id', 'at', 'service', 'stage', 'code', 'level', 'reason', 'cycle_id',
     'request_id', 'operation_id', 'refs', 'title', 'duration_ms', 'wait_ms', 'attempt', 'repeat_count',
     'dropped_count', 'next_attempt', 'exception_type', 'message', 'cause_type', 'detail', 'stack', 'measurements', 'queue', 'outcome', 'rejected_count', 'dependency', 'http_status', 'task_state'))
@@ -67,9 +70,9 @@ _message_paths = re.compile(
     r"'(?:/|[A-Za-z]:[\\/])[^']*'|\"(?:/|[A-Za-z]:[\\/])[^\"]*\"|"
     r"(?<![\w/])(?:/|[A-Za-z]:[\\/])[^\s'\"<>,;)\]}]*")
 _message_secrets = re.compile(
-    r'(?i)(?:authorization\s*:\s*(?:(?:bearer|basic)\s+)?|bearer\s+|'
-    r'(?:password|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|secret)\s*[:=]\s*)'
-    r"(?:'[^']*'|\"[^\"]*\"|[^\s,;]+)")
+    r"""(?i)(?:["']?authorization["']?\s*:\s*(?:(?:bearer|basic)\s+)?|bearer\s+|"""
+    r"""["']?(?:password|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|secret)["']?\s*[:=]\s*)"""
+    r"""(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s,;]+)""")
 
 
 def _exception_message(value: str) -> str:
@@ -199,23 +202,38 @@ def provider_diagnostic(events: list[dict[str, Any]], *, deferred: bool = False)
 
 def diagnostic_fields(value: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    if value.get('reason') in REASONS:
+    if type(value.get('reason')) is str and value['reason'] in REASONS:
         result['reason'] = value['reason']
     if value.get('dependency') in ('bdnex', 'www.bedetheque.com', 'catalogue.bnf.fr', 'openlibrary.org'):
         result['dependency'] = value['dependency']
     status = value.get('http_status')
     if type(status) is int and 100 <= status <= 599:
         result['http_status'] = status
-    if value.get('exception_type') in ERRORS:
+    if type(value.get('exception_type')) is str and value['exception_type'] in ERRORS:
         result['exception_type'] = value['exception_type']
-    if type(value.get('detail')) is str:
-        result['detail'] = _exception_message(value['detail'])
+    for key in ('detail', 'message'):
+        if type(value.get(key)) is str:
+            result[key] = _exception_message(value[key])
     return result
+
+
+def work_diagnostic(value: dict[str, Any], *, deferred: bool = False) -> dict[str, Any]:
+    """Make every non-successful work outcome readable in the event and the queue."""
+    fields = diagnostic_fields(value)
+    if fields.get('reason') in (None, 'none', 'unknown'):
+        fields['reason'] = 'step_deferred' if deferred else 'step_failed'
+    if not fields.get('message'):
+        fields['message'] = fields.get('detail') or fields['reason'].replace('_', ' ').capitalize()
+    return fields
 
 
 def diagnostic_text(value: dict[str, Any]) -> str:
     fields = diagnostic_fields(value)
-    return ' '.join([str(fields.pop('reason', 'unknown'))] + [f'{key}={item}' for key, item in fields.items()])[:200]
+    reason = fields.pop('reason', 'unknown')
+    message = fields.pop('message', '')
+    if message:
+        fields.pop('detail', None)
+    return ' '.join([reason] + [f'{key}={item}' for key, item in fields.items()] + ([message] if message else []))[:200]
 
 
 def severity(reason: str, code: str) -> str:
@@ -455,7 +473,6 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
                 and 1 <= tb.tb_lineno <= 1000000):
             stack.append({'module': module, 'function': function, 'line': tb.tb_lineno})
         tb = tb.tb_next
-    from booksys_core.errors import ResultInputsChanged
     details: dict[str, Any] = {'reason': reason, 'exception_type': kind if kind in ERRORS else 'Exception', 'stack': stack[-32:]}
     if reason == 'unexpected_exception':
         details['message'] = _exception_message(str(exc))
@@ -464,7 +481,7 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
         cause_kind = type(cause).__name__ if cause is not None else None
         details['cause_type'] = cause_kind if cause_kind is None or cause_kind in ERRORS else 'Exception'
     if isinstance(exc, ResultInputsChanged):
-        details['detail'] = safe_text(str(exc), 300)
+        details['detail'] = _exception_message(str(exc))
     return details
 
 
