@@ -2,6 +2,7 @@ name: Validate
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -55,6 +56,11 @@ jobs:
     if: needs.scope.outputs.worker == 'true' || needs.scope.outputs.library == 'true' || needs.scope.outputs.byparr == 'true' || needs.scope.outputs.bdnex == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: offline-tests (${{ matrix.shard }})
     env:
       PSYCOPG_IMPL: c
       CC: gcc
@@ -88,7 +94,7 @@ jobs:
             --output "$french_ocr"
           printf '%s  %s\n' ff68830b29c4bc8e66964221fa00a6cbe0efad7003794a44ff697e59e645fce9 "$french_ocr" | sha256sum --check --status
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc libpq-dev bubblewrap unrar tesseract-ocr tesseract-ocr-eng poppler-utils fonts-dejavu-core nodejs
+          sudo apt-get install -y --no-install-recommends gcc libpq-dev bubblewrap unrar tesseract-ocr tesseract-ocr-eng poppler-utils fonts-dejavu-core
           sudo dpkg --install "$french_ocr"
           for tool in bwrap unrar tesseract pdftoppm node; do command -v "$tool"; done
       - name: Configure isolated test prerequisites on the ephemeral runner
@@ -108,9 +114,12 @@ jobs:
           install -m 600 /dev/null "$RUNNER_TEMP/booksys-test.dsn"
           printf '%s\n' 'host=127.0.0.1 port=5432 dbname=booksys_ci user=postgres' > "$RUNNER_TEMP/booksys-test.dsn"
           echo "BOOKSYS_TEST_PG_DSN_FILE=$RUNNER_TEMP/booksys-test.dsn" >> "$GITHUB_ENV"
-      - name: Run the complete offline suite
-        run: uv run --no-sync python -m unittest discover -s tests -v
+      - name: Run the offline test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: uv run --no-sync python -m ops.ci_offline_tests "$SHARD"
       - name: Run existing type checks
+        if: matrix.shard == 1
         run: uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
   worker-image:
     needs: scope

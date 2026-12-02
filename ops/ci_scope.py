@@ -23,6 +23,10 @@ def changed_paths(event_name: str, event: dict[str, Any]) -> list[str] | None:
         elif event_name == "push":
             base, head = event["before"], event["after"]
             separator = ".."
+        elif event_name == "merge_group":
+            group = event["merge_group"]
+            base, head = group["base_sha"], group["head_sha"]
+            separator = ".."
         else:
             return None
         if not all(isinstance(x, str) and SHA.fullmatch(x) and set(x) != {"0"} for x in (base, head)):
@@ -70,7 +74,7 @@ def scope(paths: list[str] | None) -> dict[str, bool]:
 
 
 def needs_source_inventory(event_name: str, paths: list[str] | None) -> bool:
-    if event_name != "pull_request":
+    if event_name not in ("pull_request", "merge_group"):
         return False
     if paths is None:
         return True

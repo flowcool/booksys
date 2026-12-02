@@ -13,13 +13,18 @@ suite, but run workflow/security policy checks and generic Compose validation.
 A failed scope calculation selects all slices. A failed scope job fails the aggregate.
 Weekly and manual validation run all slices and publish nothing.
 
+Merge queue checks use the same required check names on the merge group commit.
+`.github/rulesets/main.json` describes the target ruleset for a repository that
+supports merge queues. GitHub requires an organization-owned repository.
+
 `ops/ci_scope.py` compares complete local Git ranges. PRs use the merge base and
 both PR SHAs, not a paginated file API. Renames include old and new paths. Shared
 modules, CI files, locks and unknown paths select every slice. Library modules
 select both application and library images. Byparr-only files select its image.
-Any selected slice runs the complete offline
-suite once. Each selected image uses the common exact-artifact probe/scan workflow.
-The suite installs native archive/PDF tools and Node explicitly. The existing
+Any selected slice runs the complete offline suite across three parallel module
+groups. New test modules go in group 3 until the next rebalance. Each selected
+image uses the common exact-artifact probe/scan workflow. The suite installs native
+archive/PDF tools and uses Node from the runner image. The existing
 core and library type checks run on Python 3.14, the current runtime interpreter.
 The declared source compatibility remains >=3.11. The suite uses a pinned,
 temporary PostgreSQL 18.6 service and a private synthetic DSN file. It cannot
