@@ -1,24 +1,26 @@
 """One retryable evidence obligation per hash and reader method."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import tempfile
 from typing import Any
 
-from booksys_core.diagnostics import exception_details
+from booksys_core.diagnostics import emit, exception_details
 from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
 from library.decode import run
-from library.file_evidence import (VisionReader, configured_model, has_barcode_isbn,
+from library.file_evidence import (VisionReader, configured_key, configured_model, has_barcode_isbn,
                                   image_digest, printed_evidence, vision_payload)
 from library.file_pages import BARCODE_METHOD
-from library.mistral_batch import Batch, FILL_SECONDS, POLL_SECONDS, RETRY_SECONDS
+from library.mistral_batch import Batch, RETRY_SECONDS
 from library.origins import resolve_asset
 from library.primitives import LibraryError, digest, lock
 from library.readers import scan_barcodes
 from library.stage_model import Obligation, METHODS, StepResult, Task
+from library.store import Store
+from library.work_items import Item, WorkItems
 from library.work_stages import work_stages
 
 
@@ -169,46 +171,79 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
                       successors=successors)
 
 
-def execute_batch(catalog: Catalog, reception: Path, state: dict[str, Any], pending: Obligation,
-                  reader: VisionReader, scratch: Path, now: datetime) -> StepResult:
-    asset_id = pending.entity
+def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
+    assets: dict[str, dict[str, Any]] | None = None
 
-    def needed(key: str, entry: dict[str, Any], receipt: str) -> bool:
-        current = catalog.backend().get('assets', key, media=False)
+    def needed(key: str, entry: dict[str, Any]) -> bool:
+        nonlocal assets
+        if assets is None:
+            assets = store.get_many('assets', batch.members, media=False)
+        current = assets.get(key)
         if current is None or accepted_identity(current) or has_barcode_isbn(current_barcode(current, key)):
             return False
         due = obligation(current, key, now)
-        return bool(due and due.source == 'backfill' and entry['revision'] == revision(key, reader.model)
-                    and (not receipt or current.get('file_evidence', {}).get('batch_receipt') != receipt))
+        return bool(due and due.source == 'backfill' and entry['revision'] == revision(key, batch.model))
 
-    with lock(catalog.directory / 'mistral-batch.lock'):
-        batch = Batch(catalog.directory / 'mistral-batch.json', reader.model, reader.key, now.timestamp())
-        batch.advance(needed)
-        member = batch.member(asset_id)
-        if member is not None:
-            if batch.finished:
-                result = {key: value for key, value in member.items() if key != 'barcode'}
-                result['batch_receipt'] = batch.receipt
-                delay = RETRY_SECONDS if result['status'] != 'ready' else 0
-                current = current_barcode(state['assets'][asset_id], asset_id)
-                barcode = max((current, member['barcode']), key=lambda value: value.get('scanned_at', ''))
-                return complete(catalog, state, pending, now, barcode, result, delay=delay,
-                                diagnostic=batch_diagnostic(result['status'], batch.receipt) if delay else None)
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic=batch_diagnostic('batch_pending', batch.receipt))
-        if not batch.can_add:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic=batch_diagnostic('batch_pending', batch.receipt))
-        pages: list[dict[str, Any]] = []
-        diagnostic: dict[str, Any] = {}
-        barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic, pages=pages)
-        if not pages:
-            return complete(catalog, state, pending, now, barcode, result,
-                            delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0,
-                            diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
-        batch.add(asset_id, {**result, 'barcode': barcode, 'pages': pages})
-        return complete(catalog, state, pending, now, barcode, {**result, 'status': 'batch_pending'},
-                        delay=FILL_SECONDS, diagnostic=batch_diagnostic('batch_pending', batch.receipt))
+    if batch.finished:
+        keys = batch.members
+        assets = store.get_many('assets', keys, media=False)
+        missing = set(keys) - assets.keys()
+        if missing:
+            emit(service='library', stage='local', code='degraded', reason='batch_unavailable',
+                 message=f'Mistral batch {batch.receipt} has {len(missing)} removed assets')
+        batch.acknowledge(missing | {key for key, asset in assets.items()
+                          if (asset.get('file_evidence', {}).get('batch_receipt') == batch.receipt
+                              or batch.receipt in asset.get('file_evidence_batch_history', {}))})
+    batch.advance(needed)
+
+
+def claim(store: Store, work: WorkItems, worker: str, now: datetime) -> Item | None:
+    with lock(store.directory / 'mistral-batch.lock'):
+        batch = Batch(store.directory / 'mistral-batch.json', configured_model(), configured_key(), now.timestamp())
+        advance_batch(store, batch, now)
+        return work.claim('evidence', worker, now=now, batch_phase=batch.phase, batch_members=batch.members)
+
+
+def execute_batch(catalog: Catalog, reception: Path, state: dict[str, Any], pending: Obligation,
+                  reader: VisionReader, scratch: Path, now: datetime, batch: Batch) -> StepResult:
+    asset_id = pending.entity
+    if batch.member(asset_id) is not None or not batch.can_add:
+        return StepResult('defer', due_at=datetime.fromtimestamp(max(batch.next_at, now.timestamp()), timezone.utc),
+                          diagnostic=batch_diagnostic('batch_pending', batch.receipt))
+    pages: list[dict[str, Any]] = []
+    diagnostic: dict[str, Any] = {}
+    barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic, pages=pages)
+    if not pages:
+        return complete(catalog, state, pending, now, barcode, result,
+                        delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0,
+                        diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
+    if not batch.add(asset_id, {**result, 'barcode': barcode, 'pages': pages}):
+        return StepResult('defer', due_at=now, diagnostic=batch_diagnostic('batch_pending', batch.receipt))
+    return complete(catalog, state, pending, now, barcode, {**result, 'status': 'batch_pending'},
+                    delay=max(1, int(batch.next_at - now.timestamp())),
+                    diagnostic=batch_diagnostic('batch_pending', batch.receipt))
+
+
+def finish_member(catalog: Catalog, state: dict[str, Any], task: Task, pending: Obligation | None,
+                  now: datetime, batch: Batch, member: dict[str, Any]) -> StepResult:
+    result = {key: value for key, value in member.items() if key != 'barcode'}
+    result.update(batch_receipt=batch.receipt)
+    asset = state['assets'][task.entity]
+    prior = asset.get('file_evidence', {})
+    if (prior.get('batch_receipt') == batch.receipt
+            or batch.receipt in asset.get('file_evidence_batch_history', {})):
+        return StepResult('defer', due_at=now) if pending else StepResult()
+    if result['revision'] != revision(task.entity):
+        # A submitted job belongs to its original method even if the configured model changed.
+        asset.setdefault('file_evidence_batch_history', {})[batch.receipt] = result
+        return StepResult('defer' if pending else 'done', due_at=now, prepared=catalog.prepare(state))
+
+    current = current_barcode(asset, task.entity)
+    barcode = max((current, member['barcode']), key=lambda value: value.get('scanned_at', ''))
+    delay = RETRY_SECONDS if result['status'] != 'ready' else 0
+    target = pending or Obligation('evidence', task.entity, task.input_revision, task.method, source=task.source)
+    return complete(catalog, state, target, now, barcode, result, delay=delay,
+                    diagnostic=batch_diagnostic(result['status'], batch.receipt) if delay else None)
 
 
 def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> StepResult:
@@ -219,8 +254,6 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     if asset is None:
         return StepResult()
     pending = obligation(asset, task.entity, now)
-    if pending is None or pending.input_revision != task.input_revision:
-        return StepResult()
 
     def verify_unresolved() -> None:
         current = catalog.backend().get('assets', task.entity, media=False)
@@ -229,8 +262,15 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
 
     reader = VisionReader(catalog.directory, before_request=verify_unresolved)
     scratch = Path(WORK_ROOT)
-    if pending.source == 'backfill':
-        return execute_batch(catalog, reception, state, pending, reader, scratch, now)
+    with lock(catalog.directory / 'mistral-batch.lock'):
+        batch = Batch(catalog.directory / 'mistral-batch.json', reader.model, reader.key, now.timestamp())
+        # A paid result still belongs to the asset when the queue route changes.
+        if batch.finished and (member := batch.member(task.entity)) is not None:
+            return finish_member(catalog, state, task, pending, now, batch, member)
+        if pending is None or pending.input_revision != task.input_revision:
+            return StepResult()
+        if pending.source == 'backfill':
+            return execute_batch(catalog, reception, state, pending, reader, scratch, now, batch)
     diagnostic: dict[str, Any] = {}
     barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic)
     return complete(catalog, state, pending, now, barcode, result,

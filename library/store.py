@@ -292,6 +292,13 @@ class Store:
             row = db.execute(f'SELECT {entity_columns(kind)} FROM {kind} WHERE id=%s', (ident,)).fetchone()
             return self.restore(row[0], media=media,typed=(kind,row[1:])) if row else None
 
+    def get_many(self, kind: str, ids: list[str], *, media: bool = True) -> dict[str, dict[str, Any]]:
+        self._kind(kind)
+        with self._database.connection() as db:
+            self.verify(db)
+            rows = db.execute(f'SELECT id,{entity_columns(kind)} FROM {kind} WHERE id=ANY(%s)', (ids,))
+            return {row[0]: self.restore(row[1], media=media, typed=(kind, row[2:])) for row in rows}
+
     def ids(self, kind: str) -> list[str]:
         self._kind(kind)
         with self._database.connection() as db:
