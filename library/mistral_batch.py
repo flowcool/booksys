@@ -15,7 +15,7 @@ from library.locking import effect_guard
 
 MAX_ASSETS = 64
 MAX_INPUT_BYTES = 48 * 1024**2
-FILL_SECONDS = 120
+FILL_SECONDS = 30 * 60  # Serial page reads can take a minute per asset.
 POLL_SECONDS = 60
 RETRY_SECONDS = 300
 JOB_SECONDS = 25 * 3600  # Provider timeout is 24 hours. Allow one hour for readback.
