@@ -1,5 +1,6 @@
 from postgres_fixture import create_catalog
 import io
+import os
 import tempfile
 import unittest
 import zipfile
@@ -86,7 +87,11 @@ class BundleTests(unittest.TestCase):
             self.assertFalse(state['assets'])
 
     def test_retained_bundle_survives_native_package_absence_without_weakening_source_proof(self):
+        from library.evidence_stage import read_asset
+        from library.file_evidence import VisionReader
         from library.origins import resolve_asset
+        from library.stage_model import METHODS, Obligation
+
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             reception, parent, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
@@ -110,10 +115,105 @@ class BundleTests(unittest.TestCase):
             for missing_queue in ([], [{'pid': 1, 'name': 'reused'}]):
                 received = receive(store, reception, captured, journal, missing_queue)
                 self.assertEqual(received['origins'][parent_id]['availability'], 'multipart_member')
+            state = received
             state['origins'][parent_id]['availability'] = 'package_missing'
             original = parent.read_bytes()
             parent.write_bytes(original + b'changed')
             with self.assertRaisesRegex(LibraryError, 'Bundle parent changed or unavailable'):
+                resolve_asset(store, reception, state, asset)
+            parent.unlink()
+            store.save(state, expected=state['revision'])
+            state = store.working_set('admit', {'assets': [asset]})
+            path = resolve_asset(store, reception, state, asset)
+            self.assertEqual(path.read_bytes(), comic())
+            state['assets'][asset]['work_result'] = {'status': 'identified'}
+            pending = Obligation('evidence', asset, 'fixture', METHODS['evidence'])
+            with patch('library.decode.WORK_ROOT', str(work)):
+                _, evidence = read_asset(store, reception, state, pending, VisionReader(work, key=''),
+                                         work, diagnostic={})
+            self.assertEqual(evidence['status'], 'ready')
+
+            # A same-size edit with an older mtime still fails the byte hash.
+            stamp = path.stat()
+            path.write_bytes(b'\0' * stamp.st_size)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            with self.assertRaisesRegex(LibraryError, 'Origin bytes changed'):
+                resolve_asset(store, reception, state, asset)
+
+
+    def test_retained_bundle_accepts_member_order_only(self):
+        from library.origins import resolve_asset
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reception, _, captured, journal, queue = inputs(
+                root, [('valid.cbz', comic()), ('ComicInfo.xml', b'<ComicInfo/>')])
+            store = create_catalog(self, root / 'state')
+            work = root / 'decoder-work'
+            work.mkdir()
+            with patch('library.decode.WORK_ROOT', str(work)):
+                state = receive(store, reception, captured, journal, queue, stable_seconds=0)
+                asset, = state['assets']
+                child = state['origins'][state['assets'][asset]['origins'][0]]
+                parent = state['origins'][child['parent_origin']]
+                parent['bundle']['members'].reverse()
+                store.save(state, expected=state['revision'])
+                reloaded = store.working_set('admit', {'assets': [asset]})
+                self.assertEqual(resolve_asset(store, reception, reloaded, asset).read_bytes(), comic())
+
+                state = receive(store, reception, captured, journal, queue, stable_seconds=0)
+                self.assertEqual(state['origins'][child['parent_origin']]['availability'], 'bundle')
+                state['origins'][child['parent_origin']]['bundle']['members'][0]['sha256'] = '0' * 64
+                with self.assertRaisesRegex(LibraryError, 'Retained bundle manifest changed from canonical parent'):
+                    resolve_asset(store, reception, state, asset)
+
+
+    def test_retained_multipart_bundle_needs_the_complete_set_proof_after_sources_disappear(self):
+        import yaml
+        from library.origins import resolve_asset
+        from library.primitives import atomic_yaml, digest
+        from library.readers import fingerprint, sha256
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reception, source, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
+            store = create_catalog(self, root / 'state')
+            work = root / 'decoder-work'
+            work.mkdir()
+            with patch('library.decode.WORK_ROOT', str(work)):
+                state = receive(store, reception, captured, journal, queue, stable_seconds=0)
+            asset, = state['assets']
+            child = state['origins'][state['assets'][asset]['origins'][0]]
+            parent = state['origins'][child['parent_origin']]
+            path = store.directory / child['path']
+
+            first = source.rename(reception / 'fixture.part1.rar')
+            second = reception / 'fixture.part2.rar'
+            second.write_bytes(b'fixture volume 2')
+            # Use synthetic volumes with the multipart proof normally recorded by intake.
+            parts = [{'fid': fid, 'path': part.name, 'sha256': sha256(part),
+                      'fingerprint': list(fingerprint(part))} for fid, part in enumerate((first, second), 1)]
+            expected = [{'name': part['path'], 'sha256': part['sha256'],
+                         'size': part['fingerprint'][2]} for part in parts]
+            parent.update(path=first.name, fingerprint=parts[0]['fingerprint'], source_parts=parts,
+                          source_set_sha256=digest(expected), availability='package_missing')
+            manifest_path = path.with_name('manifest.yaml')
+            manifest = yaml.safe_load(manifest_path.read_text())
+            manifest.update(source_parts=expected, volume_end_verified=True)
+            atomic_yaml(manifest_path, manifest)
+            store.save(state, expected=state['revision'])
+            state = store.working_set('admit', {'assets': [asset]})
+
+            first.unlink()
+            self.assertEqual(resolve_asset(store, reception, state, asset), path)
+            second.write_bytes(b'replaced volume')
+            with self.assertRaisesRegex(LibraryError, 'Multipart source part changed'):
+                resolve_asset(store, reception, state, asset)
+            second.unlink()
+            self.assertEqual(resolve_asset(store, reception, state, asset), path)
+            manifest['volume_end_verified'] = False
+            atomic_yaml(manifest_path, manifest)
+            with self.assertRaisesRegex(LibraryError, 'Multipart container-end proof is missing'):
                 resolve_asset(store, reception, state, asset)
 
 
