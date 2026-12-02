@@ -63,6 +63,33 @@ def validate_history(value: dict[str,Any]) -> dict[str,Any]:
     return dict(value)
 
 
+def intake_packages(observed: dict[int, dict[str, Any]], source: str, submission: dict[str, Any],
+                    retirement: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Resolve the source's intake inputs before using a PID from the observation."""
+    pid = submission.get('package_id')
+    name = submission.get('name')
+    retired_submission = retirement.get('submission', {})
+    retained = retirement.get('packages', {})
+    primary = retained.get(str(pid), {})
+    if (retirement.get('phase') == 'retired' and retirement.get('source') == source
+            and retired_submission.get('package_id') == pid
+            and retired_submission.get('name') == primary.get('name') == name
+            and retired_submission.get('links') == submission.get('links')):
+        return {p['pid']: {**p, 'retirement': 'retired', 'retirement_source': source}
+                for p in retained.values()}
+
+    def belongs(package: dict[str, Any]) -> bool:
+        owner = package.get('retirement_source')
+        # A terminal record that did not match the submission makes its observed copy stale.
+        return owner is None or (owner == source and retirement.get('phase') != 'retired')
+
+    packages = {p['pid']: p for p in observed.values() if p.get('mirror_source') == source
+                and p.get('mirror_original_pid') == pid and belongs(p)}
+    if pid in observed and belongs(observed[pid]):
+        packages[pid] = observed[pid]
+    return packages
+
+
 def retained_snapshot(packages: list[dict[str, Any]], path: Path) -> list[dict[str, Any]]:
     result = copy.deepcopy(packages)
     live = {p['pid']: p for p in result}

@@ -8,10 +8,13 @@ from typing import Any
 
 import yaml
 
+from booksys_core.errors import CollectionError
 from library.catalog import Catalog
 from library.primitives import LibraryError, digest, lock
 from library.stage_model import Task, StepResult, Obligation, METHODS
 from library.stage_tasks import StageTasks
+from library.intake import intake_revision
+from retirement_history import intake_packages, validate_history
 
 
 from library.stage_inputs import origin_refs
@@ -40,22 +43,29 @@ class NativeStages:
             from library.telegram_intake import retry_size_refusals
             count = retry_size_refusals(self.catalog, tasks, now=now)
             self._telegram_size_refusals_checked = True
-        monitor = CollectorState(self.collector,database=self.catalog.backend()._database).monitor()
-        queue,_ = RuntimeObservation(self.catalog.backend()._database).queue()
-        cursor_state=OperationalState(self.catalog.backend()._database)
+        database = self.catalog.backend()._database
+        monitor = CollectorState(self.collector,database=database).monitor()
+        queue,_ = RuntimeObservation(database).queue()
+        observed = {p['pid']: p for p in queue}
+        cursor_state=OperationalState(database)
         cursor={'after':cursor_state.discovery('intake')}
         sources = sorted(source for source in monitor['submissions'] if source > cursor['after'])[:100]
+        retirements = self._intake_retirements(sources)
         for source in sources:
             entry = monitor['submissions'][source]
-            package = next((p for p in queue if p['pid'] == entry.get('package_id')), None)
-            if entry.get('status') != 'queued' or package is None:
+            if entry.get('status') != 'queued':
                 continue
-            packages = [package] + [p for p in queue if p.get('mirror_source') == source
-                                    and p.get('mirror_original_pid') == entry.get('package_id')]
-            if not any(p.get('retirement') or any(item.get('status') == 0 for item in p.get('links', [])) for p in packages):
+            packages = intake_packages(observed, source, entry, retirements.get(source, {}))
+            if not any(p.get('retirement') or any(item.get('status') == 0 for item in p.get('links', []))
+                       for p in packages.values()):
                 continue
-            from library.intake import intake_revision
-            revision, matches_previous = intake_revision(self.reception, packages, source)
+            # Reopen even an older completed intake for these same retained files.
+            # Packages already present under their owner in the observation keep their revision.
+            recovered = any(p.get('retirement') == 'retired'
+                            and observed.get(pid, {}).get('retirement_source') != source
+                            for pid, p in packages.items())
+            revision, matches_previous = intake_revision(self.reception, list(packages.values()), source,
+                                                         retired_recovery=recovered)
             tasks.discover(Obligation('intake', 'source-' + digest(source), revision, METHODS['intake']),
                            now=now, matches_previous=matches_previous)
             count += 1
@@ -76,6 +86,13 @@ class NativeStages:
                     digest({'origin': oid, 'reader': READER_POLICY}), METHODS['intake']), now=now)
                 count += 1
         return count
+
+    def _intake_retirements(self, sources: list[str]) -> dict[str, Any]:
+        if not sources:
+            return {}
+        history = NativeHistory(self.collector, database=self.catalog.backend()._database)
+        acquisitions: dict[str, Any] = validate_history(history.retirements(sources=sources))['acquisitions']
+        return acquisitions
 
     def binding(self, task: Task) -> tuple[str, dict[str, Any], dict[str, Any]]:
         monitor = CollectorState(self.collector,database=self.catalog.backend()._database).monitor()
@@ -108,6 +125,10 @@ class NativeStages:
             if self.snapshots is None:
                 return 'queue_snapshot_unavailable'
             queue, _ = RuntimeObservation(self.catalog.backend()._database).queue()  # Refreshed every 60 s; age never blocks a stage.
+            if task.stage == 'intake':
+                packages = intake_packages({p['pid']: p for p in queue}, source, entry,
+                                           self._intake_retirements([source]).get(source, {}))
+                return '' if packages else 'native_package_unavailable'
             package = next((p for p in queue if p['pid'] == entry.get('package_id')), None)
             if package is None or (task.stage == 'routing' and package.get('retirement')):
                 return 'native_package_unavailable'
@@ -122,7 +143,7 @@ class NativeStages:
                 if not origins or any(o.get('availability') not in ('validated', 'bundle', 'multipart_member') for o in origins):
                     return 'retirement_prerequisites'
             return ''
-        except (OSError, LibraryError, KeyError, ValueError, TypeError, yaml.YAMLError) as exc:
+        except (OSError, CollectionError, LibraryError, KeyError, ValueError, TypeError, yaml.YAMLError) as exc:
             from booksys_core.diagnostics import emit, exception_details, opaque
             emit(service='library', stage='diagnostics', queue=task.stage, code='waiting',
                  refs=[{'kind': 'task', 'id': task.key}] if opaque(getattr(task, 'key', None)) else [],
@@ -157,10 +178,11 @@ class NativeStages:
             from library.intake import receive, retry_at
             captured = CollectorState(self.collector,database=self.catalog.backend()._database).captured()
             queue,_ = RuntimeObservation(self.catalog.backend()._database).queue()
+            retirements = self._intake_retirements([source])
             from library.store import PreparedResult
             intake_results: list[PreparedResult]=[]
             state = receive(self.catalog, self.reception, captured, monitor, queue,
-                    source_only=source, incremental=True, prepared=intake_results)
+                    source_only=source, incremental=True, prepared=intake_results, retirements=retirements)
             from booksys_core.diagnostics import emit, opaque, diagnostic_fields
             import hashlib
             # Reuse the committed scoped intake result. No diagnostic-only I/O.
@@ -178,8 +200,8 @@ class NativeStages:
                      reason='invalid_archive' if rejected else 'recovery_wait' if failure else 'none', refs=refs,
                      **diagnostic_fields({'detail': str(failure)} if failure else {}),
                      request_id=hashlib.sha256((aid or task.entity).encode()).hexdigest())
-            files = {(p['pid'], item['fid']) for p in queue
-                     if p['pid'] == entry.get('package_id') or p.get('mirror_source') == source
+            packages = intake_packages({p['pid']: p for p in queue}, source, entry, retirements.get(source, {}))
+            files = {(p['pid'], item['fid']) for p in packages.values()
                      for item in p.get('links', [])}
             deadlines = [due for origin in state['origins'].values()
                          if origin.get('source') == source and (origin.get('pid'), origin.get('fid')) in files
