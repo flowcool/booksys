@@ -444,18 +444,26 @@ class NativeHistory:
             db.execute('INSERT INTO routing_packages(pid,payload) VALUES (%s,%s) ON CONFLICT(pid) DO UPDATE SET payload=excluded.payload',(pid,encode(value)))
             sync(db,'routing_packages',(pid,),value)
 
-    def retirements(self) -> dict[str,Any]:
-        def load(db: DeadlineConnection) -> Any:
-            result: dict[str,Any]={'schema':1,'acquisitions':{key:record for key,record in operational_records(db,'retirement_acquisitions','ORDER BY source')}}
-            packages={(source,pid):record for source,pid,record in operational_records(db,'retired_packages')}
-            for source,pid,position,record in operational_records(db,'retired_links','ORDER BY source,pid,position'):
+    def retirements(self, *, sources: list[str] | None = None) -> dict[str,Any]:
+        def load(db: DeadlineConnection) -> dict[str, Any]:
+            where = 'WHERE source=ANY(%s) ' if sources is not None else ''
+            params = (sources,) if sources is not None else ()
+            result: dict[str,Any]={'schema':1,'acquisitions':{key:record for key,record in
+                operational_records(db,'retirement_acquisitions',where+'ORDER BY source',params)}}
+            packages={(source,pid):record for source,pid,record in operational_records(db,'retired_packages',where,params)}
+            for source,pid,position,record in operational_records(db,'retired_links',where+'ORDER BY source,pid,position',params):
                 packages[source,pid]['links'].append(record)
             for (source,pid),package in packages.items():
                 result['acquisitions'][source]['packages'][pid]=package
+            if sources is not None:
+                return result
             cursor=db.execute('SELECT source FROM retirement_cursor WHERE singleton=1').fetchone()
             if cursor:
                 result['cursor']=cursor[0]
             return result
+        if sources is not None:
+            with self._database.connection() as db:
+                return load(db)
         from library.versioned import cached
         value: dict[str, Any] = cached(self._database, 'retirements', ('retirement_acquisitions', 'retired_packages', 'retired_links', 'retirement_cursor'), load)
         return value

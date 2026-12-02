@@ -94,14 +94,15 @@ def intake_signature(root: Path, package: dict[str, Any]) -> str:
 
 
 def intake_revision(
-    root: Path, packages: list[dict[str, Any]], source: str,
+    root: Path, packages: list[dict[str, Any]], source: str, *, retired_recovery: bool = False,
 ) -> tuple[str, Callable[[DeadlineConnection, str], bool]]:
     """Build the current source revision and check legacy rows on demand."""
     inputs = [_intake_inputs(root, package) for package in sorted(packages, key=lambda p: p['pid'])]
-    revision = _REVISION_PREFIX + digest([_signature(package) for package in inputs])
+    signatures = [_signature(package) for package in inputs]
+    revision = _REVISION_PREFIX + digest({'retained_packages': signatures} if retired_recovery else signatures)
 
     def matches_previous(db: DeadlineConnection, previous: str) -> bool:
-        if previous.startswith(_REVISION_PREFIX):
+        if retired_recovery or previous.startswith(_REVISION_PREFIX):
             return False
         if previous == digest([_signature(package, {}) for package in inputs]):
             return True
@@ -237,18 +238,37 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
 def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[str, Any],
             queue: list[dict[str, Any]], *, stable_seconds: float = 2,
             incremental: bool = False, source_only: str | None = None,
-            prepared: list[PreparedResult] | None = None, media_directory: Path | None=None) -> dict[str, Any]:
+            prepared: list[PreparedResult] | None = None, media_directory: Path | None=None,
+            retirements: dict[str, Any] | None = None) -> dict[str, Any]:
     # The caller obtains immutable snapshots without holding a collector lock.
     # Parsing and hashing happen before the short catalogue compare-and-save.
+    from retirement_history import intake_packages
+    observed = {int(p['pid']): p for p in queue}
+    submissions: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
+    fallback_submissions: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    packages_by_source: dict[str, dict[int, dict[str, Any]]] = {}
+    for source, submission in journal.get('submissions', {}).items():
+        if source_only is not None and source != source_only:
+            continue
+        pid = submission.get('package_id')
+        packages = intake_packages(observed, source, submission, (retirements or {}).get(source, {}))
+        primary = packages.get(pid)
+        submissions.append((source, submission, primary))
+        for attempt in packages.values():
+            if attempt['pid'] != pid:
+                fallback_submissions.append((source, {'status': 'queued', 'package_id': attempt['pid'],
+                                                      'name': attempt['name']}, attempt))
+        packages_by_source[source] = packages
+    submissions.extend(fallback_submissions)
+
     backend = store.backend()
     refs = {'origins': backend.ids('origins')} if backend is not None and source_only is None else {}
     if source_only is not None:
         from library.stage_inputs import origin_refs
         refs = origin_refs(store, source_only)
-        entry = journal.get('submissions', {}).get(source_only, {})
-        for candidate_package in queue:
-            if candidate_package['pid'] == entry.get('package_id') or candidate_package.get('mirror_source') == source_only:
-                refs['origins'].extend(digest({'source': source_only, 'pid': candidate_package['pid'], 'fid': item['fid']}) for item in candidate_package.get('links', []))
+        for candidate_package in packages_by_source.get(source_only, {}).values():
+            refs['origins'].extend(digest({'source': source_only, 'pid': candidate_package['pid'], 'fid': item['fid']})
+                                   for item in candidate_package.get('links', []))
     state = store.result_set('retire', refs, media=False)
     assert isinstance(state, WorkingState)
     readiness = decoder_readiness()
@@ -285,39 +305,22 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
         state.clear()
         state.update(fresh)
         state.original, state.conflict = fresh.original, fresh.conflict
-    packages = {int(p['pid']): p for p in queue}
-    submissions = list(journal.get('submissions', {}).items())
-    for attempt_package in queue:
-        attempt_source = attempt_package.get('mirror_source')
-        owner = journal.get('submissions', {}).get(attempt_source, {})
-        if isinstance(attempt_source, str) and owner.get('package_id') == attempt_package.get('mirror_original_pid'):
-            submissions.append((attempt_source, {'status': 'queued', 'package_id': attempt_package['pid'], 'name': attempt_package['name']}))
     if incremental:
-        def priority(entry: tuple[str, Any]) -> tuple[bool, int]:
-            source, submission = entry
-            files = packages.get(submission.get('package_id'), {}).get('links', [])
+        def priority(entry: tuple[str, dict[str, Any], dict[str, Any] | None]) -> tuple[bool, int]:
+            source, submission, package = entry
+            files = (package or {}).get('links', [])
             fresh = [item['fid'] for item in files if item.get('status') == 0 and
                      not state['origins'].get(digest({'source': source, 'pid': submission.get('package_id'),
                                                      'fid': item['fid']}), {}).get('sha256')]
             return bool(fresh), max(fresh, default=0)
         submissions.sort(key=priority, reverse=True)
-    for source, submission in submissions:
-        if source_only is not None and source != source_only:
-            continue
+    for source, submission, package in submissions:
         host = urlsplit(source).hostname or ''
         if (source not in captured.get('items', {}) or submission.get('status') != 'queued'
                 or not (host == 'bookys-ebooks.com' or host.endswith('.bookys-ebooks.com'))):
             continue
         pid = submission['package_id']
-        package = packages.get(pid)
-        if package is None:
-            for origin in state['origins'].values():
-                if (origin['pid'] == pid and origin['source'] == source
-                        and origin.get('availability') not in ('validated', 'bundle', 'multipart_member')):
-                    origin['availability'] = 'package_missing'
-            continue
-        if package['name'] != submission['name']:
-            # pyLoad gave the id of a released package to a new one: ours is gone. One such package must not stop the sweep.
+        if package is None or package['name'] != submission['name']:
             for origin in state['origins'].values():
                 if (origin['pid'] == pid and origin['source'] == source
                         and origin.get('availability') not in ('validated', 'bundle', 'multipart_member')):
@@ -464,8 +467,8 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
             state['origins'][oid] = origin
             save()
     for origin in state['origins'].values():
-        package = packages.get(origin['pid'], {})
-        if package.get('retirement'):
+        package = packages_by_source.get(origin['source'], {}).get(origin['pid'], {})
+        if package.get('retirement') and package.get('retirement_source') == origin['source']:
             origin['retirement'] = package['retirement']
     if prepared is not None:
         prepared.append(store.prepare(state))

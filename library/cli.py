@@ -110,14 +110,18 @@ def run(args: argparse.Namespace) -> Any:
             preflight(args.reception, args.library, args.state, args.policy)
         else:
             raise LibraryError('Runtime intake requires --policy and --library')
+        retirements = None
         if args.isolated:
             captured,journal,queue=load(args.captured),load(args.submissions),load(args.queue)
         else:
-            from library.operational_state import CollectorState,RuntimeObservation
-            captured=CollectorState(args.captured.parent,database=store.backend()._database).captured()
-            journal=CollectorState(args.submissions.parent,database=store.backend()._database).monitor()
-            queue=RuntimeObservation(store.backend()._database).queue()[0]
-        state=receive(store,args.reception,captured,journal,queue)
+            from library.operational_state import CollectorState, NativeHistory, RuntimeObservation
+            from retirement_history import validate_history
+            database = store.backend()._database
+            captured=CollectorState(args.captured.parent,database=database).captured()
+            journal=CollectorState(args.submissions.parent,database=database).monitor()
+            queue=RuntimeObservation(database).queue()[0]
+            retirements=validate_history(NativeHistory(args.submissions.parent,database=database).retirements())['acquisitions']
+        state=receive(store,args.reception,captured,journal,queue,retirements=retirements)
         return {'status': 'received', 'assets': len(state['assets']), 'origins': len(state['origins'])}
     if args.command == 'enrich':
         refs = []
