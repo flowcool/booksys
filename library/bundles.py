@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from operator import itemgetter
 from pathlib import Path
 import re
 import shutil
@@ -21,6 +22,15 @@ from library.readers import fingerprint, sha256, inspect_file, READER_POLICY
 def digest_name(member: str) -> str:
     import hashlib
     return hashlib.sha256(member.encode()).hexdigest()
+
+
+def same_members(canonical: object, retained: list[dict[str, Any]]) -> bool:
+    if not isinstance(canonical, list) or len(canonical) != len(retained):
+        return False
+    if any(not isinstance(item, dict) or not isinstance(item.get('member'), str) for item in canonical):
+        return False
+    by_name = itemgetter('member')
+    return sorted(canonical, key=by_name) == sorted(retained, key=by_name)
 
 
 def verify_directory(directory: Path, parent_hash: str) -> dict[str, Any]:
@@ -251,7 +261,7 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
                            for old, new, path in zip(retained_parts, current_parts, parts))):
                 raise LibraryError('Multipart source provenance changed')
             origin['source_parts'] = retained_parts  # Preserve the original proof.
-    if previous.get('bundle') and previous['bundle']['members'] != manifest['members']:
+    if previous.get('bundle') and not same_members(previous['bundle'].get('members'), manifest['members']):
         raise LibraryError('Retained bundle manifest changed from canonical parent')
     if previous.get('sha256') and previous['sha256'] != parent_hash:
         raise LibraryError('Bundle parent hash changed')

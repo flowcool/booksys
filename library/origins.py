@@ -60,7 +60,19 @@ def archive_source_stamp(origin: dict[str, Any]) -> tuple[Path, tuple[int, int, 
     return path, stamp
 
 
-def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[str, Any]) -> None:
+def _source_matches(path: Path, expected: list[int], checksum: str, *, allow_missing: bool) -> bool:
+    if allow_missing:
+        # Only absence of the source itself can use the retained member proof.
+        # Read errors and changes to an existing source still fail.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return True
+    return matches_retained(path, expected, checksum, allow_remount=True) and sha256(path) == checksum
+
+
+def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[str, Any], *,
+                        allow_missing: bool = False) -> None:
     parts = parent.get('source_parts')
     if not parts:
         if manifest.get('source_parts'):
@@ -80,13 +92,12 @@ def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[
     for part in parts:
         relative = Path(part['path'])
         path = reception_path(reception, str(relative.parent), relative.name)
-        if (not matches_retained(path, part['fingerprint'], part['sha256'], allow_remount=True)
-                or sha256(path) != part['sha256']):
+        if not _source_matches(path, part['fingerprint'], part['sha256'], allow_missing=allow_missing):
             raise LibraryError('Multipart source part changed')
 
 
 def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str) -> tuple[str, Path]:
-    from library.bundles import verify_directory
+    from library.bundles import same_members, verify_directory
     errors = []
     for oid in state['assets'][asset_id]['origins']:
         origin = state['origins'][oid]
@@ -96,24 +107,23 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
             if origin.get('parent_origin'):
                 parent = state['origins'][origin['parent_origin']]
                 relative = Path(parent['path'])
-                parent_path = (external_source_path(parent) if parent['source'].startswith('external:')
+                external = parent['source'].startswith('external:')
+                parent_path = (external_source_path(parent) if external
                                else reception_path(reception, str(relative.parent), relative.name))
-                # Native package absence does not invalidate retained bundle bytes.
-                # Existing package_missing parents still need every proof below.
                 if (parent.get('availability') not in ('bundle', 'package_missing')
                         or parent.get('sha256') != origin['parent_sha256']
-                        or not matches_retained(parent_path, parent.get('fingerprint', []),
-                                                origin['parent_sha256'], allow_remount=True)
-                        or sha256(parent_path) != origin['parent_sha256']):
+                        or not _source_matches(parent_path, parent.get('fingerprint', []),
+                                               origin['parent_sha256'], allow_missing=not external)):
                     raise LibraryError('Bundle parent changed or unavailable')
                 from library.media_paths import bundle_inputs
                 directory = bundle_inputs(store.directory) / str(origin['parent_sha256'])
                 manifest = verify_directory(directory, origin['parent_sha256'])
-                verify_source_parts(reception, parent, manifest)
-                if manifest['members'] != parent.get('bundle', {}).get('members'):
+                verify_source_parts(reception, parent, manifest, allow_missing=not external)
+                if not same_members(parent.get('bundle', {}).get('members'), manifest['members']):
                     raise LibraryError('Retained bundle manifest changed from canonical parent')
                 member = next((item for item in manifest['members'] if item['member'] == origin['member']), None)
-                if (member is None or member['sha256'] != asset_id or member['size'] != origin['size']
+                if (member is None or member['kind'] != 'comic' or member['sha256'] != asset_id
+                        or member['size'] != origin['size']
                         or origin['path'] != str(Path('bundle-inputs') / origin['parent_sha256'] / member['file'])):
                     raise LibraryError('Derived bundle provenance changed')
                 path = directory / str(member['file'])
