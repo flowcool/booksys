@@ -87,10 +87,9 @@ class StageRuntime:
                 if not business and budget is not None and NativeMutation(budget.path.parent, 'readback', self.collector/'monitor.yaml').read()['state'] == 'uncertain':
                     raise
                 due = max(stamp.timestamp()+30, exc.due) if math.isfinite(exc.due) else stamp.timestamp()+300
-                from booksys_core.diagnostics import emit
-                emit(service='library' if business else 'collector', stage='identity' if business else 'downloads',
-                     code='waiting', reason='provider_budget', next_attempt=datetime.fromtimestamp(due, timezone.utc).isoformat())
-                return StepResult('defer', due_at=datetime.fromtimestamp(due, timezone.utc), diagnostic={'reason': 'provider_budget'})
+                from booksys_core.diagnostics import exception_details
+                return StepResult('defer', due_at=datetime.fromtimestamp(due, timezone.utc),
+                                  diagnostic={**exception_details(exc), 'message': 'Request budget exhausted'})
         def receipt(task: Task) -> tuple[str,str] | StepResult:
             return self.business.receipt(task) if business else self.native.receipt(task)
         from library.work_stages import work_stages

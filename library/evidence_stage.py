@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+import re
 import tempfile
 from typing import Any
 
+from booksys_core.diagnostics import exception_details
 from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
 from library.decode import run
@@ -67,7 +69,8 @@ def waiting_for_evidence(asset: dict[str, Any], asset_id: str, now: datetime) ->
 
 
 def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionReader,
-            scratch: Path, *, batch_pages: list[dict[str, Any]] | None = None
+            scratch: Path, *, batch_pages: list[dict[str, Any]] | None = None,
+            diagnostic: dict[str, Any] | None = None,
             ) -> tuple[dict[str, Any], dict[str, Any]]:
     version = revision(asset_id, reader.model)
     prior = asset.get('file_evidence', {})
@@ -89,7 +92,10 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                 try:
                     output = run('printed_pages', path, {'asset_sha256': asset_id, 'format': asset['format'],
                                  'pages': asset['pages'], 'manifest': asset.get('page_manifest', [])}, dest)
-                except (LibraryError, OSError, ValueError):
+                except (LibraryError, OSError, ValueError) as exc:
+                    if diagnostic is not None:
+                        diagnostic.update(exception_type=exception_details(exc)['exception_type'],
+                                          message='Printed evidence page extraction failed')
                     output = {'incomplete': True, 'images': []}
                 if output.get('incomplete'):
                     status = 'reader_unavailable'
@@ -116,22 +122,35 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
 
 
 def read_asset(catalog: Catalog, reception: Path, state: dict[str, Any], pending: Obligation,
-               reader: VisionReader, scratch: Path, *, pages: list[dict[str, Any]] | None = None
+               reader: VisionReader, scratch: Path, *, diagnostic: dict[str, Any],
+               pages: list[dict[str, Any]] | None = None,
                ) -> tuple[dict[str, Any], dict[str, Any]]:
     asset = state['assets'][pending.entity]
     try:
         path = resolve_asset(catalog, reception, state, pending.entity)
-    except (LibraryError, OSError):
+    except (LibraryError, OSError) as exc:
+        diagnostic.update(exception_type=exception_details(exc)['exception_type'],
+                          message='Evidence asset could not be opened')
         version = revision(pending.entity, reader.model)
         previous = asset.get('file_evidence', {})
         return current_barcode(asset, pending.entity), {
             **(previous if previous.get('revision') == version else {}),
             'revision': version, 'status': 'reader_unavailable'}
-    return collect(path, pending.entity, asset, reader, scratch, batch_pages=pages)
+    return collect(path, pending.entity, asset, reader, scratch, batch_pages=pages, diagnostic=diagnostic)
+
+
+def batch_diagnostic(reason: str, batch_id: str) -> dict[str, str]:
+    message = ('Waiting for Mistral batch evidence' if reason == 'batch_pending'
+               else 'Mistral batch did not produce usable evidence')
+    # The receipt is the local UUID. Do not copy fields from a provider response.
+    if isinstance(batch_id, str) and re.fullmatch(r'[0-9a-f]{32}', batch_id):
+        message += f' (batch_id={batch_id})'
+    return {'reason': reason, 'message': message}
 
 
 def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: datetime,
-             barcode: dict[str, Any], result: dict[str, Any], *, delay: int = 0) -> StepResult:
+             barcode: dict[str, Any], result: dict[str, Any], *, delay: int = 0,
+             diagnostic: dict[str, Any] | None = None) -> StepResult:
     from library.business_stages import BusinessStages
 
     asset = state['assets'][pending.entity]
@@ -145,7 +164,8 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
                   if item.stage == 'metadata']
     outcome = 'done' if status == 'ready' else 'defer' if delay else 'retry'
     return StepResult(outcome, due_at=now + timedelta(seconds=delay) if delay else None,
-                      prepared=catalog.prepare(state), diagnostic={} if status == 'ready' else {'reason': status},
+                      prepared=catalog.prepare(state),
+                      diagnostic={} if outcome == 'done' else {'reason': status, **(diagnostic or {})},
                       successors=successors)
 
 
@@ -172,20 +192,23 @@ def execute_batch(catalog: Catalog, reception: Path, state: dict[str, Any], pend
                 delay = RETRY_SECONDS if result['status'] != 'ready' else 0
                 current = current_barcode(state['assets'][asset_id], asset_id)
                 barcode = max((current, member['barcode']), key=lambda value: value.get('scanned_at', ''))
-                return complete(catalog, state, pending, now, barcode, result, delay=delay)
+                return complete(catalog, state, pending, now, barcode, result, delay=delay,
+                                diagnostic=batch_diagnostic(result['status'], batch.receipt) if delay else None)
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'batch_pending'})
+                              diagnostic=batch_diagnostic('batch_pending', batch.receipt))
         if not batch.can_add:
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'batch_pending'})
+                              diagnostic=batch_diagnostic('batch_pending', batch.receipt))
         pages: list[dict[str, Any]] = []
-        barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, pages=pages)
+        diagnostic: dict[str, Any] = {}
+        barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic, pages=pages)
         if not pages:
             return complete(catalog, state, pending, now, barcode, result,
-                            delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0)
+                            delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0,
+                            diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
         batch.add(asset_id, {**result, 'barcode': barcode, 'pages': pages})
         return complete(catalog, state, pending, now, barcode, {**result, 'status': 'batch_pending'},
-                        delay=FILL_SECONDS)
+                        delay=FILL_SECONDS, diagnostic=batch_diagnostic('batch_pending', batch.receipt))
 
 
 def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> StepResult:
@@ -208,5 +231,7 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     scratch = Path(WORK_ROOT)
     if pending.source == 'backfill':
         return execute_batch(catalog, reception, state, pending, reader, scratch, now)
-    barcode, result = read_asset(catalog, reception, state, pending, reader, scratch)
-    return complete(catalog, state, pending, now, barcode, result)
+    diagnostic: dict[str, Any] = {}
+    barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic)
+    return complete(catalog, state, pending, now, barcode, result,
+                    diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
