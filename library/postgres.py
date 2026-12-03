@@ -146,20 +146,20 @@ class Database:
             if not connection.closed and connection.info.transaction_status != pq.TransactionStatus.IDLE:
                 try:
                     connection.execute('COMMIT')
-                except psycopg.errors.DiskFull:
-                    raise LibraryError('PostgreSQL storage exhausted') from None
+                except psycopg.errors.DiskFull as exc:
+                    raise LibraryError('PostgreSQL storage exhausted') from exc
                 except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
                     raise CommitUnknown('commit_unresolved') from exc
             keep = not connection.closed and connection.info.transaction_status == pq.TransactionStatus.IDLE
         except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
                 psycopg.errors.DeadlockDetected) as exc:
             raise LibraryError('storage_busy') from exc
-        except psycopg.errors.DiskFull:
-            raise LibraryError('PostgreSQL storage exhausted') from None
-        except psycopg.OperationalError:
-            raise LibraryError('storage_busy') from None
-        except psycopg.IntegrityError:
-            raise LibraryError('Catalogue relational constraint failed') from None
+        except psycopg.errors.DiskFull as exc:
+            raise LibraryError('PostgreSQL storage exhausted') from exc
+        except psycopg.OperationalError as exc:
+            raise LibraryError('storage_busy') from exc
+        except psycopg.IntegrityError as exc:
+            raise LibraryError('Catalogue relational constraint failed') from exc
         finally:
             if connection is not None:
                 if keep:

@@ -127,6 +127,47 @@ class ActionableLoggingTests(unittest.TestCase):
 
 
 class DiagnosticBoundaryTests(unittest.TestCase):
+    def test_catalogue_encoding_failure_identifies_the_rejected_field(self):
+        from booksys_core.diagnostics import diagnostic_text, event, exception_details, work_diagnostic
+        from library.catalog import Catalog
+        from library.codec import CodecError
+        from library.primitives import WorkingState, empty
+
+        catalogue = Catalog(Path('.'), store=SimpleNamespace())
+        for side in ('current', 'previous'):
+            with self.subTest(side=side):
+                data = empty()
+                data['assets']['album'] = {'work_result': {'number': 1}}
+                state = WorkingState(data)
+                records = state if side == 'current' else state.original
+                records['assets']['album']['work_result']['number'] = object()
+                with self.assertRaises(CodecError) as rejected:
+                    catalogue.prepare(state)
+                fields = exception_details(rejected.exception)
+                record = event(service='library', stage='identity', code='failed', **fields)
+                self.assertEqual(record['exception_type'], 'CodecError')
+                for message in (record['message'], diagnostic_text(work_diagnostic(fields))):
+                    self.assertIn(f'{side} assets record', message)
+                    self.assertIn('work_result.number', message)
+                    self.assertIn('object', message)
+
+    def test_classified_storage_failure_keeps_the_cause_in_the_event_and_queue(self):
+        from booksys_core.diagnostics import diagnostic_text, event, exception_details, work_diagnostic
+        from library.primitives import LibraryError
+
+        try:
+            try:
+                raise TimeoutError('Lock wait reached the database deadline')
+            except TimeoutError as cause:
+                raise LibraryError('storage_busy') from cause
+        except LibraryError as error:
+            fields = exception_details(error)
+        record = event(service='library', stage='local', code='failed', **fields)
+        self.assertEqual(record['reason'], 'storage_busy')
+        self.assertEqual(record['cause_type'], 'TimeoutError')
+        self.assertIn('Lock wait reached the database deadline', record['detail'])
+        self.assertIn(record['detail'], diagnostic_text(work_diagnostic(fields)))
+
     def test_changed_provider_status_is_not_suppressed_as_the_same_wait(self):
         from booksys_core.diagnostics import emit
         events = []

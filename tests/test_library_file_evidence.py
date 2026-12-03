@@ -520,19 +520,22 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(self.assets['arrival']['printed']['pages'][0]['text'], 'Asterix\nLe devin')
         self.batch.assert_not_called()
 
-    def test_unavailable_reader_reports_caught_exception_without_source_text(self):
+    def test_unavailable_reader_reports_the_filtered_open_failure(self):
         key = 'a' * 64
         self.add_asset(key)
         actor = self.use_store()
         self.discover(key, self.now)
-        with patch('library.evidence_stage.resolve_asset', side_effect=OSError('PRIVATE-SOURCE-TEXT')), \
+        with patch('library.evidence_stage.resolve_asset', side_effect=OSError('Archive mount missing https://private.invalid/archive')), \
              patch('booksys_core.diagnostics._default') as sink:
             self.assertEqual(actor.step(now=self.now), 'retry')
         waiting = [args[0] for args, _ in sink.emit.call_args_list if args[0]['code'] == 'waiting']
         self.assertEqual(len(waiting), 1)
         self.assertEqual(waiting[0]['reason'], 'reader_unavailable')
         self.assertEqual(waiting[0]['exception_type'], 'OSError')
-        self.assertEqual(waiting[0]['message'], 'Evidence asset could not be opened')
+        self.assertIn('Archive mount missing', waiting[0]['message'])
+        self.assertNotIn('private.invalid', waiting[0]['message'])
         with self.catalog.backend()._database.connection() as db:
             error = db.execute("SELECT last_error FROM work_items WHERE stage='evidence'").fetchone()[0]
-        self.assertEqual(error, 'reader_unavailable exception_type=OSError Evidence asset could not be opened')
+        self.assertIn('reader_unavailable exception_type=OSError', error)
+        self.assertIn('Evidence asset could not be opened: Archive mount missing', error)
+        self.assertNotIn('private.invalid', error)

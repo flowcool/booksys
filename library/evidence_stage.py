@@ -70,6 +70,14 @@ def waiting_for_evidence(asset: dict[str, Any], asset_id: str, now: datetime) ->
     return bool(scanned and datetime.fromisoformat(scanned) > now - timedelta(seconds=90))
 
 
+def reader_failure(exc: Exception, message: str) -> dict[str, Any]:
+    details = exception_details(exc)
+    details.pop('reason')
+    cause = details.get('message')
+    details['message'] = f'{message}: {cause}' if cause else message
+    return details
+
+
 def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionReader,
             scratch: Path, *, batch_pages: list[dict[str, Any]] | None = None,
             diagnostic: dict[str, Any] | None = None,
@@ -96,8 +104,7 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                                  'pages': asset['pages'], 'manifest': asset.get('page_manifest', [])}, dest)
                 except (LibraryError, OSError, ValueError) as exc:
                     if diagnostic is not None:
-                        diagnostic.update(exception_type=exception_details(exc)['exception_type'],
-                                          message='Printed evidence page extraction failed')
+                        diagnostic.update(reader_failure(exc, 'Printed evidence page extraction failed'))
                     output = {'incomplete': True, 'images': []}
                 if output.get('incomplete'):
                     status = 'reader_unavailable'
@@ -131,8 +138,7 @@ def read_asset(catalog: Catalog, reception: Path, state: dict[str, Any], pending
     try:
         path = resolve_asset(catalog, reception, state, pending.entity)
     except (LibraryError, OSError) as exc:
-        diagnostic.update(exception_type=exception_details(exc)['exception_type'],
-                          message='Evidence asset could not be opened')
+        diagnostic.update(reader_failure(exc, 'Evidence asset could not be opened'))
         version = revision(pending.entity, reader.model)
         previous = asset.get('file_evidence', {})
         return current_barcode(asset, pending.entity), {

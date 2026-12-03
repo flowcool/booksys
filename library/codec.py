@@ -18,9 +18,9 @@ TAG = '$booksys'
 def encode(value: Any) -> str:
     active: set[int] = set()
 
-    def visit(item: Any, depth: int = 0) -> Any:
+    def visit(item: Any, path: str = '$', depth: int = 0) -> Any:
         if depth > 128:
-            raise CodecError('Value nesting exceeds codec limit')
+            raise CodecError(f'Value nesting exceeds codec limit at {path}')
         if item is None or type(item) in (bool, int, str):
             return item
         if type(item) is float:
@@ -30,28 +30,31 @@ def encode(value: Any) -> str:
         if type(item) in (date, datetime):
             return {TAG: [type(item).__name__, item.isoformat()]}
         if type(item) not in (dict, list, set):
-            raise CodecError('Unsupported legacy value type')
+            raise CodecError(f'Unsupported value type {type(item).__name__} at {path}')
         ident = id(item)
         if ident in active:
-            raise CodecError('Recursive aliases are unsupported')
+            raise CodecError(f'Recursive alias at {path}')
         active.add(ident)
         try:
             if type(item) is dict:
-                if not all(type(key) is str for key in item):
-                    raise CodecError('Legacy map keys must be strings')
-                pairs = [[key, visit(item[key], depth + 1)] for key in sorted(item)]
+                for key in item:
+                    if type(key) is not str:
+                        raise CodecError(f'Map key has type {type(key).__name__} at {path}. Expected str')
+                pairs = [[key, visit(item[key], f'{path}.{key}', depth + 1)] for key in sorted(item)]
                 return {TAG: ['map', pairs]} if TAG in item else dict(pairs)
-            values = [visit(child, depth + 1) for child in item]
             if type(item) is set:
+                values = [visit(child, f'{path}{{member}}', depth + 1) for child in item]
                 values.sort(key=lambda child: json.dumps(child, sort_keys=True))
                 return {TAG: ['set', values]}
-            return values
+            return [visit(child, f'{path}[{index}]', depth + 1) for index, child in enumerate(item)]
         finally:
             active.remove(ident)
 
     try:
         return json.dumps(visit(value), ensure_ascii=False, allow_nan=False,
                           sort_keys=True, separators=(',', ':'))
+    except CodecError:
+        raise
     except (ValueError, TypeError, RecursionError) as exc:
         raise CodecError('Cannot encode legacy value') from exc
 

@@ -35,7 +35,8 @@ REASONS = frozenset(('none', 'unknown', 'browser_busy', 'remote_rate_limited', '
 REF_KINDS = ('source', 'package', 'file', 'origin', 'asset', 'decision', 'operation', 'task')
 ERRORS = frozenset(('TimeoutError', 'OSError', 'ValueError', 'TypeError', 'KeyError', 'LibraryError',
                    'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired',
-                   'BudgetWait', 'LibraryLockBusy', 'ResultInputsChanged', 'TelegramSourceUnavailable'))
+                   'BudgetWait', 'LibraryLockBusy', 'ResultInputsChanged', 'TelegramSourceUnavailable',
+                   'CodecError', 'LockNotAvailable', 'QueryCanceled', 'DeadlockDetected', 'DiskFull', 'InterfaceError'))
 FIELDS = frozenset(('schema', 'event_id', 'at', 'service', 'stage', 'code', 'level', 'reason', 'cycle_id',
     'request_id', 'operation_id', 'refs', 'title', 'duration_ms', 'wait_ms', 'attempt', 'repeat_count',
     'dropped_count', 'next_attempt', 'exception_type', 'message', 'cause_type', 'detail', 'stack', 'measurements', 'queue', 'outcome', 'rejected_count', 'dependency', 'http_status', 'task_state'))
@@ -231,9 +232,11 @@ def diagnostic_text(value: dict[str, Any]) -> str:
     fields = diagnostic_fields(value)
     reason = fields.pop('reason', 'unknown')
     message = fields.pop('message', '')
-    if message:
-        fields.pop('detail', None)
-    return ' '.join([reason] + [f'{key}={item}' for key, item in fields.items()] + ([message] if message else []))[:200]
+    detail = fields.pop('detail', '')
+    descriptions = [message] if message else []
+    if detail and detail not in message:
+        descriptions.append(detail)
+    return ' '.join([reason] + [f'{key}={item}' for key, item in fields.items()] + descriptions)[:200]
 
 
 def severity(reason: str, code: str) -> str:
@@ -451,7 +454,7 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
         reason = 'operation_timeout'
     elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
         reason = 'disk_full'
-    elif kind == 'LibraryError' and str(exc) == 'Decoder timed out':
+    elif kind == 'LibraryError' and str(exc).startswith('Decoder timed out'):
         reason = 'decoder_timeout'
     elif kind == 'LibraryLockBusy':
         reason = 'processing_lock_busy'
@@ -474,12 +477,18 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
             stack.append({'module': module, 'function': function, 'line': tb.tb_lineno})
         tb = tb.tb_next
     details: dict[str, Any] = {'reason': reason, 'exception_type': kind if kind in ERRORS else 'Exception', 'stack': stack[-32:]}
-    if reason == 'unexpected_exception':
-        details['message'] = _exception_message(str(exc))
-        cause = exc.__cause__ if exc.__cause__ is not None else (
-            None if exc.__suppress_context__ else exc.__context__)
-        cause_kind = type(cause).__name__ if cause is not None else None
+    message = _exception_message(str(exc))
+    if message:
+        details['message'] = message
+    cause = exc.__cause__ if exc.__cause__ is not None else (
+        None if exc.__suppress_context__ else exc.__context__)
+    cause_kind = type(cause).__name__ if cause is not None else None
+    if cause is not None or reason == 'unexpected_exception':
         details['cause_type'] = cause_kind if cause_kind is None or cause_kind in ERRORS else 'Exception'
+    if cause is not None and not isinstance(exc, ResultInputsChanged):
+        cause_message = _exception_message(str(cause))
+        if cause_message and cause_message not in message:
+            details['detail'] = cause_message
     if isinstance(exc, ResultInputsChanged):
         details['detail'] = _exception_message(str(exc))
     return details

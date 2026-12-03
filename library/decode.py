@@ -49,13 +49,13 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
             preexec_fn=_evidence_limits if evidence else _limits,
             env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(work), 'TMPDIR': str(work),
                  'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
+        timeout += 0 if operation == 'cover_compare' else before[2] // (2 * 1024**2)
         try:
-            stdout, _ = process.communicate(json.dumps(payload or {}).encode(),
-                timeout=timeout + (0 if operation == 'cover_compare' else before[2] // (2 * 1024**2)))
+            stdout, _ = process.communicate(json.dumps(payload or {}).encode(), timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.communicate()
-            raise LibraryError('Decoder timed out') from None
+            raise LibraryError(f'Decoder timed out during {operation} after {timeout} seconds') from None
         if fingerprint(source) != before:
             raise LibraryError('Reader source changed during execution')
         if process.returncode:
