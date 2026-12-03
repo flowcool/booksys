@@ -1,10 +1,15 @@
 import os
+import tempfile
 import unittest
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
 from library.admission import projection, publication_comicinfo
+from library.codec import decode, encode
 from library.file_evidence import printed_evidence
 from library.series_evidence import apply, decide
 from library.series_catalogue import parse_sru, parse_google
@@ -15,16 +20,24 @@ ISBN = '9782723499460'
 RECORD = {'source': 'bnf', 'ref': 'ark:/12148/cb1234', 'series': 'Asterix',
           'title': 'Le devin', 'number': '19', 'authors': ['René Goscinny'],
           'publisher': 'Dargaud', 'isbns': [ISBN], 'edition_number': '19'}
+SRU = '''<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">
+<numberOfRecords>1</numberOfRecords><records><record><recordData>
+<record xmlns="info:lc/xmlns/marcxchange-v2" id="ark:/12148/cb123" format="UNIMARC" type="Bibliographic">
+<datafield tag="010"><subfield code="a">2-7234-9946-4</subfield></datafield>
+<datafield tag="200"><subfield code="a">Le devin</subfield><subfield code="b">Texte imprimé</subfield></datafield>
+<datafield tag="225"><subfield code="a">Asterix</subfield><subfield code="v">14</subfield></datafield>
+<datafield tag="461"><subfield code="t">Asterix</subfield><subfield code="v">19</subfield></datafield>
+</record></recordData></record></records></searchRetrieveResponse>'''
 
 
-def asset(*numbers, series='Asterix', code=None):
+def asset(*numbers, series='Asterix', code=None, key=ASSET):
     rows = []
     for page, number in enumerate(numbers, 1):
         fields = {'series': series, 'title': 'Le devin', 'volume_number': number,
                   'authors': ['René Goscinny'], 'publisher': 'Dargaud', 'confidence': .95,
                   'page_role': 'cover', 'isbn_visible': [code] if code and page == 1 else []}
         rows.append({'page': page, 'source_sha256': str(page), 'fields': fields})
-    return {'sha256': ASSET, 'printed': printed_evidence(ASSET, {}, rows)}
+    return {'sha256': key, 'printed': printed_evidence(key, {}, rows)}
 
 
 class SeriesEvidenceTests(unittest.TestCase):
@@ -90,6 +103,7 @@ class SeriesEvidenceTests(unittest.TestCase):
                 if rule:
                     self.assertEqual(result['series_proof']['checks'], rule)
                     self.assertEqual(result['work']['number'], '19')
+                    self.assertEqual(decode(encode(result)), result)
 
     def test_bnf_alone_does_not_qualify_an_adult_series(self):
         item = asset('19', '19')
@@ -150,16 +164,88 @@ class SeriesEvidenceTests(unittest.TestCase):
                          ('Asterix', '19', 'René Goscinny', 'Dargaud', None))
 
     def test_extracts_only_explicit_edition_volume(self):
-        sru = '''<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">
-        <numberOfRecords>1</numberOfRecords><records><record><recordData>
-        <record xmlns="info:lc/xmlns/marcxchange-v2" id="ark:/12148/cb123" format="UNIMARC" type="Bibliographic">
-        <datafield tag="010"><subfield code="a">2-7234-9946-4</subfield></datafield>
-        <datafield tag="200"><subfield code="a">Le devin</subfield><subfield code="b">Texte imprimé</subfield></datafield>
-        <datafield tag="225"><subfield code="a">Asterix</subfield><subfield code="v">14</subfield></datafield>
-        <datafield tag="461"><subfield code="t">Asterix</subfield><subfield code="v">19</subfield></datafield>
-        </record></recordData></record></records></searchRetrieveResponse>'''
-        bnf, = parse_sru(sru, 'date', exact=ISBN)
+        bnf, = parse_sru(SRU, 'date', exact=ISBN)
         self.assertEqual((bnf['series'], bnf['edition_number'], bnf['isbns']), ('Asterix', '19', [ISBN]))
         google, = parse_google({'items': [{'id': 'id1', 'volumeInfo': {'title': 'Asterix Tome 19',
             'language': 'fr', 'industryIdentifiers': [{'type': 'ISBN_13', 'identifier': ISBN}]}}]}, 'date', exact=ISBN)
         self.assertEqual((google['series'], google['edition_number'], google['isbns']), ('Asterix', '19', [ISBN]))
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class SeriesMetadataRecoveryTests(unittest.TestCase):
+    def test_rearmed_metadata_task_stores_and_publishes_numbered_series_proof(self):
+        from library.business_stages import BusinessStages
+        from library.metadata import Providers
+        from library.stage_model import METHODS
+        from library.work_actor import WorkActor
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        at = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+        retry_at = at + timedelta(minutes=5)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog, reception, original, key = setup_library(root, self)
+            original_before = original.read_bytes()
+            state = catalog.result_set('identify', {'assets': [key]})
+            state['assets'][key].update(asset('19', '19', key=key))
+            origin, = state['assets'][key]['origins']
+            state['origins'][origin]['family'] = 'BD'
+            catalog.save(state, expected=state['revision'])
+            store = catalog.backend()
+            database = store._database
+            WorkItems.upgrade(database)
+            queue = WorkItems(database, max_attempts={'metadata': 1})
+            self.addCleanup(queue.close)
+            queue.add('metadata', key, input_rev='revision', method=METHODS['metadata'], now=at)
+            first = queue.claim('metadata', 'metadata', now=at)
+            self.assertIsNotNone(first)
+            failure = 'invalid_content exception_type=Exception Invalid content'
+            queue.retry(first, failure, timedelta(minutes=5), now=at)
+            self.assertEqual(queue.counts('metadata')['metadata']['failed'], 1)
+
+            def fetch(url):
+                if urlsplit(url).hostname == 'catalogue.bnf.fr':
+                    return 200, SRU
+                return 404, ''
+
+            with patch('library.bdnex.configured_client', return_value=None), \
+                 patch('booksys_core.network_admission.configured_budget', return_value=None):
+                providers = Providers(catalog.directory / 'provider-cache', fetch=fetch, interval=0)
+            library = root / 'library'
+            stages = BusinessStages(catalog, reception, library, providers, isolated=True)
+
+            def execute(task, now):
+                return stages.execute(task, now=now)
+
+            metadata = WorkActor(store, queue, 'metadata', execute)
+            self.assertEqual(metadata.step(now=retry_at), 'idle')
+            with database.connection(write=True) as db:
+                # Match the state reset of the operator's guarded requeue.
+                updated = db.execute(
+                    "UPDATE work_items SET state='ready', state_at=%s, next_at=%s, attempts=0, "
+                    "last_error='', wait_reason='', claimed_by=NULL, claimed_at=NULL, completed_at=NULL "
+                    "WHERE stage='metadata' AND item=%s AND state='failed' AND last_error=%s RETURNING item",
+                    (retry_at, retry_at, key, failure),
+                ).fetchone()
+            self.assertEqual(updated, (key,))
+            with patch.dict(os.environ, {'BOOKSYS_SERIES_IDENTIFIED': '1',
+                                         'BOOKSYS_WORK_STAGES': 'metadata,copies,evidence'}):
+                self.assertEqual(metadata.step(now=retry_at), 'done')
+                self.assertEqual(queue.counts('metadata')['metadata']['done'], 1)
+                result = catalog.get('assets', key)['work_result']
+                self.assertEqual(result['status'], 'series_identified')
+                self.assertEqual(result['series_proof']['checks'], ['A'])
+                self.assertEqual(result['series_proof']['page_numbers'], [['19', 1, '1'], ['19', 2, '2']])
+                self.assertEqual(queue.counts('copies')['copies']['ready'], 1)
+
+                copies = WorkActor(store, queue, 'copies', execute)
+                self.assertEqual(copies.step(now=retry_at), 'done')
+            self.assertEqual(queue.counts('copies')['copies']['done'], 1)
+            admission = catalog.get('assets', key)['admission']
+            self.assertEqual(admission['status'], 'classified')
+            self.assertEqual(Path(admission['target']).parts[:4], ('classified', 'BD', 'Asterix', '19'))
+            with zipfile.ZipFile(library / admission['target'] / 'book.cbz') as book:
+                xml = ElementTree.fromstring(book.read('ComicInfo.xml'))
+            self.assertEqual((xml.findtext('Series'), xml.findtext('Number')), ('Asterix', '19'))
+            self.assertEqual(original.read_bytes(), original_before)

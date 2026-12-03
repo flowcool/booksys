@@ -302,6 +302,58 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(self.batch.call_count, 4)
         self.sync.assert_not_called()
 
+    def test_staged_batch_reopens_metadata_only_when_printed_proof_arrives(self):
+        from library.automatic import evidence_version
+        from library.business_stages import BusinessStages
+        from library.stage_model import METHODS
+
+        unread, retained, barcode = (letter * 64 for letter in 'abc')
+        for key in (unread, retained, barcode):
+            self.add_asset(key)
+        self.assets[retained]['printed'] = printed_evidence(retained, {}, [{
+            'page': 2, 'fields': normalize_reply(self.reply('Retained proof')),
+        }])
+        self.assets[barcode]['barcode']['codes'] = [
+            {'ean': '9780306406157', 'isbn': '9780306406157', 'page': 1, 'member': '1.jpg'},
+        ]
+        actor = self.use_store()
+        metadata = WorkActor(self.catalog.backend(), self.work, 'metadata', lambda task, now: 'done')
+        discovery = BusinessStages(self.catalog, self.root, self.root, Mock())
+        for key in (unread, retained, barcode):
+            state = self.catalog.working_set('identify', {'assets': [key]})
+            record = state['assets'][key]
+            record['stage_metadata'] = {
+                'method': METHODS['metadata'], 'evidence': evidence_version(record),
+                'next_at': instant(self.now + timedelta(days=7)), 'evaluation': 'previous',
+            }
+            self.catalog.save(state, expected=state['revision'])
+            self.work.add('metadata', key, input_rev='previous', method=METHODS['metadata'], now=self.now)
+            self.assertEqual(metadata.step(now=self.now), 'done')
+        retained_printed = self.catalog.get('assets', retained)['printed']
+
+        for key in (unread, retained):
+            self.assertEqual(self.discover(key, self.now), 'backfill')
+            self.assertEqual(actor.step(now=self.now), 'defer')
+        self.assertNotIn('printed', self.catalog.get('assets', unread))
+        self.assertEqual(self.catalog.get('assets', retained)['printed'], retained_printed)
+        self.assertEqual(self.work.counts('metadata'), {'metadata': {'done': 3}})
+        discovery.discover(self.tasks, now=self.now, keys=[unread, retained])
+        self.assertEqual(self.work.counts('metadata'), {'metadata': {'done': 3}})
+
+        self.assertEqual(self.discover(barcode, self.now), 'backfill')
+        self.assertEqual(actor.step(now=self.now), 'done')
+        self.assertEqual(self.catalog.get('assets', barcode)['printed']['pages'][0]['text'],
+                         'ISBN 9780306406157')
+        self.assertEqual(self.work.counts('metadata'), {'metadata': {'done': 2, 'ready': 1}})
+
+        submitted_at = self.now + timedelta(seconds=FILL_SECONDS)
+        self.assertEqual(actor.step(now=submitted_at), 'idle')
+        finished_at = submitted_at + timedelta(seconds=POLL_SECONDS)
+        for key in (unread, retained):
+            self.assertEqual(actor.step(now=finished_at), 'done')
+            self.assertEqual(self.catalog.get('assets', key)['printed']['pages'][0]['text'], f'Asterix\n{key}')
+        self.assertEqual(self.work.counts('metadata'), {'metadata': {'ready': 3}})
+
     def test_metadata_method_reopens_task_with_stored_reading_only(self):
         from library.automatic import evidence_version
         from library.business_stages import BusinessStages

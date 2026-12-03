@@ -23,11 +23,10 @@ from xml.etree import ElementTree
 from PIL import Image
 
 from library.primitives import LibraryError
-from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, READER_POLICY
+from library.readers import (GENERIC_ARCHIVE_SUFFIXES, MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES,
+                             MAX_EXPANDED, MAX_FILE, MAX_PAGES, READER_POLICY)
 
 MAX_MEMBER = 64 * 1024 ** 2
-MAX_EXPANDED = 2 * 1024 ** 3
-MAX_PAGES = 2000
 PAGE_SUFFIXES = frozenset(('.jpg', '.jpeg', '.png', '.webp', '.gif'))
 MULTIPLE_IMAGE_GROUPS = 'Multiple image groups: possible multi-work archive'
 # rarfile 4.5 decodes comments (at most 256 KiB) through a temporary RAR.
@@ -41,7 +40,7 @@ class PendingFile(LibraryError):
 
 
 def metadata(data: bytes) -> dict[str, str]:
-    if len(data) > 1024 ** 2 or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
+    if len(data) > MAX_COMICINFO_BYTES or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
         raise LibraryError('Unsafe or oversized XML')
     root = ElementTree.fromstring(data)
     if root.tag != 'ComicInfo':
@@ -141,7 +140,8 @@ def generic_image_archive(path: Path, real: str | None) -> set[PurePosixPath]:
     return set()
 
 
-def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], None] | None = None) -> dict[str, Any]:
+def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], None] | None = None,
+                    publication: bool = False) -> dict[str, Any]:
     output: dict[str, Any] = {'embedded': {}, 'pages': 0, 'folders': set()}
     expanded = 0
     count = 0
@@ -175,7 +175,8 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
             raise PendingFile('Multipart ZIP')
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
-            if len(entries) > MAX_PAGES + 100:
+            member_limit = MAX_ARCHIVE_MEMBERS + (1 if publication else 0)
+            if len(entries) > member_limit:
                 raise LibraryError('Archive member count limit')
             for entry in entries:
                 if entry.volume:
@@ -187,7 +188,9 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
                     if '..' in PurePosixPath(entry.filename).parts:
                         raise LibraryError('Unsafe archive directory')
                     continue
-                expanded += entry.file_size
+                # The generated metadata entry is bounded independently by metadata().
+                if not publication or entry.filename != 'ComicInfo.xml':
+                    expanded += entry.file_size
                 if entry.file_size > MAX_MEMBER or expanded > MAX_EXPANDED:
                     raise LibraryError('Archive expansion limit')
                 consume(entry.filename, archive.read(entry))
@@ -208,7 +211,7 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
                 entries = archive.infolist()
                 for entry in entries:
                     count += 1
-                    if count > MAX_PAGES + 100 or entry.is_symlink() or entry.file_redir:
+                    if count > MAX_ARCHIVE_MEMBERS or entry.is_symlink() or entry.file_redir:
                         raise LibraryError('RAR count limit or links')
                     if entry.is_dir():
                         continue
@@ -413,7 +416,8 @@ def main() -> None:
                     output['tool_versions']['unrar'] = version.stdout.decode(errors='replace').splitlines()[1:3]
                 os.chmod(destination, 0o600)
             else:
-                output = inspect_pdf(path) if suffix == '.pdf' else inspect_archive(path, suffix)
+                output = (inspect_pdf(path) if suffix == '.pdf' else
+                          inspect_archive(path, suffix, publication=operation == 'validate_publication'))
     except PendingFile as exc:
         output = {'status': 'pending', 'reason': str(exc)}
     except Exception as exc:

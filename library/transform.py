@@ -35,7 +35,7 @@ def transform_archive(source: Path, destination: Path, xml: bytes, asset_hash: s
     output = destination / 'book.cbz'
     if fingerprint(source) != before or sha256(source) != asset_hash or sha256(output) != outcome['artifact_sha256']:
         raise LibraryError('Transformation bytes or original changed')
-    parsed = inspect_file(output, stable_seconds=.01)
+    parsed = inspect_file(output, stable_seconds=.01, publication=True)
     if (parsed['status'] != 'validated' or parsed['page_manifest'] != outcome['page_manifest']
             or parsed.get('ancillary_manifest') != outcome.get('ancillary_manifest')):
         raise LibraryError('Generated CBZ failed independent page/content readback')

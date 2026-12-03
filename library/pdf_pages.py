@@ -10,9 +10,9 @@ from typing import Any, Callable
 import pikepdf
 
 from library.primitives import LibraryError
+from library.readers import MAX_EXPANDED, MAX_PAGES
 
-MAX_EXPANDED = 2 * 1024**3
-MAX_PAGES = 2000
+PDF_IMAGE_EXTRACTION_TIMEOUT = 600
 
 
 def inspect_pdf(path: Path) -> dict[str, Any]:
@@ -41,7 +41,7 @@ def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
     with tempfile.TemporaryDirectory() as directory:
         prefix = Path(directory) / 'img'
         subprocess.run(['pdfimages', '-all', str(path), str(prefix)],
-                       timeout=300, capture_output=True, check=True)
+                       timeout=PDF_IMAGE_EXTRACTION_TIMEOUT, capture_output=True, check=True)
         images = sorted(Path(directory).iterdir())
         extracted = len(images) == count and all(p.suffix in ('.jpg', '.png', '.jp2', '.tif') for p in images)
         for index in wanted:

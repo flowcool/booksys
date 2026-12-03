@@ -27,4 +27,4 @@ def work_items_for(database: Database) -> WorkItems:
     from library.stage_runtime import TIMEOUTS
     # The supervisor forces process death at deadline + 5 s. Reclaim only after it.
     return WorkItems(database, max_attempts=dict(MAX_ATTEMPTS),
-                     lease_seconds_by_stage={'collection': TIMEOUTS['collection'] + 10})
+                     lease_seconds_by_stage={stage: TIMEOUTS[stage] + 10 for stage in ('collection', 'copies')})

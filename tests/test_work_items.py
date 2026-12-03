@@ -45,11 +45,11 @@ class WorkItemsTests(unittest.TestCase):
         with self.database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
 
-    def test_collection_claim_outlasts_supervisor_hard_stop(self) -> None:
+    def test_long_running_claims_outlast_their_supervisor_hard_stop(self) -> None:
         from library.work_stages import work_items_for
         work = work_items_for(self.database)
         self.addCleanup(work.close)
-        for stage in ('collection', 'routing'):
+        for stage in ('collection', 'copies', 'routing'):
             work.add(stage, 'x', input_rev='r', method='m', now=T0)
             self.assertIsNotNone(work.claim(stage, 'A', now=T0))
         self.assertIsNone(work.claim('collection', 'B', now=T0 + timedelta(seconds=420)))
@@ -59,6 +59,11 @@ class WorkItemsTests(unittest.TestCase):
         recovered = work.claim('collection', 'B', now=T0 + timedelta(seconds=611))
         self.assertIsNotNone(recovered)
         self.assertEqual(recovered.attempts, 2)
+        self.assertIsNone(work.claim('copies', 'B', now=T0 + timedelta(seconds=601)))
+        self.assertIsNone(work.claim('copies', 'B', now=T0 + timedelta(seconds=3605)))
+        recovered_copy = work.claim('copies', 'B', now=T0 + timedelta(seconds=3611))
+        self.assertIsNotNone(recovered_copy)
+        self.assertEqual(recovered_copy.attempts, 2)
 
     def test_oldest_first_and_wait_keeps_age(self) -> None:
         work = self.make()
