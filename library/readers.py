@@ -11,6 +11,12 @@ from library.primitives import now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
 
 MAX_FILE = 2 * 1024 ** 3
+MAX_EXPANDED = 2 * 1024 ** 3
+MAX_PAGES = 2000
+MAX_ARCHIVE_MEMBERS = MAX_PAGES + 100
+MAX_COMICINFO_BYTES = 1024 ** 2
+# One generated ComicInfo entry, two filename copies per member, and bounded ZIP64 headers.
+MAX_CBZ_FILE = MAX_EXPANDED + MAX_COMICINFO_BYTES + (MAX_ARCHIVE_MEMBERS + 1) * (2 * 65_535 + 128) + 128
 READER_POLICY = 'single-comic-4'
 GENERIC_ARCHIVE_SUFFIXES = {'.zip': '.cbz', '.rar': '.cbr'}
 COMIC_SUFFIXES = frozenset(('.pdf', '.cbz', '.cbr', *GENERIC_ARCHIVE_SUFFIXES))
@@ -20,7 +26,7 @@ from library.reader_inputs import sha256 as sha256, fingerprint as fingerprint
 
 
 def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str | None = None,
-                 barcode: bool = False) -> dict[str, Any]:
+                 barcode: bool = False, publication: bool = False) -> dict[str, Any]:
     try:
         path = path.absolute()
         if any(p.is_symlink() for p in (path, *path.parents)):
@@ -28,7 +34,10 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
         first = fingerprint(path)
         suffix = path.suffix.lower()
         generic_archive = suffix in GENERIC_ARCHIVE_SUFFIXES
-        if first[2] == 0 or (first[2] > MAX_FILE and not generic_archive):
+        if publication and suffix != '.cbz':
+            raise LibraryError('Publication readback requires a CBZ')
+        size_limit = MAX_CBZ_FILE if publication else MAX_FILE
+        if first[2] == 0 or (first[2] > size_limit and not generic_archive):
             raise LibraryError('File size limit or empty file')
         if suffix not in COMIC_SUFFIXES:
             return {'status': 'pending', 'reason': 'Unsupported or ambiguous suffix', 'reader_policy': READER_POLICY}
@@ -41,7 +50,8 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
         if expected_sha256 is not None and asset_hash is not None and asset_hash != expected_sha256:
             raise LibraryError('Telegram file SHA-256 differs from the receipt')
         from library.decode import run
-        outcome = run('validate_generic' if generic_archive else 'validate', path)
+        operation = 'validate_publication' if publication else 'validate_generic' if generic_archive else 'validate'
+        outcome = run(operation, path)
         if outcome.get('status') == 'pending':
             return {**outcome, 'reader_policy': READER_POLICY}
         if outcome.get('reader_policy') != READER_POLICY:

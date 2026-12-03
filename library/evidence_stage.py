@@ -165,9 +165,10 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
     if barcode:
         asset['barcode'] = barcode
     asset['file_evidence'] = {**result, 'priority': pending.source}
-    if 'readings' in result:
-        asset['printed'] = printed_evidence(pending.entity, barcode, result['readings'], asset.get('printed'))
     status = result['status']
+    # Staging a batch adds no printed evidence. Keep the existing metadata inputs.
+    if status != 'batch_pending' and 'readings' in result:
+        asset['printed'] = printed_evidence(pending.entity, barcode, result['readings'], asset.get('printed'))
     successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
                   if item.stage == 'metadata']
     outcome = 'done' if status == 'ready' else 'defer' if delay else 'retry'

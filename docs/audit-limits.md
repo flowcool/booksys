@@ -20,3 +20,14 @@ The approved source-set and expanded-total ceilings are each 10 GB
 (10,000,000,000 bytes). The per-child ceiling is 1 GiB; the bounds remain
 64 complete comics, 64 volumes and 256 entries. CPU, memory, wall-time,
 CRC, container-end and provenance checks remain enabled.
+
+## Copy conversion
+
+A generated CBZ can hold up to 2 GiB of expanded source content, plus the
+generated ComicInfo and bounded ZIP headers. Independent publication readback
+uses the same generated-file limit. Intake still accepts single source files
+up to 2 GiB.
+
+Whole-PDF image extraction has a 600-second limit. Per-page fallback rendering
+has a 300-second limit. The enclosing copies step has a 3,600-second limit.
+An abandoned copies claim becomes eligible for recovery after 3,610 seconds.

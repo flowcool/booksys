@@ -12,10 +12,11 @@ from xml.etree import ElementTree
 from lxml import etree  # type: ignore[import-untyped]
 
 from library.primitives import LibraryError
+from library.readers import MAX_COMICINFO_BYTES
 
 
 def validate_xml(data: bytes) -> None:
-    if len(data) > 1024**2 or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
+    if len(data) > MAX_COMICINFO_BYTES or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
         raise LibraryError('Unsafe or oversized ComicInfo XML')
     try:
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
@@ -53,7 +54,7 @@ def work_comicinfo(asset: dict[str, Any], work: dict[str, Any]) -> bytes:
             source = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error) as exc:
             raise LibraryError('Invalid source ComicInfo encoding') from exc
-        if len(source) > 1024**2 or b'<!DOCTYPE' in source.upper() or b'<!ENTITY' in source.upper():
+        if len(source) > MAX_COMICINFO_BYTES or b'<!DOCTYPE' in source.upper() or b'<!ENTITY' in source.upper():
             raise LibraryError('Unsafe or oversized ComicInfo XML')
         try:
             original = ElementTree.fromstring(source)

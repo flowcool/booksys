@@ -256,7 +256,8 @@ def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any
         fields['publisher'] = next(iter(publishers.values()))
     return {'status': STATUS, 'reason': 'Printed page and catalogue prove the series',
             'reason_code': 'series_proof_accepted', 'work': fields, 'identification_method': METHOD,
-            'series_proof': {'method': METHOD, 'checks': checks, 'page_numbers': numbers,
+            'series_proof': {'method': METHOD, 'checks': checks,
+                             'page_numbers': [list(number) for number in numbers],
                              'original_filenames': originals if 'B' in checks else [],
                              'edition_isbns': sorted(codes & {code for row in exact if row.get('edition_number')
                                                              for code in row['isbns']}),

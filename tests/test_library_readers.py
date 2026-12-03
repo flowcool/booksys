@@ -92,6 +92,109 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(result['status'], 'rejected')
             self.assertEqual(result['reason'], 'File size limit or empty file')
 
+    def test_publication_readback_allows_generated_overhead_without_widening_intake(self):
+        from library.readers import sha256
+        from library.transform import transform_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'volume.cbz'
+            work, output = root / 'work', root / 'copy'
+            work.mkdir()
+            output.mkdir()
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', image_bytes())
+            input_ceiling = source.stat().st_size
+            with patch('library.readers.MAX_FILE', input_ceiling), patch('library.decode.WORK_ROOT', str(work)):
+                result = transform_archive(source, output, b'<ComicInfo/>', sha256(source))
+                published = output / 'book.cbz'
+                self.assertGreater(published.stat().st_size, input_ceiling)
+                self.assertEqual(inspect_file(published, stable_seconds=0)['status'], 'rejected')
+            self.assertEqual(result['page_manifest'][0]['sha256'], hashlib.sha256(image_bytes()).hexdigest())
+
+    def test_publication_allows_one_metadata_entry_outside_the_payload_budget(self):
+        from library.reader_worker import inspect_archive
+
+        page = image_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', page)
+                archive.writestr('ComicInfo.xml', '<ComicInfo/>')
+            with patch('library.reader_worker.MAX_ARCHIVE_MEMBERS', 1), \
+                    patch('library.reader_worker.MAX_EXPANDED', len(page)):
+                outcome = inspect_archive(source, '.cbz', publication=True)
+                self.assertEqual(outcome['status'], 'validated')
+                self.assertEqual(outcome['pages'], 1)
+                with self.assertRaisesRegex(LibraryError, 'Archive member count limit'):
+                    inspect_archive(source, '.cbz')
+            with patch('library.reader_worker.MAX_EXPANDED', len(page)):
+                with self.assertRaisesRegex(LibraryError, 'Archive expansion limit'):
+                    inspect_archive(source, '.cbz')
+                with zipfile.ZipFile(source, 'a') as archive:
+                    archive.writestr('extra.png', page)
+                with self.assertRaisesRegex(LibraryError, 'Archive expansion limit'):
+                    inspect_archive(source, '.cbz', publication=True)
+
+    def test_only_transform_raises_the_decoder_file_limit(self):
+        import subprocess
+        import sys
+        from library.decode import run
+        from library.readers import MAX_CBZ_FILE
+
+        launch = subprocess.Popen
+        probe = """
+import errno, json, os, resource, sys
+limit, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+with open(os.path.join(sys.argv[1], 'probe'), 'wb') as output:
+    output.truncate(limit)
+    try:
+        output.truncate(limit + 1)
+    except OSError as error:
+        assert error.errno == errno.EFBIG
+    else:
+        raise AssertionError('The sparse output exceeded its file limit')
+print(json.dumps({'limit': limit}))
+"""
+
+        def inspect_limit(argv, **kwargs):
+            return launch([sys.executable, '-c', probe, argv[-1]], **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'volume.cbz'
+            source.write_bytes(b'fixture')
+            with patch('library.decode.WORK_ROOT', folder), patch('library.decode.subprocess.Popen', inspect_limit):
+                limit = run('transform', source)['limit']
+                self.assertEqual(limit, MAX_CBZ_FILE)
+                self.assertGreater(limit, 2 * 1024**3)
+                for operation in ('validate', 'validate_publication', 'bundle'):
+                    self.assertEqual(run(operation, source)['limit'], 1024**3)
+                self.assertEqual(run('printed_pages', source)['limit'], 64 * 1024**2)
+
+    def test_pdf_transform_allows_longer_image_extraction_with_same_render_budget(self):
+        import subprocess
+        from library.pdf_pages import convert_pdf_pages
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'volume.pdf'
+            with pikepdf.new() as document:
+                document.add_blank_page()
+                document.save(source)
+
+            def poppler(argv, *, timeout, capture_output, check):
+                if argv[0] == 'pdfimages':
+                    self.assertEqual(timeout, 600)
+                    return subprocess.CompletedProcess(argv, 0)
+                self.assertEqual(argv[0], 'pdftoppm')
+                self.assertEqual(timeout, 300)
+                return subprocess.CompletedProcess(argv, 0, stdout=image_bytes())
+
+            pages = {}
+            with patch('library.pdf_pages.subprocess.run', side_effect=poppler):
+                result = convert_pdf_pages(source, pages.__setitem__)
+            self.assertEqual(pages, {'000001.jpg': image_bytes()})
+            self.assertEqual(result['pages'], 1)
+
     def check_small_ancillary_member(self, name: str) -> None:
         from library.reader_worker import inspect_archive
 

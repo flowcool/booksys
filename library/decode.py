@@ -14,15 +14,19 @@ from typing import Any
 
 from library.primitives import LibraryError, sync_dir
 from library.reader_inputs import fingerprint
+from library.readers import MAX_CBZ_FILE
 
 WORK_ROOT = '/data/booksys/work'
 
 
-def _limits() -> None:
+def _limits(file_bytes: int = 1024**3) -> None:
     # Bound decoder virtual address space independently of the container memory cap.
     resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
-    # Bound each decoder output file to 1 GiB of local work storage.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1024**3, 1024**3))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (file_bytes, file_bytes))
+
+
+def _transform_limits() -> None:
+    _limits(MAX_CBZ_FILE)
 
 
 def _evidence_limits() -> None:
@@ -39,14 +43,16 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
     before = fingerprint(source)
     # Bound decoding wall time, including slow input reads (plus 1 s per 2 MiB of source); the process group is killed on expiry.
     evidence = operation in ('barcode_pages', 'printed_pages')
-    timeout = {'validate': 45, 'validate_generic': 45, 'first_page': 45, 'barcode_pages': 45, 'printed_pages': 45,
+    timeout = {'validate': 45, 'validate_generic': 45, 'validate_publication': 45,
+               'first_page': 45, 'barcode_pages': 45, 'printed_pages': 45,
                'cover_compare': 15, 'bundle': 180,
                'transform': 1800 if source.suffix.lower() == '.pdf' else 60}[operation]
+    limits = _evidence_limits if evidence else _transform_limits if operation == 'transform' else _limits
     work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
     try:
         process = subprocess.Popen([sys.executable, '-m', 'library.reader_worker', str(source), source.suffix.lower(), operation, str(work)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
-            preexec_fn=_evidence_limits if evidence else _limits,
+            preexec_fn=limits,
             env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(work), 'TMPDIR': str(work),
                  'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
         timeout += 0 if operation == 'cover_compare' else before[2] // (2 * 1024**2)
