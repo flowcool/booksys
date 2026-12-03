@@ -92,15 +92,26 @@ class Catalog:
 
     def prepare(self, state: dict[str, Any]) -> PreparedResult:
         """Detach the result before the short durable completion transaction."""
-        from library.codec import encode
+        from library.codec import CodecError, encode
         from library.store import Change, PreparedResult
         if not isinstance(state, WorkingState):
             raise LibraryError('PostgreSQL mutation requires a declared working set')
         change = Change()
         for kind in TABLES:
             before, after = state.original[kind], state[kind]
-            updates = {ident: copy.deepcopy(record) for ident, record in after.items()
-                       if ident not in before or encode(record) != encode(before[ident])}
+            updates = {}
+            for ident, record in after.items():
+                if ident in before:
+                    side = 'current'
+                    try:
+                        current = encode(record)
+                        side = 'previous'
+                        previous = encode(before[ident])
+                    except CodecError as exc:
+                        raise CodecError(f'{side} {kind} record: {exc} (record {ident})') from exc
+                    if current == previous:
+                        continue
+                updates[ident] = copy.deepcopy(record)
             if state.media_omitted:
                 for ident, record in updates.items():
                     if 'cover' not in record and 'cover' not in before.get(ident, {}):
