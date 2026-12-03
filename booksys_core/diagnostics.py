@@ -478,7 +478,7 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
         tb = tb.tb_next
     details: dict[str, Any] = {'reason': reason, 'exception_type': kind if kind in ERRORS else 'Exception', 'stack': stack[-32:]}
     message = _exception_message(str(exc))
-    if message:
+    if message and message != reason:
         details['message'] = message
     cause = exc.__cause__ if exc.__cause__ is not None else (
         None if exc.__suppress_context__ else exc.__context__)
