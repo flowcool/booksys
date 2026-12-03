@@ -183,6 +183,20 @@ class AdmissionRecovery(Publisher):
             asset['reader_selection'] = operation['reader_selection']
         self._terminal(operation,self.store.prepare(state))
 
+    def _retain_unadmitted(self, op: dict[str, Any], target: Path, retained: Path) -> None:
+        if target.exists():
+            if retained.exists() or retained.is_symlink():
+                raise LibraryError('Unadmitted recovery target already exists')
+            # commit() verified the exposed bytes before attempting catalogue readback.
+            rename_atomic(target, retained, private_root=self.root)
+            verify(retained, op['manifest'])
+            return
+        verify(retained, op['manifest'])
+        # The earlier rename may have stopped before syncing the directories.
+        if target.parent.exists():
+            sync_dir(target.parent)
+        sync_dir(retained.parent)
+
     def _interrupt_published(self, op: dict[str, Any], target: Path) -> None:
         try:
             if not re.fullmatch('[0-9a-f]{32}', op['id']):
@@ -190,58 +204,56 @@ class AdmissionRecovery(Publisher):
             recovery = self.recovery / op['id']
             retained = self.recovery / (op['id'] + '-unadmitted')
             exposed = target.exists()
-            retained_exists = retained.exists() or retained.is_symlink()
-            if not exposed and not retained_exists:
+            if not exposed and not (retained.exists() or retained.is_symlink()):
                 raise LibraryError('Published admission target is missing')
-            current = (self.store.get('assets', op['asset']) or {}).get('admission')
+            asset = self.store.get('assets', op['asset'])
+            if asset is None:
+                raise LibraryError('Admission asset is missing')
+            current = asset.get('admission')
             if current != op.get('previous'):
                 raise LibraryError('Admission ownership changed')
-            if not current:
-                raise LibraryError('Previous admission is missing')
-            if current.get('operation') == op['id']:
-                raise LibraryError('Catalogue already owns the published admission')
-            previous_target = current.get('target')
-            if not isinstance(previous_target, str) or not previous_target:
-                raise LibraryError('Previous admission target is missing from the journal')
-            previous_manifest = current.get('manifest')
-            if not isinstance(previous_manifest, dict) or not previous_manifest:
-                raise LibraryError('Previous admission manifest is missing or invalid')
-            previous = self.target_path(previous_target)
-            if previous == target:
-                raise LibraryError('Previous admission owns the published target')
-            previous_exists = previous.exists()
             recovery_exists = recovery.exists() or recovery.is_symlink()
-            if previous_exists and recovery_exists:
-                raise LibraryError('Admission recovery divergence')
-            if not previous_exists and not recovery_exists:
-                raise LibraryError('Previous admission target is missing')
-            try:
-                verify(recovery if recovery_exists else previous, previous_manifest)
-            except (LibraryError, OSError) as exc:
-                location = 'recovery' if recovery_exists else 'target'
-                raise LibraryError(f'Previous admission {location} failed verification: {exc}') from exc
-            if exposed:
-                if retained_exists:
-                    raise LibraryError('Unadmitted recovery target already exists')
-                rename_atomic(target, retained, private_root=self.root)
-            verify(retained, op['manifest'])
-            if not exposed:
-                # The earlier rename may have stopped before syncing the directories.
-                if target.parent.exists():
-                    sync_dir(target.parent)
-                sync_dir(retained.parent)
-            if recovery_exists:
-                self.prepare_parent(previous)
-                # Persist any recreated parents before moving the catalogue owner's copy.
-                for parent in previous.parents:
-                    sync_dir(parent)
-                    if parent == self.root:
-                        break
-                rename_atomic(recovery, previous, private_root=self.root)
-                verify(previous, previous_manifest)
-            elif not exposed:
-                # The restore may have stopped before syncing its destination.
-                sync_dir(previous.parent)
+            if current is None and op['status'] == 'holding' and op['previous'] is None:
+                if recovery_exists:
+                    raise LibraryError('Unexpected previous admission recovery')
+                self._retain_unadmitted(op, target, retained)
+            else:
+                if not current:
+                    raise LibraryError('Previous admission is missing')
+                if current.get('operation') == op['id']:
+                    raise LibraryError('Catalogue already owns the published admission')
+                previous_target = current.get('target')
+                if not isinstance(previous_target, str) or not previous_target:
+                    raise LibraryError('Previous admission target is missing from the journal')
+                previous_manifest = current.get('manifest')
+                if not isinstance(previous_manifest, dict) or not previous_manifest:
+                    raise LibraryError('Previous admission manifest is missing or invalid')
+                previous = self.target_path(previous_target)
+                if previous == target:
+                    raise LibraryError('Previous admission owns the published target')
+                previous_exists = previous.exists()
+                if previous_exists and recovery_exists:
+                    raise LibraryError('Admission recovery divergence')
+                if not previous_exists and not recovery_exists:
+                    raise LibraryError('Previous admission target is missing')
+                try:
+                    verify(recovery if recovery_exists else previous, previous_manifest)
+                except (LibraryError, OSError) as exc:
+                    location = 'recovery' if recovery_exists else 'target'
+                    raise LibraryError(f'Previous admission {location} failed verification: {exc}') from exc
+                self._retain_unadmitted(op, target, retained)
+                if recovery_exists:
+                    self.prepare_parent(previous)
+                    # Persist any recreated parents before moving the catalogue owner's copy.
+                    for parent in previous.parents:
+                        sync_dir(parent)
+                        if parent == self.root:
+                            break
+                    rename_atomic(recovery, previous, private_root=self.root)
+                    verify(previous, previous_manifest)
+                elif not exposed:
+                    # The restore may have stopped before syncing its destination.
+                    sync_dir(previous.parent)
         except (LibraryError, OSError) as exc:
             raise LibraryError(f"Cannot roll back admission journal {op['id']} ({op['phase']}): {exc}") from exc
         self.transition(op, 'interrupted')
@@ -273,8 +285,11 @@ class AdmissionRecovery(Publisher):
             private_tree(self.root)
             self.capacity.check(self.root, 0)
             rename_atomic(stage, target, private_root=self.root)
-        recover_stale = (op['phase'] == 'published' and op.get('status') == 'classified'
-                         and bool(op.get('conflict')))
+        status = op.get('status')
+        previous = op.get('previous')
+        recover_stale = (op['phase'] == 'published' and bool(op.get('conflict'))
+                         and (status == 'classified' or (status == 'periodical' and bool(previous))
+                              or (status == 'holding' and 'previous' in op and previous is None)))
         if target.exists():
             self.commit(op, recover_stale=recover_stale)
         elif recover_stale:

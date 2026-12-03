@@ -119,6 +119,148 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(publisher.store.get('assets', stranded['asset'])['admission'], previous)
         self.assertEqual(manifest(publisher.root / previous['target']), previous['manifest'])
 
+    def test_stale_first_holding_copy_is_retained_and_worker_commits_current_copy(self):
+        store, reception, key, publisher = self.copies()
+        stranded = self.strand_copy(publisher, key, 'published')
+        self.assertEqual(stranded['status'], 'holding')
+        self.assertIsNone(stranded['previous'])
+        target = publisher.root / stranded['target']
+        self.assertEqual(manifest(target), stranded['manifest'])
+
+        state = store.working_set('admit', {'assets': [key]})
+        state['assets'][key]['work_result'] = {'status': 'review', 'work': {}, 'reason': 'New evidence'}
+        store.save(state, expected=state['revision'])
+        backend = store.backend()
+        StageTasks.upgrade(backend)
+        tasks = StageTasks(backend)
+        work = WorkItems(backend._database, max_attempts={'copies': 3})
+        self.addCleanup(work.close)
+        stages = BusinessStages(store, reception, publisher.root,
+                                Providers(store.directory / 'cache'), isolated=True)
+        actor = WorkActor(backend, work, 'copies', lambda task, stamp: stages.execute(task, now=stamp),
+                          receipt=stages.receipt)
+        now = datetime.now(timezone.utc)
+
+        with patch.dict('os.environ', {'BOOKSYS_WORK_STAGES': 'metadata,copies'}):
+            stages.discover(tasks, now=now, keys=[key])
+            first = work.claim('copies', 'interrupted-worker', now=now)
+            self.assertIsNotNone(first)
+            self.assertTrue(work.retry(first, 'inputs changed', timedelta(0), now=now))
+            self.assertEqual(actor.step(now=now), 'done')
+
+        fresh = store.get('assets', key)['admission']
+        self.assertEqual(fresh['target'], stranded['target'])
+        self.assertNotEqual(fresh['operation'], stranded['id'])
+        self.assertEqual(publisher.operations.get(fresh['operation'])['phase'], 'committed')
+        self.assertEqual(publisher.operations.get(stranded['id']), {**stranded, 'phase': 'interrupted'})
+        self.assertEqual(manifest(target), fresh['manifest'])
+        self.assertNotEqual(fresh['manifest']['fiche.md'], stranded['manifest']['fiche.md'])
+        self.assertEqual(manifest(publisher.recovery / (stranded['id'] + '-unadmitted')), stranded['manifest'])
+
+    def test_first_holding_rollback_resumes_after_target_move(self):
+        store, _, key, publisher = self.copies()
+        stranded = self.strand_copy(publisher, key, 'published')
+        self.identify(store, key, {'title': 'Current work'})
+        target = publisher.root / stranded['target']
+        retained = publisher.recovery / (stranded['id'] + '-unadmitted')
+
+        def crash_after_rename(source, destination, **options):
+            rename_atomic(source, destination, **options)
+            if destination == retained:
+                raise RuntimeError('rollback interrupted')
+
+        with patch('library.admission.rename_atomic', side_effect=crash_after_rename):
+            with self.assertRaisesRegex(RuntimeError, 'rollback interrupted'):
+                publisher.reconcile(asset=key)
+
+        self.assertEqual(publisher.operations.get(stranded['id']), stranded)
+        self.assertIsNone(store.get('assets', key).get('admission'))
+        self.assertFalse(target.exists())
+        self.assertEqual(manifest(retained), stranded['manifest'])
+        publisher.reconcile(asset=key)
+        publisher.reconcile(asset=key)
+        self.assertEqual(publisher.operations.get(stranded['id']), {**stranded, 'phase': 'interrupted'})
+        self.assertEqual(manifest(retained), stranded['manifest'])
+        self.assertIsNone(store.get('assets', key).get('admission'))
+
+    def test_first_holding_rollback_refuses_changed_owner_missing_drift_or_collision(self):
+        for damage, reason in (
+                ('owner', 'Admission ownership changed'),
+                ('missing', 'Published admission target is missing'),
+                ('drifted', 'Managed file drift'),
+                ('retained-drift', 'Managed file drift'),
+                ('collision', 'Unadmitted recovery target already exists'),
+                ('unexpected-recovery', 'Unexpected previous admission recovery')):
+            with self.subTest(damage=damage):
+                store, _, key, publisher = self.copies()
+                stranded = self.strand_copy(publisher, key, 'published')
+                self.identify(store, key, {'title': 'Current work'})
+                target = publisher.root / stranded['target']
+                retained = publisher.recovery / (stranded['id'] + '-unadmitted')
+                recovery = publisher.recovery / stranded['id']
+                if damage == 'owner':
+                    state = store.working_set('admit', {'assets': [key]})
+                    state['assets'][key]['admission'] = {
+                        **{field: stranded[field] for field in ('status', 'target', 'manifest', 'signature')},
+                        'operation': 'a' * 32,
+                    }
+                    store.save(state, expected=state['revision'])
+                elif damage == 'missing':
+                    target.rename(publisher.recovery / 'outside-this-journal')
+                elif damage == 'drifted':
+                    (target / 'fiche.md').write_bytes(b'changed')
+                elif damage == 'retained-drift':
+                    target.rename(retained)
+                    (retained / 'fiche.md').write_bytes(b'changed')
+                elif damage == 'collision':
+                    shutil.copytree(target, retained)
+                else:
+                    shutil.copytree(target, recovery)
+                current = store.get('assets', key).get('admission')
+                before = [manifest(path) if path.exists() else None for path in (target, retained, recovery)]
+                with self.assertRaisesRegex(LibraryError, reason):
+                    publisher.reconcile(asset=key)
+                self.assertEqual(publisher.operations.get(stranded['id']), stranded)
+                self.assertEqual(store.get('assets', key).get('admission'), current)
+                self.assertEqual([manifest(path) if path.exists() else None
+                                  for path in (target, retained, recovery)], before)
+
+    def test_stale_periodical_replacement_restores_previous_holding_before_retry(self):
+        store, reception, key, publisher = self.copies()
+        self.assertEqual(publisher.publish_asset(key)['status'], 'holding')
+        previous = store.get('assets', key)['admission']
+
+        def periodical(number):
+            state = store.working_set('admit', {'assets': [key]})
+            state['assets'][key]['work_result'] = {
+                'status': 'periodical', 'work': {'series': 'Fillette', 'number': number},
+            }
+            store.save(state, expected=state['revision'])
+
+        periodical('12')
+        with patch.object(store, 'prepare', side_effect=RuntimeError('catalogue write interrupted')):
+            with self.assertRaisesRegex(RuntimeError, 'catalogue write interrupted'):
+                publisher.publish_asset(key)
+        stranded, = [operation for operation in publisher.operations.for_asset(key, publisher.operation_applies)
+                     if operation['phase'] == 'published']
+        self.assertEqual(stranded['status'], 'periodical')
+        self.assertEqual(stranded['previous'], previous)
+        self.assertFalse((publisher.root / previous['target']).exists())
+        self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
+        periodical('13')
+
+        worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+        worker.reconcile(asset=key)
+        self.assert_published_rollback(publisher, previous, stranded)
+        fresh = worker.publish_asset(key)
+        self.assertEqual(fresh['phase'], 'committed')
+        self.assertEqual(fresh['status'], 'periodical')
+        self.assertEqual(Path(fresh['target']).parts[:3], ('Périodiques', 'Fillette', '13'))
+        self.assertEqual(store.get('assets', key)['admission']['operation'], fresh['id'])
+        self.assertEqual(manifest(publisher.root / fresh['target']), fresh['manifest'])
+        self.assertEqual(manifest(publisher.recovery / (stranded['id'] + '-unadmitted')), stranded['manifest'])
+        self.assertEqual(manifest(publisher.recovery / fresh['id']), previous['manifest'])
+
     def test_published_rollback_restores_previous_holding_copy(self):
         store, _, key, publisher = self.copies()
         previous, stranded = self.strand_after_previous_move(publisher, key)
