@@ -23,7 +23,8 @@ from library.reader_selection import identity, keeps_edition, output_pages, work
 from library.readers import sha256
 from library.transform import transform_archive
 from library.webtoons import series_key
-from library.xmlmetadata import work_comicinfo
+from library.xmlmetadata import (comicinfo_categories, effective_series, original_series_count,
+                                 projected_source_comicinfo, work_comicinfo)
 
 
 def work_fields(state: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -53,12 +54,29 @@ def projection(state: dict[str, Any], key: str, *,
     if status == 'series_identified' and not asset.get('contested'):
         fields = {field: result['work'][field] for field in ('series', 'number', 'title', 'author', 'publisher')
                   if field in result['work']}
-        signature = digest({'asset': key, 'series_identified': fields, 'family': result['work']['family']})
+        original = projected_source_comicinfo(asset)
+        overrides = asset.get('overrides', {})
+        for field, tag in (('manga', 'Manga'), ('age_rating', 'AgeRating')):
+            value = overrides.get(field)
+            if field not in overrides and field not in result.get('field_conflicts', {}) and original is not None:
+                # Contradictory repeated source categories provide no publication proof.
+                values = {element.text for element in original.findall(tag) if not len(element)}
+                if len(values) == 1:
+                    value = next(iter(values))
+            if isinstance(value, str) and value != 'Unknown' and value in comicinfo_categories(tag):
+                fields[field] = value
+        signature_inputs = {'asset': key, 'series_identified': fields, 'family': result['work']['family']}
+        accepted_series = fields['series'] if 'series' not in result.get('field_conflicts', {}) else None
+        original_count = original_series_count(original, accepted_series)
+        source_count = original_count.text if original_count is not None else None
+        if source_count is not None:
+            signature_inputs['source_count'] = source_count
+        signature = digest(signature_inputs)
         series_folder = Path('classified') / slug(result['work']['family']) / slug(fields['series'])
         if fields.get('number'):
             series_folder /= slug(fields['number'])
         leaf = 'series--' + key + '--' + signature[:12]
-        return {'status': 'classified', 'series_only': True, 'signature': signature,
+        return {'status': 'classified', 'series_only': True, 'signature': signature, 'source_count': source_count,
                 'target': str(series_folder / leaf), 'fields': fields, 'fiche_title': fields['series']}
     if status in ('periodical', 'webtoon'):
         fields = {field: result['work'][field] for field in ('series', 'number')}
@@ -75,7 +93,15 @@ def projection(state: dict[str, Any], key: str, *,
     work = work_fields(state, key)
     fields = {**(work or {}), **asset.get('overrides', {})}
     status = 'classified' if work else 'holding'
-    signature = digest({'asset': key, 'work': work, 'overrides': asset.get('overrides', {})})
+    signature_inputs = {'asset': key, 'work': work, 'overrides': asset.get('overrides', {})}
+    original = projected_source_comicinfo(asset)
+    if original is not None:
+        if original.find('Volume') is not None:
+            signature_inputs['omit_source_volume'] = True
+        if (original.find('Count') is not None
+                and original_series_count(original, effective_series(work or {}, asset.get('overrides', {}))) is None):
+            signature_inputs['omit_unproven_source_count'] = True
+    signature = digest(signature_inputs)
     work_title = (work or {}).get('title')
     series_fallback = work.get('series') if work and not work_title else None
     series, number, title = fields.get('series'), fields.get('number'), fields.get('title')
@@ -104,7 +130,9 @@ def current_projection(state: dict[str, Any], key: str, directory: Path) -> dict
 
 def publication_comicinfo(asset: dict[str, Any], desired: dict[str, Any], key: str) -> bytes:
     fields = desired['fields']
-    if desired['status'] in ('periodical', 'webtoon') or desired.get('series_only'):
+    if desired.get('series_only'):
+        return work_comicinfo({}, fields, source_count=desired.get('source_count'))
+    if desired['status'] in ('periodical', 'webtoon'):
         return work_comicinfo({}, fields)
     notes = 'Booksys; source_asset_sha256=' + key + '; admission=' + desired['status']
     old_notes = asset.get('embedded', {}).get('Notes', '')

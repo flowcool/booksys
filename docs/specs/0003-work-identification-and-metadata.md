@@ -198,9 +198,25 @@ stay empty. Preserve explicit operator corrections across later enrichment.
 A secondary-field conflict does not erase other supported fields.
 
 Keep a readable fiche and the central machine-readable reference. Write supported
-ComicInfo fields into each CBZ. Preserve ISBN centrally even if a chosen codec
-cannot represent it. Verify the codec/schema pair before adding GTIN or changing
-ComicInfo version. Komga's future import behaviour must be tested separately.
+ComicInfo fields into each CBZ. Retain the original ComicInfo bytes in the asset.
+Export the accepted issue as `Number`. Omit `Volume` because source files use it
+for several different values, including years and issue numbers.
+Keep a positive `Count` only when the original ComicInfo gives that total for
+the accepted series. Apply the same rule to copies identified by series only.
+Leave the total empty when series evidence disagrees. Never count files in a
+folder to derive it.
+
+Write `Manga=YesAndRightToLeft` when the original ComicInfo or an accepted
+edition override gives that exact value. An explicit `Yes` identifies manga
+without requesting right-to-left display. Family alone gives no reading direction.
+Write `AgeRating` only for an exact category accepted by the pinned schema.
+Derive no category from adult tags or a numeric recommended age.
+
+Pin ComicInfo output to the strict 2.0 schema. Preserve ISBN centrally. The
+[ComicInfo 2.1 draft](https://github.com/anansi-project/comicinfo/blob/0b6e0124adcde99eaf75d20cc924cc0b7eaf607c/drafts/v2.1/ComicInfo.xsd)
+accepts `GTIN`. The pinned 2.0 schema rejects it. A change to the codec and
+schema requires writer, reader and CBZ readback checks. Test Komga import
+separately against the chosen version.
 
 An automatic Bedetheque identification with series and number alone requires
 cover confirmation. A generic candidate title supplies no title proof. A series
