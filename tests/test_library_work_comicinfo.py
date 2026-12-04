@@ -108,14 +108,73 @@ class WorkComicInfoTests(unittest.TestCase):
         self.assertNotEqual(signature('series_identified'), signature('series_identified', count))
         self.assertEqual(signature('series_identified'), signature('series_identified', unrelated_count))
 
-    def test_gtin_requires_a_schema_version_change_even_when_isbn_is_valid(self):
+    def test_gtin_selects_pinned_draft_and_requires_a_canonical_isbn(self):
         from library.primitives import LibraryError
         from library.xmlmetadata import validate_xml
 
-        with self.assertRaisesRegex(LibraryError, 'pinned 2.0 schema'):
-            validate_xml(b'<ComicInfo><GTIN>9780306406157</GTIN></ComicInfo>')
+        self.assertEqual(validate_xml(b'<ComicInfo/>').stem, 'ComicInfo-2.0')
+        self.assertEqual(validate_xml(b'<ComicInfo><GTIN>9780306406157</GTIN></ComicInfo>').stem,
+                         'ComicInfo-2.1-draft')
+        with self.assertRaisesRegex(LibraryError, 'canonical checksum-valid'):
+            validate_xml(b'<ComicInfo><GTIN>9780306406158</GTIN></ComicInfo>')
+        with self.assertRaisesRegex(LibraryError, 'pinned ComicInfo-2.1-draft schema'):
+            validate_xml(b'<ComicInfo><GTIN>9780306406157</GTIN><Unknown/></ComicInfo>')
         self.assertIsNone(ET.fromstring(work_comicinfo({}, {
             'title': 'Known', 'isbn': '9780306406157'})).find('GTIN'))
+
+    def test_edition_bound_gtin_updates_only_a_compatible_verified_copy(self):
+        from library.admission import projection, publication_comicinfo
+        from library.series_evidence import METHOD
+
+        key, isbn = 'e' * 64, '9780306406157'
+        work = {'family': 'BD', 'series': 'Series', 'number': 2, 'isbn': '0-306-40615-2'}
+        work_result = {'status': 'identified', 'work': work}
+        asset = {'sha256': key, 'work_result': work_result, 'embedded': {'ISBN': isbn}}
+        barcode = {'asset_sha256': key, 'codes': [{'ean': isbn}]}
+
+        def export(data):
+            desired = projection({'assets': {key: data}}, key)
+            return desired['signature'], ET.fromstring(publication_comicinfo(data, desired, key))
+
+        original_signature, baseline = export(asset)
+        self.assertIsNone(baseline.find('GTIN'))
+        signature, qualified = export({**asset, 'barcode': barcode})
+        self.assertEqual(qualified.findtext('GTIN'), isbn)
+        self.assertNotEqual(signature, original_signature)
+        for data in ({**asset, 'barcode': {**barcode, 'asset_sha256': 'wrong'}},
+                     {**asset, 'barcode': barcode, 'embedded': {'ISBN': '9783440077894'}},
+                     {**asset, 'barcode': barcode, 'work_result': {**work_result,
+                         'field_conflicts': {'isbn': ['other edition']}}}):
+            self.assertIsNone(export(data)[1].find('GTIN'))
+
+        series_receipt = {**work_result, 'status': 'series_identified',
+                          'series_proof': {'method': METHOD, 'checks': ['C'], 'edition_isbns': [isbn]}}
+        self.assertEqual(export({**asset, 'barcode': barcode, 'work_result': series_receipt})[1].findtext('GTIN'), isbn)
+        self.assertIsNone(export({**asset, 'barcode': barcode,
+                                  'work_result': {**series_receipt, 'series_proof': {}}})[1].find('GTIN'))
+
+        rating = base64.b64encode(b'<ComicInfo><CommunityRating>4.25</CommunityRating></ComicInfo>').decode()
+        held_signature, held = export({**asset, 'barcode': barcode, 'source_comicinfo_base64': rating})
+        self.assertIsNone(held.find('GTIN'))
+        self.assertEqual(held.findtext('CommunityRating'), '4.25')
+        self.assertEqual(held_signature, original_signature)
+
+    def test_competing_or_attributed_categories_have_no_proof_in_either_export(self):
+        from library.admission import projection, publication_comicinfo
+
+        key = 'f' * 64
+        work = {'family': 'Manga', 'series': 'Series', 'number': 2}
+        source = b'<ComicInfo><Manga>YesAndRightToLeft</Manga><Manga>Yes</Manga><AgeRating attr="x">Teen</AgeRating></ComicInfo>'
+        for status in ('identified', 'series_identified'):
+            asset = {'work_result': {'status': status, 'work': work}}
+            clean = projection({'assets': {key: asset}}, key)
+            asset['source_comicinfo_base64'] = base64.b64encode(source).decode()
+            desired = projection({'assets': {key: asset}}, key)
+            root = ET.fromstring(publication_comicinfo(asset, desired, key))
+            self.assertIsNone(root.find('Manga'))
+            self.assertIsNone(root.find('AgeRating'))
+            self.assertEqual(clean['signature'] == desired['signature'], status == 'series_identified')
+            self.assertEqual(base64.b64decode(asset['source_comicinfo_base64']), source)
 
     def test_age_rating_accepts_exact_source_category_and_keeps_raw(self):
         for value, expected in (('Mature 17+', 'Mature 17+'), ('18+', None), ('mature 17+', None)):

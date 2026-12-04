@@ -12,24 +12,34 @@ from xml.etree import ElementTree
 
 from lxml import etree  # type: ignore[import-untyped]
 
+from library.bibliographic import equivalent_isbn
 from library.primitives import LibraryError
 from library.readers import MAX_COMICINFO_BYTES
 from library.work_identity import normalized
 
 SCHEMA_PATH = Path(__file__).parent / 'schemas/ComicInfo-2.0.xsd'
+GTIN_SCHEMA_PATH = SCHEMA_PATH.with_name('ComicInfo-2.1-draft.xsd')
 SCHEMA_NS = {'xs': 'http://www.w3.org/2001/XMLSchema'}
 
 
-def validate_xml(data: bytes) -> None:
+def validate_xml(data: bytes) -> Path:
     if len(data) > MAX_COMICINFO_BYTES or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
         raise LibraryError('Unsafe or oversized ComicInfo XML')
+    schema_path = SCHEMA_PATH
     try:
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
         root = etree.fromstring(data, parser)
-        schema = etree.XMLSchema(etree.parse(str(SCHEMA_PATH), parser))
+        gtin = root.find('GTIN')
+        if gtin is not None:
+            schema_path = GTIN_SCHEMA_PATH
+            code = gtin.text or ''
+            if not re.fullmatch(r'[0-9]{13}', code) or equivalent_isbn(code) != code:
+                raise LibraryError('ComicInfo GTIN is not a canonical checksum-valid ISBN-13')
+        schema = etree.XMLSchema(etree.parse(str(schema_path), parser))
         schema.assertValid(root)
     except (etree.XMLSyntaxError, etree.DocumentInvalid) as exc:
-        raise LibraryError('ComicInfo does not conform to the pinned 2.0 schema') from exc
+        raise LibraryError(f'ComicInfo does not conform to the pinned {schema_path.stem} schema') from exc
+    return schema_path
 
 
 WORK_XML_FIELDS = {'title': 'Title', 'series': 'Series', 'number': 'Number',
@@ -43,6 +53,27 @@ def comicinfo_categories(tag: str) -> frozenset[str]:
     schema = ElementTree.parse(SCHEMA_PATH)
     values = schema.findall(f"xs:simpleType[@name='{tag}']/xs:restriction/xs:enumeration", SCHEMA_NS)
     return frozenset(element.attrib['value'] for element in values)
+
+
+def source_category(original: ElementTree.Element, tag: str) -> ElementTree.Element | None:
+    matches = original.findall(tag)
+    if len(matches) != 1:
+        return None
+    element = matches[0]
+    if len(element) or element.attrib or element.text not in comicinfo_categories(tag):
+        return None
+    return element
+
+
+def gtin_preserves_rating(original: ElementTree.Element | None) -> bool:
+    if original is None:
+        return True
+    ratings = original.findall('CommunityRating')
+    if not ratings:
+        return True
+    # The 2.1 draft permits one significant fractional digit; 2.0 permits two.
+    rating = ratings[-1].text or ''
+    return len(rating.strip().partition('.')[2].rstrip('0')) <= 1
 
 
 def source_comicinfo(asset: dict[str, Any]) -> ElementTree.Element | None:
@@ -97,7 +128,8 @@ def original_series_count(original: ElementTree.Element | None, series: Any) -> 
     return counts[0]
 
 
-def work_comicinfo(asset: dict[str, Any], work: dict[str, Any], *, source_count: str | None = None) -> bytes:
+def work_comicinfo(asset: dict[str, Any], work: dict[str, Any], *, source_count: str | None = None,
+                   gtin: str | None = None) -> bytes:
     """Export common work fields while retaining supported source annotations.
 
     Raw source XML stays in the asset. The strict 2.0 export omits Volume
@@ -114,8 +146,12 @@ def work_comicinfo(asset: dict[str, Any], work: dict[str, Any], *, source_count:
     original = source_comicinfo(asset)
     if original is not None:
         for element in original:
-            if element.tag in order and element.tag not in ('Volume', 'Count'):
+            if element.tag in order and element.tag not in ('Volume', 'Count', 'Manga', 'AgeRating'):
                 elements[element.tag] = deepcopy(element)
+        for tag in ('Manga', 'AgeRating'):
+            category = source_category(original, tag)
+            if category is not None:
+                elements[tag] = deepcopy(category)
     overrides = asset.get('overrides', {})
     if source_count is not None:
         count = ElementTree.Element('Count')
@@ -183,13 +219,16 @@ def work_comicinfo(asset: dict[str, Any], work: dict[str, Any], *, source_count:
         element = ElementTree.Element('PageCount')
         element.text = str(asset['pages'])
         elements['PageCount'] = element
-    age = elements.get('AgeRating')
-    if age is not None and (len(age) or age.text not in comicinfo_categories('AgeRating')):
-        elements.pop('AgeRating')
+    for tag in ('Manga', 'AgeRating'):
+        category = elements.get(tag)
+        if category is not None and category.text not in comicinfo_categories(tag):
+            elements.pop(tag)
     root = ElementTree.Element('ComicInfo')
     for tag in order:
         if tag in elements:
             root.append(elements[tag])
+    if gtin is not None:
+        ElementTree.SubElement(root, 'GTIN').text = gtin
     data = ElementTree.tostring(root, encoding='utf-8', xml_declaration=True)
     validate_xml(data)
     return bytes(data)
