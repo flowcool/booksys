@@ -695,8 +695,8 @@
         {
           "id": "dpkg:libssl3t64:amd64",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:libstdc++6:amd64",
@@ -863,14 +863,14 @@
         {
           "id": "dpkg:openssl",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:openssl-provider-legacy",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:passwd",
@@ -1572,7 +1572,7 @@
           "id": "dpkg:libssl3t64:amd64",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -1692,7 +1692,7 @@
           "id": "dpkg:openssl",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -1700,7 +1700,7 @@
           "id": "dpkg:openssl-provider-legacy",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -3235,8 +3235,8 @@
         {
           "id": "dpkg:libssl3t64:amd64",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:libstdc++6:amd64",
@@ -3433,14 +3433,14 @@
         {
           "id": "dpkg:openssl",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:openssl-provider-legacy",
           "source": "openssl",
-          "source_version": "3.5.7-1~deb13u3",
-          "version": "3.5.7-1~deb13u3"
+          "source_version": "3.5.10-1~deb13u1",
+          "version": "3.5.10-1~deb13u1"
         },
         {
           "id": "dpkg:passwd",
@@ -4654,7 +4654,7 @@
           "id": "dpkg:libssl3t64:amd64",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -4918,7 +4918,7 @@
           "id": "dpkg:openssl",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -4926,7 +4926,7 @@
           "id": "dpkg:openssl-provider-legacy",
           "license": "Apache-2.0 AND Artistic AND Artistic or GPL-1+ AND GPL-1+",
           "sources": [
-            "debian_openssl_3.5.7-1_deb13u3"
+            "debian_openssl_3.5.10-1_deb13u1"
           ],
           "rationale": "Retain complete exact distribution source including patches/build instructions. No System Library exclusion. Full installed copyright retained."
         },
@@ -12323,11 +12323,11 @@
       "url": "https://deb.debian.org/debian/pool/main/libs/libssh2/libssh2_1.11.1-1+deb13u2.dsc",
       "sha256": "f584c22bccd948a432cc56f64adb896af2cb26d9b38bcaac13cdc7907e766599"
     },
-    "debian_openssl_3.5.7-1_deb13u3": {
+    "debian_openssl_3.5.10-1_deb13u1": {
       "package": "openssl",
-      "version": "3.5.7-1~deb13u3",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.7-1~deb13u3.dsc",
-      "sha256": "9cdb0d9daf0773ca5c0f3f5ea1fc59b1106a99e005a5c048948b826e8d3b47e1"
+      "version": "3.5.10-1~deb13u1",
+      "url": "https://security.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.5.10-1~deb13u1.dsc",
+      "sha256": "6f27da43277909bd1552ee6b8e3b004d42d49f3482366fb5a87338f354771b8f"
     },
     "debian_systemd_257.13-1_deb13u1": {
       "package": "systemd",
