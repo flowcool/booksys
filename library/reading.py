@@ -60,12 +60,18 @@ def allowlist(path: Path) -> list[Entry]:
             or not isinstance(data['entries'], list) or len(data['entries']) > MAX_PILOT):
         raise LibraryError('Invalid reading allowlist')
     entries = data['entries']
+    integral_series: set[tuple[str, str]] = set()
     for entry in entries:
         if (not isinstance(entry, dict) or set(entry) != {'asset', 'sha256', 'target'}
                 or not all(isinstance(value, str) for value in entry.values())
                 or not HASH.fullmatch(entry['asset']) or not HASH.fullmatch(entry['sha256'])):
             raise LibraryError('Invalid reading allowlist entry')
-        target_path(entry['target'])
+        path = target_path(entry['target'])
+        if re.match(r'^Intégrale(?: |$)', path.stem):
+            series = (path.parts[0], normalized(path.parts[1], 'series'))
+            if series in integral_series:
+                raise LibraryError('Reading allowlist contains multiple integrals for a series')
+            integral_series.add(series)
     if len({entry['asset'] for entry in entries}) != len(entries) or len({
             entry['target'].casefold() for entry in entries}) != len(entries):
         raise LibraryError('Reading allowlist repeats an asset or target')
@@ -81,6 +87,7 @@ class Candidate:
     series: str
     issue: str
     title: str
+    integral: bool = False
 
     @property
     def series_key(self) -> str:
@@ -88,11 +95,31 @@ class Candidate:
 
     @property
     def issue_key(self) -> str:
-        return self.series_key + ':' + digest(self.issue)
+        return self.series_key + ':' + digest(['integral'] if self.integral else self.issue)
+
+
+def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
+    from library.names import parse_name
+
+    markers: set[str] = set()
+    numbered = False
+    for origin in origins.values():
+        path = origin.get('path')
+        if (origin.get('availability') != 'validated' or origin.get('sha256') != asset_id
+                or origin.get('parent_origin') or not isinstance(path, str)):
+            continue
+        label = Path(path).stem
+        markers.update(re.findall(r'(?<!\S)#INT([0-9]{0,3})(?=\s|$)', label, re.I))
+        numbered |= bool(parse_name(Path(path).name).get('number')
+                         or re.search(r'(?<!\S)#\s*[0-9]+(?=\s|$)', label))
+    ordinals = {str(int(value)) for value in markers if value}
+    if not markers or numbered or len(ordinals) > 1:
+        raise LibraryError('Reading publication requires a confirmed integral marker without a numbered contradiction')
+    return next(iter(ordinals), '')
 
 
 def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str = '',
-              require_selection: bool = False) -> Candidate:
+              require_selection: bool = False, allow_integrals: bool = False) -> Candidate:
     store = catalog.backend()
     asset = store.get('assets', asset_id, media=False)
     if asset is None or not eligible_asset(asset):
@@ -112,16 +139,22 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
     if work['status'] == 'identified':
         fields = {**fields, **asset.get('overrides', {})}
     family, series, number = (fields.get(field) for field in ('family', 'series', 'number'))
+    integral = fields.get('integral')
     if (not isinstance(family, str) or family not in FAMILIES
             or not isinstance(series, str) or not normalized(series, 'series')
-            or isinstance(number, bool) or not isinstance(number, (str, int, float))
-            or fields.get('integral')):
+            or (integral and (not allow_integrals or integral is not True))
+            or (not integral and (isinstance(number, bool) or not isinstance(number, (str, int, float))))):
         raise LibraryError('Reading publication requires a confirmed family, series and issue')
-    if not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(number).strip()):
-        raise LibraryError('Reading issue number is missing or ambiguous')
-    issue = normalized(number, 'number')
-    if not issue:
-        raise LibraryError('Reading issue number is missing or ambiguous')
+    if integral:
+        if work['status'] != 'identified' or (asset.get('reader_selection') or {}).get('review'):
+            raise LibraryError('Reading publication requires an identified integral without an alternate copy')
+        issue = integral_ordinal(store.get_many('origins', asset['origins'], media=False), asset_id)
+    else:
+        if not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(number).strip()):
+            raise LibraryError('Reading issue number is missing or ambiguous')
+        issue = normalized(number, 'number')
+        if not issue:
+            raise LibraryError('Reading issue number is missing or ambiguous')
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise LibraryError('Current metadata does not match the committed admission')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
@@ -131,7 +164,7 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
         raise LibraryError('Committed reading CBZ is missing or invalid')
     title = fields.get('title') if work['status'] == 'identified' else ''
     title = title if isinstance(title, str) and normalized(title, 'title') != normalized(series, 'series') else ''
-    return Candidate(asset_id, artifact, source, family, series, issue, title)
+    return Candidate(asset_id, artifact, source, family, series, issue, title, bool(integral))
 
 
 def require_reading_mount(root: Path, expected_source: str) -> None:
@@ -221,9 +254,10 @@ class ReadingPublisher:
         if any(target_path(record['target']).parent.as_posix().casefold() == folder.as_posix().casefold()
                for key, record in records.items() if not key.startswith(book.series_key + ':')):
             raise LibraryError('Reading series folder conflicts with a different series')
-        number = slug(book.issue).zfill(2)
+        number = slug(book.issue).zfill(2) if book.issue or not book.integral else ''
+        label = f'Intégrale {number}'.rstrip() if book.integral else f'T{number}'
         title = (' - ' + slug(book.title)) if book.title else ''
-        stem = ('T' + number + title).encode()[:220].decode(errors='ignore').rstrip(' .-')
+        stem = (label + title).encode()[:220].decode(errors='ignore').rstrip(' .-')
         return (folder / (stem + '.cbz')).as_posix()
 
     def target(self, book: Candidate) -> str:
@@ -376,7 +410,7 @@ class ReadingPilot:
             if stamp not in remaining:
                 raise LibraryError('Unfinished reading publication is outside the approved list')
         asset_id, expected_hash, target = stamp
-        book = candidate(self.catalog, self.library, asset_id)
+        book = candidate(self.catalog, self.library, asset_id, allow_integrals=True)
         if book.sha256 != expected_hash:
             raise LibraryError('Reading source differs from the approved CBZ hash')
         publisher.publish(book, target)
@@ -388,6 +422,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='Plan reading publication without writing files')
     parser.add_argument('--state', type=Path, required=True)
     parser.add_argument('--library', type=Path, required=True)
+    parser.add_argument('--include-integrals', action='store_true', help='Preview integral candidates for an exact list')
     parser.add_argument('asset', nargs='+')
     args = parser.parse_args()
     publisher = configured(args.state)
@@ -396,11 +431,13 @@ def main() -> None:
         try:
             if not HASH.fullmatch(asset_id):
                 raise LibraryError('Invalid asset SHA-256')
-            book = candidate(catalog, args.library, asset_id)
+            book = candidate(catalog, args.library, asset_id, allow_integrals=args.include_integrals)
             relative = publisher.target(book) if publisher else ReadingPublisher.choose_target(book, {})
             result: dict[str, Any] = {'asset': asset_id, 'sha256': book.sha256,
                 'source': str(book.source), 'target': relative,
                 'family': book.family, 'series': book.series, 'issue': book.issue, 'disposition': 'candidate'}
+            if book.integral:
+                result['integral'] = True
         except (LibraryError, OSError) as exc:
             result = {'asset': asset_id, 'disposition': 'withheld', 'reason': str(exc)}
         print(json.dumps(result, ensure_ascii=False))
