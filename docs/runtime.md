@@ -114,3 +114,40 @@ stay visible as reading failures once attempts run out. Storage unavailability
 defers reading while admission remains active. Omit `BOOKSYS_READING_ROOT` to
 stop reading writes and preserve its journal. Reconcile any pending output
 before changing the cutoff or switching mode.
+
+## External changes to reading files
+
+A bounded scan records an absent finalized copy after checking the expected
+NFS mount. This pauses the affected publication. A pending initial copy and
+an unavailable mount cannot confirm a removal. A moved file at a different
+path stays unmanaged. Returning the expected bytes to the recorded path
+allows the next publication attempt to proceed.
+
+Use the qualified writer and an exact asset, current reading SHA-256 and
+relative target to confirm an intentional removal. This command records the
+decision in `.booksys/reading-absences.yaml`. Later admission revisions for
+the same issue keep the removal.
+
+```sh
+python -m library.reading --state "$STATE" --library "$LIBRARY" \
+  --confirm-removal "$ASSET" "$PUBLISHED_SHA256" "$TARGET"
+```
+
+A changed file blocks an ordinary update. After Komga removes duplicate pages,
+an explicit import verifies the original and corrected versions with the
+bounded Booksys CBZ reader. Retained pages keep their names, bytes and order.
+Each removed page must have an exact duplicate still present in the same
+book. Non-page content must match. Edits that remove a page duplicated only
+in another book need a different proof.
+
+```sh
+python -m library.reading --state "$STATE" --library "$LIBRARY" \
+  --import-edit "$ASSET" "$PUBLISHED_SHA256" "$CORRECTED_SHA256" "$TARGET"
+```
+
+The import keeps a checked copy under `.booksys/edited/` and records its
+provenance in `.booksys/reading-edits.yaml`. It keeps the original admission
+and the public file intact. Later admission revisions leave the approved edit
+in place. Komga keeps its own metadata and reading progress. Booksys and Komga
+do not share a writer lock. Schedule external edits away from simultaneous
+Booksys replacements of the same files.

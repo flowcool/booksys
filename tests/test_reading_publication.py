@@ -43,6 +43,106 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(len(list((self.root / 'bd/Old series').glob('*.cbz'))), 2)
         self.assertEqual((self.root / next_target).read_bytes(), b'new arrival')
 
+    def test_confirmed_removal_stays_removed_after_restart_and_metadata_update(self) -> None:
+        first = self.candidate()
+        target = 'bd/Old series/T01 - The first.cbz'
+        self.publisher.publish(first, target)
+        (self.root / target).unlink()
+
+        self.publisher.observe_removals('')
+        updated = self.candidate(b'edited CBZ', title='Corrected title')
+        self.assertEqual(self.publisher.publish(updated, target), 'missing')
+        self.publisher.confirm_removal(first.asset, first.sha256, target)
+
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertEqual(restarted.publish(updated, target), 'removed')
+        self.assertFalse((self.root / target).exists())
+        self.assertEqual(self.source.read_bytes(), b'edited CBZ')
+
+    def test_a_rename_does_not_confirm_removal_and_returned_bytes_can_be_updated(self) -> None:
+        first = self.candidate()
+        relative = 'bd/Old series/T01 - The first.cbz'
+        destination = self.root / relative
+        renamed = destination.with_name('Renamed externally.cbz')
+        self.publisher.publish(first, relative)
+        destination.rename(renamed)
+
+        def unavailable() -> None:
+            raise OSError('reading NFS unavailable')
+
+        offline = ReadingPublisher(self.root, self.root.parent, check_mount=unavailable)
+        with self.assertRaisesRegex(OSError, 'NFS unavailable'):
+            offline.confirm_removal(first.asset, first.sha256, relative)
+        self.publisher.observe_removals('')
+        self.assertEqual(self.publisher.publish(first, relative), 'missing')
+        self.assertEqual(renamed.read_bytes(), b'first')
+        renamed.rename(destination)
+        with self.assertRaisesRegex(LibraryError, 'exact absent finalized'):
+            self.publisher.confirm_removal(first.asset, first.sha256, relative)
+        updated = self.candidate(b'edited CBZ')
+        self.assertEqual(self.publisher.publish(updated, relative), 'verified')
+        self.assertEqual(destination.read_bytes(), b'edited CBZ')
+
+    def test_currently_pending_first_publication_cannot_be_confirmed_removed(self) -> None:
+        from unittest.mock import patch
+
+        book = self.candidate()
+        relative = 'bd/Old series/T01 - The first.cbz'
+        with patch('library.reading.os.link', side_effect=OSError('unstable storage')):
+            with self.assertRaisesRegex(OSError, 'unstable storage'):
+                self.publisher.publish(book, relative)
+        self.publisher.observe_removals('')
+        with self.assertRaisesRegex(LibraryError, 'exact absent finalized'):
+            self.publisher.confirm_removal(book.asset, book.sha256, relative)
+        self.assertEqual(self.publisher.publish(book, relative), 'verified')
+        self.assertEqual((self.root / relative).read_bytes(), b'first')
+
+    def test_explicit_import_adopts_only_confirmed_duplicate_page_removal(self) -> None:
+        from dataclasses import replace
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        from PIL import Image
+
+        def image(color: str) -> bytes:
+            buffer = BytesIO()
+            Image.new('RGB', (4, 4), color).save(buffer, format='PNG')
+            return buffer.getvalue()
+
+        repeated = image('red')
+        unique = image('blue')
+        def archive(path: Path, pages: tuple[tuple[str, bytes], ...]) -> bytes:
+            with ZipFile(path, 'w') as content:
+                for name, data in pages:
+                    content.writestr(name, data)
+                content.writestr('ComicInfo.xml', '<ComicInfo><Title>The first</Title></ComicInfo>')
+            return path.read_bytes()
+
+        before = archive(self.source, (('1.png', repeated), ('2.png', unique), ('3.png', repeated)))
+        original = replace(self.candidate(before), operation='a' * 32)
+        relative = 'bd/Old series/T01 - The first.cbz'
+        destination = self.root / relative
+        self.publisher.publish(original, relative)
+
+        wrong = archive(destination, (('1.png', repeated), ('3.png', repeated)))
+        self.assertEqual(self.publisher.publish(original, relative), 'conflict')
+        with self.assertRaisesRegex(LibraryError, 'duplicate bytes'):
+            self.publisher.import_edit(original, original.sha256, hashlib.sha256(wrong).hexdigest(), relative)
+        self.assertEqual(destination.read_bytes(), wrong)
+
+        corrected = archive(destination, (('1.png', repeated), ('2.png', unique)))
+        after = hashlib.sha256(corrected).hexdigest()
+        self.assertEqual(self.publisher.import_edit(original, original.sha256, after, relative), ['3.png'])
+        self.assertEqual((self.root / '.booksys' / 'edited' / (after + '.cbz')).read_bytes(), corrected)
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual(destination.read_bytes(), corrected)
+
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertEqual(restarted.import_edit(original, original.sha256, after, relative), ['3.png'])
+        updated = self.candidate(b'new Booksys bytes')
+        self.assertEqual(restarted.publish(updated, relative), 'edited')
+        self.assertEqual(destination.read_bytes(), corrected)
+
     def test_conflicting_issue_and_unmanaged_destination_are_preserved(self) -> None:
         first = self.candidate()
         target = self.root / 'bd/Old series/T01 - The first.cbz'
