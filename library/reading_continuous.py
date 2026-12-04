@@ -9,7 +9,8 @@ import psycopg
 
 from library.catalog import Catalog
 from library.primitives import LibraryError, LibraryLockBusy
-from library.reading import ReadingPilot, ReadingPublisher, candidate, configured
+from library.reading import (PUBLICATION_DETAILS, Candidate, ReadingPilot, ReadingPublisher,
+                             configured, reservation, reservation_status, select_candidate)
 from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
@@ -52,7 +53,6 @@ class ReadingContinuous:
         self.work = WorkItems(self.store._database, max_attempts={'reading': 3},
                               lease_seconds=STEP_SECONDS + 10)
         self.after = ''
-        self.removal_after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.gate, claim=self.claim)
 
@@ -62,6 +62,7 @@ class ReadingContinuous:
     def discover(self, now: datetime) -> None:
         # Page small, indexed admission pointers before joining detailed operation journals.
         # Revisiting a page is safe: the current operation ID is the queue input revision.
+        reserved_assets = {record['asset'] for record in self.publisher.records().values()}
         with self.store._database.connection(write=True) as db:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
@@ -89,7 +90,7 @@ class ReadingContinuous:
                 ORDER BY i.asset
                 """, (self.after, PAGE, max(self.cutoff, now - RECENT), PAGE, self.method, self.cutoff)).fetchall()
             for asset, _, operation in rows:
-                if operation:
+                if operation and asset not in reserved_assets:
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=self.method, now=now)
         page = [asset for asset, in_page, _ in rows if in_page]
         self.after = page[-1] if len(page) == PAGE else ''
@@ -102,57 +103,48 @@ class ReadingContinuous:
         return ''
 
     def claim(self, now: datetime) -> Item | None:
-        pending = [record['asset'] for record in self.publisher.records().values() if record['pending']]
-        if len(pending) > 1:
-            raise LibraryError('Multiple reading publications require reconciliation')
-        return self.work.claim('reading', 'reading', now=now, method=self.method,
-                               item=pending[0] if pending else None)
+        return self.work.claim('reading', 'reading', now=now, method=self.method)
 
     def publish(self, task: Task, now: datetime) -> StepResult:
-        records = self.publisher.records()
-        selected = any(record['asset'] == task.entity for record in records.values())
-        with self.store._database.connection() as db:
-            row = db.execute("""
-                SELECT (o.payload::json->>'committed_at')::timestamptz >= %s, EXISTS (
-                    SELECT 1 FROM origins src
-                    WHERE src.asset_id=p.asset AND src.availability='validated'
-                        AND (NOT starts_with(src.source_ref, 'external:')
-                             OR src.payload::json #> '{record,telegram}' IS NOT NULL)
-                )
-                FROM asset_admission p
-                JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-                WHERE p.asset=%s AND o.id=%s AND o.phase='committed' AND o.ownership_valid IS TRUE
-                """, (self.cutoff, task.entity, task.input_revision)).fetchone()
-        if row is None:
-            # The next discovery page will queue the newer committed admission.
-            return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
-        if not row[0] or not (row[1] or selected):
-            return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
         try:
-            book = candidate(self.catalog, self.library, task.entity,
-                             operation=task.input_revision, require_selection=True)
-            status = self.publisher.publish(book, None, allow_superseded=True)
+            records = self.publisher.records()
+            prior = reservation(records, task.entity)
+            if prior is not None:
+                return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
+            with self.store._database.connection() as db:
+                row = db.execute("""
+                    SELECT (o.payload::json->>'committed_at')::timestamptz >= %s, EXISTS (
+                        SELECT 1 FROM origins src
+                        WHERE src.asset_id=p.asset AND src.availability='validated'
+                            AND (NOT starts_with(src.source_ref, 'external:')
+                                 OR src.payload::json #> '{record,telegram}' IS NOT NULL)
+                    )
+                    FROM asset_admission p
+                    JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+                    WHERE p.asset=%s AND o.id=%s AND o.phase='committed' AND o.ownership_valid IS TRUE
+                    """, (self.cutoff, task.entity, task.input_revision)).fetchone()
+            if row is None:
+                # The next discovery page will queue the newer committed admission.
+                return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
+            if not row[0] or not row[1]:
+                return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
+            selected = select_candidate(self.catalog, self.library, task.entity, records,
+                                        operation=task.input_revision, require_selection=True)
+            status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
+                      else reservation_status(selected))
         except LibraryLockBusy:
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
                               diagnostic={'reason': 'processing_lock_busy'})
         except OSError:
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
                               diagnostic={'reason': 'nas_unavailable'})
-        details = {'missing': 'Published reading copy is absent', 'conflict': 'Published reading copy changed externally',
-                   'removed': 'Reading removal confirmed', 'edited': 'Approved reading edit retained',
-                   'verified': 'Reading CBZ verified'}
-        if status in ('missing', 'conflict'):
-            # Leave ordinary admissions a chance before a missing or edited target is checked again.
-            return StepResult('defer', due_at=now + timedelta(minutes=5),
-                              diagnostic={'reason': 'recovery_wait', 'detail': details[status]})
-        return StepResult('done', diagnostic={'detail': details[status]})
+        return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
     def step(self) -> None:
         now = datetime.now(timezone.utc)
         try:
-            self.discover(now)
-            self.actor.step(now=now)
             if not self.gate(now):
-                self.removal_after = self.publisher.poll_removals(self.removal_after)
+                self.discover(now)
+            self.actor.step(now=now)
         except psycopg.Error as exc:
             raise LibraryError('Reading queue storage unavailable') from exc

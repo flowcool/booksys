@@ -34,10 +34,10 @@ Keep missing metadata explicit. Preserve original files during later enrichment.
 
 When Booksys has enough evidence to classify a comic, publish its reading CBZ
 under the accepted family and series. Give it a clean issue filename and include
-the title when Booksys can verify it. Keep the published path in the journal so
-later revisions use the same path. A reader application can enrich its own
-catalogue after publication. Booksys keeps the embedded metadata and does not
-import changes to the Komga catalogue. Infra owns Komga deployment.
+the title when Booksys can verify it. Publish the reading copy once. Keep its
+asset and issue in the journal so later revisions cannot publish it again.
+Komga can update its catalogue and the reader-facing file after publication.
+Keep the original and the private Booksys admission. Infra owns Komga deployment.
 
 Bundle source sets and total expanded contents each have a 10 GB ceiling
 (10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
