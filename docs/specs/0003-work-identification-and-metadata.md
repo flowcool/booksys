@@ -199,6 +199,13 @@ A secondary-field conflict does not erase other supported fields.
 
 Keep a readable fiche and the central machine-readable reference. Write supported
 ComicInfo fields into each CBZ. Retain the original ComicInfo bytes in the asset.
+
+Publish each reading copy once. Use the accepted family, series and issue at first
+publication. Keep the asset and issue in the durable reading journal. A later
+identification or admission can improve Booksys metadata and its private copy.
+It leaves the reader-facing CBZ and its path alone. Komga owns subsequent
+changes in `reading`. Its changes and removals require no action in Booksys.
+
 Export the accepted issue as `Number`. Omit `Volume` because source files use it
 for several different values, including years and issue numbers.
 Keep a positive `Count` only when the original ComicInfo gives that total for
