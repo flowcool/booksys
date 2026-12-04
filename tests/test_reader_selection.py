@@ -354,6 +354,25 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(path), {'fiche.md': current['manifest']['fiche.md']})
         self.assertFalse(retained.exists())
         self.assertFalse(reader_file.exists())
+        seal = retained.with_name('reclaimed.yaml').read_bytes()
+
+        def stop_after_restore(source, target, **kwargs):
+            rename_atomic(source, target, **kwargs)
+            if target == path / 'book.cbz':
+                raise RuntimeError('stopped after restoring')
+
+        with patch('library.reading_retirement.rename_atomic', side_effect=stop_after_restore):
+            with self.assertRaisesRegex(RuntimeError, 'stopped after restoring'):
+                retirement.run(*args, action='restore')
+        self.assertEqual(manifest(path), current['manifest'])
+        self.assertEqual(sha256(path / 'book.cbz'), expected)
+        self.assertEqual(retirement.run(*args, action='restore')['status'], 'restored')
+        self.assertEqual(retirement.run(*args, action='retire')['status'], 'restored')
+        with self.assertRaisesRegex(LibraryError, 'requires a previously retired'):
+            retirement.run(*args, action='reclaim')
+        self.assertEqual(retained.with_name('reclaimed.yaml').read_bytes(), seal)
+        self.assertEqual(restarted.publish_asset(key)['id'], current['id'])
+        self.assertFalse(reader_file.exists())
 
     def test_published_rollback_resumes_after_each_move(self):
         for restored in (False, True):

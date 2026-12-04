@@ -145,9 +145,12 @@ in private scratch space, and moves the admitted CBZ to private recovery.
 Hold any asset with a pending handoff, unavailable original, or different
 reconstruction hash. Keep the fiche in the admission directory.
 
-Use `restore` with the same arguments while that admission is current and
-reclaim has not started. The receipt and retained CBZ support retries after a
-stopped move.
+Use `restore` with the same arguments while that admission is current.
+Before reclaim, it moves the retained CBZ back. After reclaim, it reconstructs
+the exact CBZ from the original in private scratch space. It records a restore
+intent before putting verified bytes at the original private path. Keep the
+receipt and seal. An interrupted restore can resume from that proof. A later
+`retire` reports the restored state. A later `reclaim` refuses restored bytes.
 
 Use `reclaim-preview` to report the retained file's allocated bytes. Use
 `reclaim` only with separate approval for irreversible removal. The command
@@ -161,3 +164,5 @@ space after reclaim.
 After retirement, the admission remains a historic record. Later metadata
 improvements stay in the catalogue. They do not create another private CBZ.
 These commands do not inspect or change the reader-facing file.
+Before starting an older worker that requires the legacy layout, explicitly
+restore each current retired admission and verify its original full manifest.

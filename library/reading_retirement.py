@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -91,6 +93,24 @@ def seal_for(directory: Path, receipt: dict[str, Any]) -> dict[str, Any] | None:
     return result
 
 
+def restore_intent(directory: Path, seal: dict[str, Any], *, create: bool = False) -> bool:
+    path = directory / 'restore.yaml'
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size > 4096)):
+        raise LibraryError('Invalid retirement restore intent')
+    expected = {'schema': 1, 'seal_sha256': hashlib.sha256(json.dumps(seal, sort_keys=True).encode()).hexdigest()}
+    if not path.exists():
+        if create:
+            atomic_yaml(path, expected, exclusive=True)
+        return create
+    try:
+        value = yaml.safe_load(path.read_bytes())
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise LibraryError('Invalid retirement restore intent') from exc
+    if value != expected:
+        raise LibraryError('Retirement restore intent does not match the reclaim seal')
+    return True
+
+
 def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) -> bool:
     """Verify a full or retired admission, returning true when its CBZ is retired."""
     operation = admission['operation']
@@ -112,10 +132,12 @@ def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) 
             or sha256(retained) != admission['manifest']['book.cbz'])):
         raise LibraryError('Retired admission CBZ digest changed')
     if private.exists() or private.is_symlink():
-        if seal is not None or private.is_symlink() or (retained.exists() and not private.samefile(retained)):
+        if private.is_symlink() or (retained.exists() and not private.samefile(retained)):
             raise LibraryError('Retirement has two distinct CBZ files')
+        if seal is not None and (retained.exists() or not restore_intent(directory, seal)):
+            raise LibraryError('Reclaimed admission CBZ has no valid restore intent')
         verify(path, admission['manifest'])
-        return retained.exists()
+        return seal is not None or retained.exists()
     if seal is None and not retained.exists():
         raise LibraryError('Retired admission CBZ is missing without a reconstruction seal')
     verify(path, {'fiche.md': admission['manifest']['fiche.md']})
@@ -169,8 +191,6 @@ class ReadingRetirement:
         seal = seal_for(directory, receipt) if receipt is not None else None
         if action in ('reclaim', 'reclaim-preview', 'rebuild-check') and (receipt is None or current.exists()):
             raise LibraryError('Reclaim requires a previously retired private CBZ')
-        if action == 'restore' and seal is not None:
-            raise LibraryError('Reclaimed bytes require explicit reconstruction from the original')
         if action == 'restore' and receipt is None:
             raise LibraryError('Retirement receipt is missing')
         size = seal['bytes'] if seal else (retained if retained.exists() else current).stat().st_size
@@ -179,12 +199,16 @@ class ReadingRetirement:
                   'retained_bytes': size, 'reclaimed_bytes': 0}
         if not isinstance(state, WorkingState) or state.conflict is None:
             raise LibraryError('Retirement requires scoped catalogue authority')
-        if action == 'restore':
+        if action == 'restore' and seal is None:
             self.store.verify_result(state.conflict)
             private_tree(self.root)
             self._move(retained, current)
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'restored'}
+        if action in ('restore', 'retire') and seal is not None and current.exists():
+            if action == 'restore':
+                sync_dir(path)
+            return {**result, 'status': 'restored', 'retained_bytes': 0}
         origin_id, source = resolve_asset_origin(self.store, self.reception, state, asset)
         result['origin'] = origin_id
         if action in ('reclaim', 'reclaim-preview'):
@@ -202,10 +226,24 @@ class ReadingRetirement:
         recovery = directory.parent.parent
         if not recovery.is_dir() or recovery.stat().st_dev != path.stat().st_dev:
             raise LibraryError('Retirement requires the original private library filesystem')
+        if action == 'restore':
+            assert seal is not None and receipt is not None
+            if retained.exists():
+                raise LibraryError('Finish reclaim before restoring from the original')
+            xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
+            with self._reconstruct(source, xml, asset, sha, size) as rebuilt:
+                self.store.verify_result(state.conflict)
+                restore_intent(directory, seal, create=True)
+                sync_dir(directory)
+                rename_atomic(rebuilt, current, private_root=self.root)
+            sync_dir(path)
+            verify_private_admission(self.root, path, admission)
+            return {**result, 'status': 'restored', 'retained_bytes': 0}
         if action in ('reclaim', 'rebuild-check'):
             assert receipt is not None
             xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
-            self._reconstruct(source, xml, asset, sha, size)
+            with self._reconstruct(source, xml, asset, sha, size):
+                pass
             self.store.verify_result(state.conflict)
             if action == 'rebuild-check':
                 return {**result, 'status': 'rebuilt_and_verified'}
@@ -224,7 +262,8 @@ class ReadingRetirement:
                 xml = member.read(MAX_COMICINFO_BYTES + 1)
             if hashlib.sha256(xml).hexdigest() != admission['transformation'].get('xml_sha256'):
                 raise LibraryError('Retirement XML does not match the admission journal')
-            self._reconstruct(source, xml, asset, sha, size)
+            with self._reconstruct(source, xml, asset, sha, size):
+                pass
             self.store.verify_result(state.conflict)
             if receipt is None:
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -237,7 +276,8 @@ class ReadingRetirement:
         verify_private_admission(self.root, path, admission)
         return {**result, 'status': 'retired'}
 
-    def _reconstruct(self, source: Path, xml: bytes, asset: str, sha: str, size: int) -> None:
+    @contextmanager
+    def _reconstruct(self, source: Path, xml: bytes, asset: str, sha: str, size: int) -> Iterator[Path]:
         Capacity().check(self.root, size)
         staging = self.root / '.staging'
         if staging.is_symlink() or not staging.is_dir() or staging.stat().st_dev != self.root.stat().st_dev:
@@ -247,6 +287,7 @@ class ReadingRetirement:
             rebuilt = transform_archive(source, Path(scratch), xml, asset)
             if rebuilt['artifact_sha256'] != sha:
                 raise LibraryError('Original does not reconstruct the exact admitted CBZ')
+            yield Path(scratch) / 'book.cbz'
 
     def _move(self, source: Path, target: Path) -> None:
         if source.exists() and target.exists():
