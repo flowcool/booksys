@@ -27,6 +27,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/source-cache
           key: release-sources-v1-${{ hashFiles('release/sources.lock.json') }}
+          restore-keys: |
+            release-sources-v1-
       - name: Download or reverify every source without building or publishing images
         run: |
           python3 ops/release_sources.py download release/sources.lock.json "$RUNNER_TEMP/verified-sources" --cache "$RUNNER_TEMP/source-cache" --workers 4

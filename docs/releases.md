@@ -104,9 +104,10 @@ bound to the current candidate.
 `release-source-cache.yml` warms the download cache on protected `main` only
 when the source lock changes or through an explicit manual run. It has read-only
 repository permissions and cannot publish images. Run it once after installing
-this workflow. Tags restore the default-branch cache using the exact lock hash;
-a tag-created cache would not be shared with the next release tag. Cache misses
-or eviction use ordinary verified downloads. No cache entry contains credentials.
+this workflow. The warmer may restore a previous main cache and reverify its
+content while downloading missing sources. It saves the result under the exact
+current lock hash. Tags restore the default-branch cache by exact lock hash.
+Cache misses use ordinary verified downloads. No cache entry contains credentials.
 
 The assembler logs separate source-download and bundle timings and byte counts
 to stderr. Cache restore/save and artifact transfers have their own Actions step
