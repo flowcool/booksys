@@ -13,6 +13,7 @@ from library.catalog import Catalog
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, sync_dir
 from library.publication import private_tree, publication_lock, rename_atomic, verify
+from library.reading_retirement import verify_private_admission
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison, work_leads
 
 
@@ -52,7 +53,8 @@ class ExistingReaderCopies:
                     self.verify_exposed(peer, second)
                 except (LibraryError, OSError):
                     continue
-                if not self.store.backend().default_in_use(peer):
+                if ((admission_path(self.root, second['target']) / 'book.cbz').is_file()
+                        and not self.store.backend().default_in_use(peer)):
                     equal.append({'asset': peer, 'target': second['target']})
             if equal:
                 groups.append({'keep': key, 'target': records[key]['admission']['target'],
@@ -72,7 +74,7 @@ class ExistingReaderCopies:
         if admission.get('status') != 'classified':
             raise LibraryError('Selection requires a classified copy')
         verify_admission(self.operations, key, admission)
-        verify(admission_path(self.root, admission['target']), admission['manifest'])
+        verify_private_admission(self.root, admission_path(self.root, admission['target']), admission)
 
     def journal(self, ident: str) -> Path:
         if not re.fullmatch('[0-9a-f]{64}', ident):
@@ -115,6 +117,8 @@ class ExistingReaderCopies:
         current = extra.get('admission')
         previous = extra.get('reader_selection', {})
         if current:
+            if not (admission_path(self.root, current['target']) / 'book.cbz').is_file():
+                raise LibraryError('Restore the retired private CBZ before hiding its admission')
             ident = digest([keep, hide, kept_admission['operation'], current['operation']])
             plan = {'schema': 1, 'id': ident, 'keep': keep, 'hide': hide, 'admission': current,
                     'kept_operation': kept_admission['operation'], 'previous': previous}

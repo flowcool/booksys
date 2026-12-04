@@ -196,4 +196,7 @@ class BusinessStages:
         if asset is None:
             return 'absent', 'asset-absent:' + task.input_revision
         complete = copies_signature(asset) == task.input_revision
+        admission = asset.get('admission')
+        if not complete and task.stage == 'copies' and admission:
+            complete = writer.verify_committed(writer.target_path(admission['target']), admission)
         return ('done' if complete else 'absent'), 'local-outcome:' + digest(asset)

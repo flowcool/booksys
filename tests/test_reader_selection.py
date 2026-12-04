@@ -1,6 +1,7 @@
 """Reader selection through admission and the catalogue presentation."""
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -273,6 +274,86 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assert_published_rollback(publisher, previous, stranded)
         with zipfile.ZipFile(publisher.root / previous['target'] / 'book.cbz') as book:
             self.assertIsNone(book.testzip())
+
+    def test_exact_reading_handoff_allows_reversible_private_retirement(self):
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_retirement import ReadingRetirement
+
+        store, reception, key, publisher = self.copies()
+        work = {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}
+        self.identify(store, key, work, '12345')
+        current = publisher.publish_asset(key)
+        path = publisher.root / current['target']
+        expected = current['manifest']['book.cbz']
+        reading_root = publisher.root.parent / 'reading'
+        reading_root.mkdir(mode=0o755)
+        reading = ReadingPublisher(reading_root, store.directory, check_mount=lambda: None)
+        book = candidate(store, publisher.root, key)
+        target = reading.target(book)
+        reading.publish(book, target)
+        reader_file = reading_root / target
+        reader_file.write_bytes(b'operator edit')
+        retirement = ReadingRetirement(store, reception, publisher.root, reading)
+        args = (key, current['id'], expected)
+
+        records = reading.records()
+        receipt, = records.values()
+        receipt['pending'] = True
+        reading.save(records)
+        with self.assertRaisesRegex(LibraryError, 'Exact completed reading handoff is missing'):
+            retirement.run(*args, action='retire')
+        self.assertEqual(manifest(path), current['manifest'])
+        receipt['pending'] = False
+        reading.save(records)
+
+        self.assertEqual(retirement.run(*args)['status'], 'provisional')
+        self.assertEqual(manifest(path), current['manifest'])
+        retired = retirement.run(*args, action='retire')
+        self.assertEqual(retired['status'], 'retired')
+        self.assertEqual(manifest(path), {'fiche.md': current['manifest']['fiche.md']})
+        os.link(retired['recovery_path'], path / 'book.cbz')
+        self.assertEqual(retirement.run(*args, action='retire')['status'], 'retired')
+        self.assertFalse((path / 'book.cbz').exists())
+        self.assertEqual(publisher.publish_asset(key)['id'], current['id'])
+        self.assertEqual(retirement.run(*args, action='restore')['status'], 'restored')
+        self.assertEqual(manifest(path), current['manifest'])
+        self.assertEqual(retirement.run(*args, action='retire')['status'], 'retired')
+        retained = Path(retired['recovery_path'])
+        displaced = retained.with_name('test-displaced.cbz')
+        retained.rename(displaced)
+        with self.assertRaisesRegex(LibraryError, 'missing without a reconstruction seal'):
+            publisher.publish_asset(key)
+        displaced.rename(retained)
+        self.assertGreater(retirement.run(*args, action='reclaim-preview')['potential_reclaim_bytes'], 0)
+        original_unlink = Path.unlink
+
+        def stop_after_seal(path, *args, **kwargs):
+            if path == retained:
+                raise RuntimeError('stopped after sealing')
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', autospec=True, side_effect=stop_after_seal):
+            with self.assertRaisesRegex(RuntimeError, 'stopped after sealing'):
+                retirement.run(*args, action='reclaim')
+        self.assertEqual(sha256(retained), expected)
+        self.assertEqual(retirement.run(*args, action='reclaim')['status'], 'reclaimed')
+        self.assertFalse(retained.exists())
+        self.assertEqual(retirement.run(*args, action='reclaim')['status'], 'reclaimed')
+        self.assertEqual(retirement.run(*args, action='rebuild-check')['status'], 'rebuilt_and_verified')
+        self.assertFalse(retained.exists())
+
+        duplicate = self.add_copy(store, reception, 2, [image_bytes()])
+        self.identify(store, duplicate, work, '12345')
+        self.assertEqual(publisher.publish_asset(duplicate)['duplicate_of'], key)
+        self.identify(store, key, {**work, 'title': 'Revised'}, '12345')
+        self.assertEqual(reader_file.read_bytes(), b'operator edit')
+        reader_file.unlink()
+        restarted = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+        self.assertEqual(restarted.publish_asset(key)['id'], current['id'])
+        self.assertEqual(store.get('assets', key)['work_result']['work']['title'], 'Revised')
+        self.assertEqual(manifest(path), {'fiche.md': current['manifest']['fiche.md']})
+        self.assertFalse(retained.exists())
+        self.assertFalse(reader_file.exists())
 
     def test_published_rollback_resumes_after_each_move(self):
         for restored in (False, True):
