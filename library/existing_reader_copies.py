@@ -13,7 +13,7 @@ from library.catalog import Catalog
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, sync_dir
 from library.publication import private_tree, publication_lock, rename_atomic, verify
-from library.reading_retirement import verify_private_admission
+from library.reading_retirement import receipt_for, verify_private_admission
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison, work_leads
 
 
@@ -117,7 +117,11 @@ class ExistingReaderCopies:
         current = extra.get('admission')
         previous = extra.get('reader_selection', {})
         if current:
-            if not (admission_path(self.root, current['target']) / 'book.cbz').is_file():
+            path = admission_path(self.root, current['target'])
+            # A selection may already have moved the whole directory while the
+            # catalogue still points to it. Its own journal resolves that case.
+            if (path.is_dir() and receipt_for(self.root, current) is not None
+                    and verify_private_admission(self.root, path, current)):
                 raise LibraryError('Restore the retired private CBZ before hiding its admission')
             ident = digest([keep, hide, kept_admission['operation'], current['operation']])
             plan = {'schema': 1, 'id': ident, 'keep': keep, 'hide': hide, 'admission': current,
