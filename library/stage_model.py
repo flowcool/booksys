@@ -39,7 +39,7 @@ class Obligation:
 
     @property
     def key(self) -> str:
-        if self.stage not in (*QUEUES, 'reading') or any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/@+-]{1,256}', value) for value in (self.entity, self.input_revision, self.method)):
+        if self.stage not in (*QUEUES, 'reading', 'reading-retire') or any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/@+-]{1,256}', value) for value in (self.entity, self.input_revision, self.method)):
             raise LibraryError('Invalid domain obligation')
         return digest({'schema': 1, 'stage': self.stage, 'entity': self.entity,
                        'input_revision': self.input_revision})

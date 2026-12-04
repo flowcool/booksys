@@ -127,12 +127,22 @@ files and does not retry the ambiguous link. An old pending replacement also
 keeps its existing publication record. A downgrade to a release that can replace
 reading files requires disabling reading publication on that release.
 
-## Reversible retirement of a private reading CBZ
+## Automatic retirement of private reading CBZs
 
 Use the configured `copies` environment and its existing reception, private
 library and reading mounts. Read only the Booksys journal on the reading mount.
-Give the command the exact asset SHA-256, current admission operation ID, and
-published CBZ SHA-256.
+The continuous copies worker queues one retirement per classified admission
+with a finished reading publication. A bounded replay of the publication
+journal recovers missed obligations after restart. Each retirement verifies
+the original and reconstructs the exact private CBZ before it records the seal
+and removes the private payload. Pending or failed retirement stays separate
+from publication. Use the `reading-retire` work items and diagnostics to
+find a failure. The worker preserves an explicitly restored admission.
+
+For a targeted operator action, give the command the exact asset SHA-256,
+current admission operation ID and current private CBZ SHA-256. If the
+published SHA-256 differs, pass it explicitly with `--published-sha256`.
+Both hashes must match their respective records for the same asset.
 
 ```sh
 python -m library.reading_retirement --state STATE --reception RECEPTION --library LIBRARY preview ASSET OPERATION SHA256
@@ -159,10 +169,17 @@ receipt and unlinks the retained CBZ. A retry can verify a completed reclaim
 from the seal. A missing file without that seal fails verification. The
 reported payload bytes are logical bytes. Storage snapshots may retain blocks.
 Use `rebuild-check` to verify exact reconstruction again in private scratch
-space after reclaim.
+space after reclaim. The `retire-and-reclaim` command uses one exact
+reconstruction for an active private CBZ and records both the receipt and
+seal. The automatic queue uses this command's operation.
 
 After retirement, the admission remains a historic record. Later metadata
 improvements stay in the catalogue. They do not create another private CBZ.
 These commands do not inspect or change the reader-facing file.
 Before starting an older worker that requires the legacy layout, explicitly
 restore each current retired admission and verify its original full manifest.
+A two-digest receipt uses schema 2. v0.2.71 cannot read that receipt. Retain a
+compatible worker for recovery or, after exact restoration and manifest
+verification, archive each incompatible receipt directory under a separate
+private recovery path before starting v0.2.71. Preserve those directories
+and their reconstruction seals.

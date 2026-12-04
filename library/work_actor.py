@@ -21,7 +21,7 @@ from library.work_items import Item, WorkItems, retry_delay
 # Poll unmet routing prerequisites hourly. Queue and intake evidence can change without a new submission revision.
 WAIT_BACKOFF = {'retirement_prerequisites': 600, 'native_package_unavailable': 300, 'routing_prerequisites': 3600}
 STAGE_OF = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
-            'copies': 'publication', 'reading': 'publication', 'routing': 'downloads', 'retirement': 'retirement'}
+            'copies': 'publication', 'reading': 'publication', 'reading-retire': 'retirement', 'routing': 'downloads', 'retirement': 'retirement'}
 MAPPED = {'network_budget_wait': 'provider_wait', 'network_authority_unavailable': 'missing_dependency',
           'storage_wait': 'storage_busy'}
 

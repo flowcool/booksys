@@ -201,16 +201,16 @@ def main() -> None:
             notify('READY=1')
             next_check: dict[str, float] = {}
             from library.reading import ReadingPilot
-            from library.reading_continuous import POLL_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
+            from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
             reading: ReadingPilot | ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
-            reading_at = 0.0
+            reading_at = retirement_at = 0.0
             while not stop.is_set():
                 if reading_enabled and time.monotonic() >= reading_at:
                     try:
                         with deadline(STEP_SECONDS):
                             if reading is None:
-                                reading = reading_service(runtime.catalog, args.root/'library')
+                                reading = reading_service(runtime.catalog, args.root/'library', args.reception)
                             published = reading.step()
                         if published:
                             emit(service=service, stage='diagnostics', queue='copies', code='completed',
@@ -235,6 +235,14 @@ def main() -> None:
                         next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
                     elif outcome == 'idle':
                         next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
+                if isinstance(reading, ReadingContinuous) and time.monotonic() >= retirement_at:
+                    try:
+                        with deadline(RETIRE_SECONDS):
+                            reading.retire_step()
+                    except (LibraryError, OSError) as exc:
+                        emit(service=service, stage='diagnostics', queue='copies', code='waiting',
+                             **exception_details(exc))
+                    retirement_at = time.monotonic() + POLL_SECONDS
                 stop.wait(1)
             if isinstance(reading, ReadingContinuous):
                 reading.close()

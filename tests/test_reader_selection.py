@@ -275,6 +275,57 @@ class ReaderSelectionTests(unittest.TestCase):
         with zipfile.ZipFile(publisher.root / previous['target'] / 'book.cbz') as book:
             self.assertIsNone(book.testzip())
 
+    def test_automatic_retirement_reclaims_revised_private_cbz_after_restart(self):
+        from datetime import datetime, timezone
+
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_continuous import ReadingContinuous
+        from library.reading_retirement import ReadingRetirement, receipt_for
+
+        store, reception, key, publisher = self.copies()
+        work = {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}
+        self.identify(store, key, work, '12345')
+        first = publisher.publish_asset(key)
+        reading_root = publisher.root.parent / 'reading'
+        reading_root.mkdir(mode=0o755)
+        reading = ReadingPublisher(reading_root, store.directory, check_mount=lambda: None)
+        book = candidate(store, publisher.root, key)
+        public = reading_root / reading.target(book)
+        reading.publish(book, None)
+        public.unlink()
+
+        self.identify(store, key, {**work, 'title': 'Revised'}, '12345')
+        current = publisher.publish_asset(key)
+        current_digest = current['manifest']['book.cbz']
+        published_digest = first['manifest']['book.cbz']
+        self.assertNotEqual(current_digest, published_digest)
+        path = publisher.root / current['target']
+        with self.assertRaisesRegex(LibraryError, 'Exact completed reading handoff is missing'):
+            ReadingRetirement(store, reception, publisher.root, reading).run(
+                key, current['id'], current_digest, action='retire-and-reclaim', published_sha=current_digest)
+        self.assertEqual(manifest(path), current['manifest'])
+
+        # The worker may restart after publication and before it schedules retirement.
+        worker = ReadingContinuous(store, publisher.root, reading, datetime.now(timezone.utc), reception=reception)
+        self.addCleanup(worker.close)
+        worker.retire_step()
+        self.assertEqual(worker.retirement_work.counts('reading-retire'), {'reading-retire': {'done': 1}})
+        self.assertEqual(manifest(path), {'fiche.md': current['manifest']['fiche.md']})
+        self.assertFalse(public.exists())
+        admission = store.get('assets', key)['admission']
+        receipt = receipt_for(publisher.root, admission)
+        self.assertEqual(receipt['reading']['sha256'], published_digest)
+        self.assertEqual(receipt['manifest']['book.cbz'], current_digest)
+        self.assertEqual(publisher.publish_asset(key)['id'], current['id'])
+
+        worker.retire_step()
+        retirement = ReadingRetirement(store, reception, publisher.root, reading)
+        result = retirement.run(key, current['id'], current_digest,
+                                action='restore', published_sha=published_digest)
+        self.assertEqual(result['status'], 'restored')
+        self.assertEqual(manifest(path), current['manifest'])
+        self.assertFalse(public.exists())
+
     def test_exact_reading_handoff_allows_reversible_private_retirement(self):
         from library.reading import ReadingPublisher, candidate
         from library.reading_retirement import ReadingRetirement

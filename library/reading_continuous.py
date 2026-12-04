@@ -11,6 +11,7 @@ from library.catalog import Catalog
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (PUBLICATION_DETAILS, Candidate, ReadingPilot, ReadingPublisher,
                              configured, reservation, reservation_status, select_candidate)
+from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
@@ -20,9 +21,11 @@ PAGE = 64
 RECENT = timedelta(minutes=5)
 POLL_SECONDS = 30
 STEP_SECONDS = 120
+RETIRE_SECONDS = 900
+RETIRE_METHOD = 'reading-retire-v1'
 
 
-def service(catalog: Catalog, library: Path) -> ReadingPilot | ReadingContinuous:
+def service(catalog: Catalog, library: Path, reception: Path | None = None) -> ReadingPilot | ReadingContinuous:
     since = os.environ.get('BOOKSYS_READING_SINCE')
     if since is None:
         return ReadingPilot(catalog, library)
@@ -31,7 +34,7 @@ def service(catalog: Catalog, library: Path) -> ReadingPilot | ReadingContinuous
     publisher = configured(catalog.directory)
     if publisher is None:
         raise LibraryError('Reading cutoff requires a reading root')
-    return ReadingContinuous(catalog, library, publisher, cutoff_at(since))
+    return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception)
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -46,7 +49,7 @@ def cutoff_at(setting: str) -> datetime:
 
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
-                 cutoff: datetime):
+                 cutoff: datetime, *, reception: Path | None = None):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
         self.store = catalog.backend()
         self.method = METHOD + ':' + cutoff.isoformat()
@@ -55,9 +58,68 @@ class ReadingContinuous:
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.gate, claim=self.claim)
+        self.retirement = ReadingRetirement(catalog, reception, library, publisher) if reception else None
+        self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
+                                         lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
+        self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
+                                          gate=self.gate) if self.retirement_work else None)
+        self.retirement_after = ''
 
     def close(self) -> None:
         self.work.close()
+        if self.retirement_work is not None:
+            self.retirement_work.close()
+
+    def retire_step(self) -> None:
+        if self.retirement_work is None or self.retirement_actor is None:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            if self.gate(now):
+                return
+            # The journal has no dependency on the current reader-facing file. Bounded replay
+            # closes the window between publication and inserting a retirement obligation.
+            published = sorted(row['asset'] for row in self.publisher.records().values()
+                               if not row['pending'] and row['asset'] > self.retirement_after)
+            assets = published[:PAGE]
+            if assets:
+                with self.store._database.connection(write=True) as db:
+                    rows = db.execute("""
+                        SELECT p.asset, p.operation FROM asset_admission p
+                        JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+                        LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=p.asset
+                        WHERE p.asset=ANY(%s) AND p.status='classified' AND o.phase='committed'
+                            AND o.ownership_valid IS TRUE AND
+                            (w.input_rev IS DISTINCT FROM p.operation OR w.method IS DISTINCT FROM %s)
+                        ORDER BY p.asset
+                        """, (assets, RETIRE_METHOD)).fetchall()
+                    for asset, operation in rows:
+                        self.retirement_work.add_in(db, 'reading-retire', asset, input_rev=operation,
+                                                    method=RETIRE_METHOD, now=now)
+            self.retirement_after = assets[-1] if len(assets) == PAGE else ''
+            self.retirement_actor.step(now=now)
+        except psycopg.Error as exc:
+            raise LibraryError('Reading retirement queue storage unavailable') from exc
+
+    def reclaim(self, task: Task, now: datetime) -> StepResult:
+        assert self.retirement is not None
+        records = self.publisher.records()
+        reading = reservation(records, task.entity)
+        if reading is None or reading['pending']:
+            return StepResult('done', diagnostic={'detail': 'Reading handoff is not complete'})
+        state = self.catalog.result_set('admit', {'assets': [task.entity]}, media=False)
+        admission = state['assets'].get(task.entity, {}).get('admission', {})
+        if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
+            return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
+        try:
+            result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
+                                         action='retire-and-reclaim', published_sha=reading['sha256'])
+        except LibraryLockBusy:
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'processing_lock_busy'})
+        if result['status'] not in ('reclaimed', 'restored'):
+            raise LibraryError('Unexpected reading retirement result')
+        return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
 
     def discover(self, now: datetime) -> None:
         # Page small, indexed admission pointers before joining detailed operation journals.
