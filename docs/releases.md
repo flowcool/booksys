@@ -109,12 +109,15 @@ content while downloading missing sources. It saves the result under the exact
 current lock hash. Tags restore the default-branch cache by exact lock hash.
 Cache misses use ordinary verified downloads. No cache entry contains credentials.
 
-The assembler logs separate source-download and bundle timings and byte counts
-to stderr. Cache restore/save and artifact transfers have their own Actions step
-timings. The qualification artifact retains the source manifest and complete
-source archive, without uploading the expanded source tree a second time.
-Reverting this workflow/code commit restores the earlier process; source hashes,
-image checks and already published release data do not change.
+The assembler logs source download and bundle timings and byte counts to
+stderr. Qualification uploads the plan and source manifest, plus four transfer
+parts for the corresponding-source archive. The publication job downloads
+those parts and the original three image artifacts from the same run in
+parallel. It restores the whole archive and checks its SHA-256, the manifest,
+and all three original image archives against the qualified plan before any
+public write. These transfer parts do not set the public source asset layout.
+Use the Actions step timings to compare the internal transfer before and after
+this change.
 
 The bundle also contains the exact Booksys Git revision, Dockerfiles, lockfiles,
 adapters and build instructions, image notice archives and an image-to-source
@@ -170,8 +173,12 @@ point means uncertain outcome, even if the client reports failure. It records th
 original error and never automatically resends that write. Keep the exact original
 archives and source bundle; do not rebuild as a recovery method.
 
-1. Freeze new releases. Download the qualified artifacts and journal into a fresh
-   directory. Revalidate the release and source tag. Relocate the saved plan with
+1. Freeze new releases. Download the original image artifacts, all
+   `release-input-qualified-*` artifacts and the publication journal from the exact
+   run into a fresh directory. Revalidate the release and source tag. Keep the
+   download directory intact by copying it to scratch before running
+   `bash ops/restore_release_handoff.sh SCRATCH QUALIFIED release.json > plan.json`.
+   For older runs that retained a single `qualified-release` artifact, use
    `python3 ops/release_sources.py relocate DIRECTORY release.json > plan.json`.
 2. Run `python3 ops/release_images.py reconcile plan.json > reconciliation.json`.
    This is read-only. It reads all version digests, current aliases, source-asset

@@ -244,6 +244,53 @@ class ArtifactQualificationTests(unittest.TestCase):
             source_main()
         return json.loads(output.getvalue())
 
+    def test_restore_release_handoff_verifies_qualified_bytes(self):
+        plan = prepare(self.release, self.directory, self.sources)
+        release_path = self.directory / "release.json"
+        release_path.write_text(json.dumps(self.release))
+        source_bundle = self.directory / "corresponding-source.tar.gz"
+        archive = source_bundle.read_bytes()
+        handoff = self.directory / "handoff"
+        handoff.mkdir()
+        metadata = handoff / "release-input-qualified-metadata"
+        metadata.mkdir()
+        (metadata / "plan.json").write_text(json.dumps(plan))
+        shutil.copyfile(self.sources / "manifest.json", metadata / "manifest.json")
+        for image in plan["images"]:
+            shutil.copytree(self.directory / image, handoff / f"release-input-image-{image}")
+        subprocess.run(["split", "--number=4", "--numeric-suffixes", "--suffix-length=1",
+                        str(source_bundle), str(handoff / "source-")], check=True)
+        for index in range(4):
+            part_dir = handoff / f"release-input-qualified-{index}"
+            part_dir.mkdir()
+            (handoff / f"source-{index}").rename(part_dir / f"source-{index}")
+
+        script = Path(__file__).resolve().parents[1] / "ops/restore_release_handoff.sh"
+        for scenario in ("complete", "missing part", "changed part", "changed image"):
+            with self.subTest(scenario=scenario):
+                download = self.directory / (scenario + "-download")
+                shutil.copytree(handoff, download)
+                qualified = self.directory / (scenario + "-qualified")
+                part = download / "release-input-qualified-2" / "source-2"
+                if scenario == "missing part":
+                    part.unlink()
+                elif scenario == "changed part":
+                    part.write_bytes(b"modified")
+                elif scenario == "changed image":
+                    (download / "release-input-image-worker" / "image.oci.tar").write_bytes(b"modified")
+                result = subprocess.run(
+                    ["bash", str(script), str(download), str(qualified), str(release_path)],
+                    text=True, capture_output=True,
+                )
+                if scenario == "complete":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    restored = json.loads(result.stdout)
+                    verify_plan(restored)
+                    self.assertEqual((qualified / source_bundle.name).read_bytes(), archive)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+
     def test_relocate_splits_source_and_binds_original_bytes(self):
         content = b"a" * (2 * 1024**2) + b"b" * (2 * 1024**2) + b"c" * 1024**2
         original_manifest = (self.sources / "manifest.json").read_bytes()
