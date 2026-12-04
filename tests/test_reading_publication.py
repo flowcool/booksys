@@ -100,9 +100,12 @@ class ReadingPublicationTests(unittest.TestCase):
     def test_explicit_import_adopts_only_confirmed_duplicate_page_removal(self) -> None:
         from dataclasses import replace
         from io import BytesIO
+        from unittest.mock import patch
         from zipfile import ZipFile
 
         from PIL import Image
+
+        self.enterContext(patch('library.decode.WORK_ROOT', str(self.root.parent)))
 
         def image(color: str) -> bytes:
             buffer = BytesIO()
