@@ -200,7 +200,23 @@ def main() -> None:
             actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
             notify('READY=1')
             next_check: dict[str, float] = {}
+            reading = None
+            if args.queue == 'copies' and os.environ.get('BOOKSYS_READING_ROOT'):
+                from library.reading import ReadingPilot
+                reading = ReadingPilot(runtime.catalog, args.root/'library')
+            reading_at = 0.0
             while not stop.is_set():
+                if reading is not None and time.monotonic() >= reading_at:
+                    try:
+                        with deadline(120):
+                            published = reading.step()
+                        if published:
+                            emit(service=service, stage='diagnostics', queue='copies', code='completed',
+                                 detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': published}])
+                    except (LibraryError, OSError) as exc:
+                        emit(service=service, stage='diagnostics', queue='copies', code='waiting',
+                             **exception_details(exc))
+                    reading_at = time.monotonic() + 30
                 for actor in actors:
                     if next_check.get(actor.queue, 0) > time.monotonic():
                         continue
