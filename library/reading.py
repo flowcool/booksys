@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -16,6 +16,7 @@ import yaml
 
 from library.admission import admission_path, eligible_asset, projection, slug, verify_admission
 from library.catalog import Catalog
+from library.locking import check_effect
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir
 from library.readers import sha256
@@ -90,13 +91,18 @@ class Candidate:
         return self.series_key + ':' + digest(self.issue)
 
 
-def candidate(catalog: Catalog, library: Path, asset_id: str) -> Candidate:
+def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str = '',
+              require_selection: bool = False) -> Candidate:
     store = catalog.backend()
     asset = store.get('assets', asset_id, media=False)
     if asset is None or not eligible_asset(asset):
         raise LibraryError('Asset is not eligible for reading publication')
     work = asset.get('work_result', {})
     admission = asset.get('admission', {})
+    if operation and admission.get('operation') != operation:
+        raise LibraryError('Reading admission changed after discovery')
+    if require_selection and (asset.get('reader_selection') or {}).get('review'):
+        raise LibraryError('Reading issue has an unresolved alternate copy')
     if (work.get('status') not in ('identified', 'series_identified')
             or admission.get('status') != 'classified'
             or (asset.get('reader_selection') or {}).get('duplicate_of')
@@ -150,7 +156,8 @@ class ReadingPublisher:
         self.journal = self.private / 'reading.yaml'
 
     def directory(self, path: Path, *, create: bool = False, mode: int = 0o755) -> None:
-        if create:
+        if create and not path.exists():
+            check_effect()
             try:
                 path.mkdir(mode=mode)
                 sync_dir(path.parent)
@@ -226,9 +233,10 @@ class ReadingPublisher:
     def save(self, records: dict[str, Record]) -> None:
         self.guard()
         self.directory(self.private)
+        check_effect()
         atomic_yaml(self.journal, {'schema': 1, 'issues': records})
 
-    def publish(self, book: Candidate, expected_target: str) -> None:
+    def publish(self, book: Candidate, expected_target: str, *, allow_superseded: bool = False) -> None:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.guard()
             records = self.records()
@@ -244,31 +252,36 @@ class ReadingPublisher:
                     self.directory(parent)
             exists = target.exists() or target.is_symlink()
             if exists:
-                self.check_file(target)
                 if previous is None:
                     raise LibraryError('Unmanaged reading target already exists')
+                self.check_file(target)
             current = sha256(target) if exists else ''
+            old = current
             if previous and previous['pending']:
                 if previous['sha256'] != book.sha256:
-                    raise LibraryError('Prior reading publication does not match the approved CBZ')
-                if current == book.sha256:
+                    if not allow_superseded:
+                        raise LibraryError('Prior reading publication does not match the approved CBZ')
+                    if current not in (previous['previous'], previous['sha256']):
+                        raise LibraryError('Unexpected reading file during reconciliation')
+                    self.clear_temporary(replace(book, sha256=previous['sha256']))
+                elif current == book.sha256:
                     previous['pending'] = False
                     previous['previous'] = ''
                     self.save(records)
                     self.clear_temporary(book)
                     return
+                elif current != previous['previous']:
+                    raise LibraryError('Unexpected reading file during reconciliation')
             elif previous and current != previous['sha256']:
                 raise LibraryError('Previously published reading file changed or is missing')
             elif previous and current == book.sha256:
                 self.clear_temporary(book)
                 return
-            old = previous['previous'] if previous and previous['pending'] else current
-            if current != old:
-                raise LibraryError('Unexpected reading file during reconciliation')
 
             self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
             self.clear_temporary(book)
+            check_effect()
             mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
                 shutil.copyfileobj(source, copied)
@@ -290,9 +303,14 @@ class ReadingPublisher:
                 self.check_file(target)
                 if sha256(target) != old:
                     raise LibraryError('Reading target changed before replacement')
+                check_effect()
                 os.replace(temporary, target)
             else:
-                os.link(temporary, target)
+                check_effect()
+                try:
+                    os.link(temporary, target)
+                except FileExistsError as exc:
+                    raise LibraryError('Unmanaged reading target already exists') from exc
             sync_dir(target.parent)
             if sha256(target) != book.sha256:
                 raise LibraryError('Final reading CBZ digest differs from the journal')
@@ -310,6 +328,7 @@ class ReadingPublisher:
             self.guard()
             self.directory(self.private)
             self.check_file(temporary)
+            check_effect()
             temporary.unlink()
             sync_dir(self.private)
 

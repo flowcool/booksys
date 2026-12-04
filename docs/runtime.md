@@ -71,5 +71,36 @@ any pending entry until its exact target and hash are reconciled.
 
 Omit `BOOKSYS_READING_ROOT` to disable publication. Keep the existing admission
 and original-media mounts. This pilot processes only approved entries.
-Continuous discovery of reading publications and broader historical release
-require separate qualification.
+
+## Continuous reading publication
+
+After the pilot is settled, keep the same reading bind, NFS source and writer
+UID on `copies`. Remove `BOOKSYS_READING_ALLOWLIST` and set
+`BOOKSYS_READING_SINCE` to an explicit UTC date and time, for example
+`2026-12-04T12:00:00Z`. The two modes are mutually exclusive.
+Set the cutoff no earlier than activation of the worker version that records
+`committed_at` on admission journals. The cutoff applies to the terminal
+admission transaction time. An operation that started before the cutoff and
+committed after it can qualify. Journals that predate this timestamp are
+excluded. Keep the same cutoff on restart.
+
+Every 30 seconds the worker checks up to 64 recent ordinary copy completions
+from the last five minutes and sweeps up to 64 admission keys for missed
+completions. Each turn processes at most one reading job before returning to
+ordinary copy admission. The current committed admission operation ID fences
+the reading work in PostgreSQL. A restart restarts the bounded sweep and
+reuses queued work and the filesystem journal. After an interruption,
+reconcile the retained exact path and hashes before the next write.
+
+New and revised validated Bookys or Telegram acquisitions can qualify.
+Original-only external files from the historical collection need an approved
+batch. A revision of a file already selected in reading keeps its stable path,
+including a file selected by the pilot. Keep the output on the qualified NFS
+bind and the reader mounts read-only.
+
+Inspect `work_items` with `stage='reading'` and the selected cutoff in
+`method`, and `work_events` for the same stage. Conflicts and ambiguous copies
+stay visible as reading failures once attempts run out. Storage unavailability
+defers reading while admission remains active. Omit `BOOKSYS_READING_ROOT` to
+stop reading writes and preserve its journal. Reconcile any pending output
+before changing the cutoff or switching mode.

@@ -200,15 +200,17 @@ def main() -> None:
             actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
             notify('READY=1')
             next_check: dict[str, float] = {}
-            reading = None
-            if args.queue == 'copies' and os.environ.get('BOOKSYS_READING_ROOT'):
-                from library.reading import ReadingPilot
-                reading = ReadingPilot(runtime.catalog, args.root/'library')
+            from library.reading import ReadingPilot
+            from library.reading_continuous import POLL_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
+            reading: ReadingPilot | ReadingContinuous | None = None
+            reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
             reading_at = 0.0
             while not stop.is_set():
-                if reading is not None and time.monotonic() >= reading_at:
+                if reading_enabled and time.monotonic() >= reading_at:
                     try:
-                        with deadline(120):
+                        with deadline(STEP_SECONDS):
+                            if reading is None:
+                                reading = reading_service(runtime.catalog, args.root/'library')
                             published = reading.step()
                         if published:
                             emit(service=service, stage='diagnostics', queue='copies', code='completed',
@@ -216,7 +218,7 @@ def main() -> None:
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
-                    reading_at = time.monotonic() + 30
+                    reading_at = time.monotonic() + POLL_SECONDS
                 for actor in actors:
                     if next_check.get(actor.queue, 0) > time.monotonic():
                         continue
@@ -234,6 +236,8 @@ def main() -> None:
                     elif outcome == 'idle':
                         next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
                 stop.wait(1)
+            if isinstance(reading, ReadingContinuous):
+                reading.close()
     finally:
         graceful = stop.is_set()
         stop.set()

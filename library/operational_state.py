@@ -65,8 +65,12 @@ def apply_completion(db: DeadlineConnection, result: OperationalCompletion) -> N
         row=db.execute('SELECT payload FROM copy_operations WHERE namespace=%s AND id=%s',(result.kind,result.identity)).fetchone()
         if (row[0] if row else None)!=result.expected:
             raise LibraryError('Copy operation result conflict')
-        db.execute('UPDATE copy_operations SET payload=%s WHERE namespace=%s AND id=%s',(encode(result.value),result.kind,result.identity))
-        sync(db,'copy_operations',(result.kind,result.identity),result.value)
+        from library.primitives import now
+        value = result.value
+        if value.get('phase') == 'committed':
+            value = {**value, 'committed_at': now()}
+        db.execute('UPDATE copy_operations SET payload=%s WHERE namespace=%s AND id=%s',(encode(value),result.kind,result.identity))
+        sync(db,'copy_operations',(result.kind,result.identity),value)
         return
     tables={'category':'collection_categories','fiche':'fiche_progress','routing':'routing_packages','retirement':'retirement_acquisitions'}
     if result.kind not in tables:
