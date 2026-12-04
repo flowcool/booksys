@@ -51,14 +51,16 @@ def receipt_for(root: Path, admission: dict[str, Any]) -> dict[str, Any] | None:
         raise LibraryError('Invalid retirement receipt') from exc
     asset = value.get('asset') if isinstance(value, dict) else None
     if (not isinstance(asset, str) or not re.fullmatch('[0-9a-f]{64}', asset)
-            or value.get('schema') != 1 or value.get('operation') != admission['operation']
+            or value.get('schema') not in (1, 2) or value.get('operation') != admission['operation']
             or value.get('private_target') != admission['target']
             or value.get('manifest') != admission['manifest']
             or not Path(admission['target']).name.endswith('--' + asset + '--' + admission['signature'][:12])):
         raise LibraryError('Retirement receipt does not match admission')
     reading = value.get('reading')
     if (not isinstance(reading, dict) or reading.get('pending') is not False
-            or reading.get('asset') != asset or reading.get('sha256') != admission['manifest']['book.cbz']
+            or reading.get('asset') != asset or not isinstance(reading.get('sha256'), str)
+            or not re.fullmatch('[0-9a-f]{64}', reading['sha256'])
+            or (value['schema'] == 1 and reading['sha256'] != admission['manifest']['book.cbz'])
             or not isinstance(reading.get('target'), str) or not isinstance(value.get('origin'), str)):
         raise LibraryError('Retirement receipt does not bind the reading handoff and original')
     target_path(reading['target'])
@@ -157,21 +159,23 @@ class ReadingRetirement:
             raise LibraryError('Retirement must use the library state lock')
         self.operations = CopyOperations(store.backend()._database, 'admission')
 
-    def run(self, asset: str, operation: str, sha: str, *, action: str = 'preview') -> dict[str, Any]:
-        if not re.fullmatch('[0-9a-f]{64}', asset) or not re.fullmatch('[0-9a-f]{64}', sha):
+    def run(self, asset: str, operation: str, sha: str, *, action: str = 'preview',
+            published_sha: str | None = None) -> dict[str, Any]:
+        published_sha = sha if published_sha is None else published_sha
+        if not all(re.fullmatch('[0-9a-f]{64}', value) for value in (asset, sha, published_sha)):
             raise LibraryError('Retirement requires exact asset and artifact hashes')
         if action in ('preview', 'reclaim-preview'):
-            return self._run(asset, operation, sha, action)
-        if action not in ('retire', 'restore', 'reclaim', 'rebuild-check'):
+            return self._run(asset, operation, sha, published_sha, action)
+        if action not in ('retire', 'restore', 'reclaim', 'rebuild-check', 'retire-and-reclaim'):
             raise LibraryError('Invalid retirement action')
         with publication_lock(self.store.directory, self.root), lock(self.reading.state / 'reading-copy.lock', blocking=False):
-            return self._run(asset, operation, sha, action)
+            return self._run(asset, operation, sha, published_sha, action)
 
-    def _run(self, asset: str, operation: str, sha: str, action: str) -> dict[str, Any]:
+    def _run(self, asset: str, operation: str, sha: str, published_sha: str, action: str) -> dict[str, Any]:
         directory = retirement_path(self.root, operation)
         self.reading.guard()
         records = [row for row in self.reading.records().values() if row['asset'] == asset]
-        if len(records) != 1 or records[0]['pending'] or records[0]['sha256'] != sha:
+        if len(records) != 1 or records[0]['pending'] or records[0]['sha256'] != published_sha:
             raise LibraryError('Exact completed reading handoff is missing')
         state = self.store.result_set('admit', {'assets': [asset]})
         admission = state['assets'].get(asset, {}).get('admission', {})
@@ -205,10 +209,13 @@ class ReadingRetirement:
             self._move(retained, current)
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'restored'}
-        if action in ('restore', 'retire') and seal is not None and current.exists():
+        if action in ('restore', 'retire', 'retire-and-reclaim') and seal is not None and current.exists():
             if action == 'restore':
                 sync_dir(path)
             return {**result, 'status': 'restored', 'retained_bytes': 0}
+        if action == 'retire-and-reclaim' and seal is not None and not retained.exists():
+            sync_dir(directory)
+            return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         origin_id, source = resolve_asset_origin(self.store, self.reception, state, asset)
         result['origin'] = origin_id
         if action in ('reclaim', 'reclaim-preview'):
@@ -239,7 +246,7 @@ class ReadingRetirement:
             sync_dir(path)
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'restored', 'retained_bytes': 0}
-        if action in ('reclaim', 'rebuild-check'):
+        if action in ('reclaim', 'rebuild-check') or (action == 'retire-and-reclaim' and retained.exists()):
             assert receipt is not None
             xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
             with self._reconstruct(source, xml, asset, sha, size):
@@ -247,14 +254,9 @@ class ReadingRetirement:
             self.store.verify_result(state.conflict)
             if action == 'rebuild-check':
                 return {**result, 'status': 'rebuilt_and_verified'}
-            if seal is None:
-                atomic_yaml(directory / 'reclaimed.yaml', {'schema': 1, 'bytes': size, 'origin': origin_id,
-                    'receipt_sha256': hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()},
-                    exclusive=True)
-            sync_dir(directory)
-            check_effect()
-            retained.unlink()
-            sync_dir(directory)
+            if action == 'retire-and-reclaim' and current.exists():
+                self._move(current, retained)
+            self._reclaim(directory, retained, receipt, origin_id, size, seal)
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         if not retained.exists():
@@ -267,14 +269,32 @@ class ReadingRetirement:
             self.store.verify_result(state.conflict)
             if receipt is None:
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                atomic_yaml(directory / 'receipt.yaml', {'schema': 1, 'asset': asset, 'operation': operation,
+                receipt = {'schema': 1 if sha == published_sha else 2, 'asset': asset, 'operation': operation,
                     'private_target': admission['target'], 'manifest': admission['manifest'], 'reading': records[0],
-                    'origin': origin_id, 'comicinfo_base64': base64.b64encode(xml).decode('ascii')}, exclusive=True)
+                    'origin': origin_id, 'comicinfo_base64': base64.b64encode(xml).decode('ascii')}
+                atomic_yaml(directory / 'receipt.yaml', receipt, exclusive=True)
                 sync_dir(directory.parent)
                 sync_dir(recovery)
         self._move(current, retained)
+        if action == 'retire-and-reclaim':
+            assert receipt is not None
+            self._reclaim(directory, retained, receipt, origin_id, size, seal)
+            verify_private_admission(self.root, path, admission)
+            return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         verify_private_admission(self.root, path, admission)
         return {**result, 'status': 'retired'}
+
+    @staticmethod
+    def _reclaim(directory: Path, retained: Path, receipt: dict[str, Any],
+                 origin_id: str, size: int, seal: dict[str, Any] | None) -> None:
+        if seal is None:
+            atomic_yaml(directory / 'reclaimed.yaml', {'schema': 1, 'bytes': size, 'origin': origin_id,
+                'receipt_sha256': hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()},
+                exclusive=True)
+        sync_dir(directory)
+        check_effect()
+        retained.unlink()
+        sync_dir(directory)
 
     @contextmanager
     def _reconstruct(self, source: Path, xml: bytes, asset: str, sha: str, size: int) -> Iterator[Path]:
@@ -322,7 +342,7 @@ def main() -> None:
         parser.error('Reading publication must be configured')
     try:
         result = ReadingRetirement(Catalog(args.state), args.reception, args.library, reading).run(
-            args.asset, args.operation, args.sha256, action=args.action)
+            args.asset, args.operation, args.sha256, action=args.action, published_sha=args.published_sha256)
     except (LibraryError, OSError, zipfile.BadZipFile, KeyError) as exc:
         parser.exit(1, str(exc) + '\n')
     print(json.dumps(result, ensure_ascii=False))

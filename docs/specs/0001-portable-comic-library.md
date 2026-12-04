@@ -39,17 +39,17 @@ asset and issue in the journal so later revisions cannot publish it again.
 Komga can update its catalogue and the reader-facing file after publication.
 Keep the original and the private Booksys admission. Infra owns Komga deployment.
 
-An exact published receipt can permit reversible retirement of the private
-CBZ. Keep the admission record, file hashes, fiche and original. Verify the
-current admission against the completed receipt. Rebuild the private CBZ from
-the original and the admitted ComicInfo bytes. Require the exact admitted hash
-before moving the CBZ to private recovery. The recovery copy stays on the same
-filesystem. This move frees no space. A separately approved reclaim can unlink
-the retained CBZ after a fresh exact reconstruction and a durable seal. Keep
-the original reference and original ComicInfo bytes for private reconstruction.
-A retired admission stays historic while central metadata improves. The
-ordinary copies worker does not recreate its CBZ. These actions do not read
-the reader-facing file.
+After a completed publication, the continuous copies worker automatically
+retires the private CBZ. It keeps the admission record, file hashes, fiche
+and original. A durable queue follows the finished publication journal.
+A restart recovers an obligation from that journal. Qualification binds the
+published hash and the current private hash independently for the same asset.
+Booksys reconstructs the exact private CBZ from the retained original and
+admitted ComicInfo bytes. It writes the retirement receipt and seal before
+removing the private bytes. If proof fails, it keeps the bytes and leaves
+the publication outcome intact. A retired admission stays historic while
+catalogue metadata improves. Booksys keeps the reconstruction inputs and
+does not inspect the reader-facing file.
 
 Bundle source sets and total expanded contents each have a 10 GB ceiling
 (10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
