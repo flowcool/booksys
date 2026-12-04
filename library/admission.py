@@ -207,6 +207,11 @@ class AdmissionRecovery(Publisher):
     def target_path(self, relative: str) -> Path:
         return admission_path(self.root, relative)
 
+    def verify_committed(self, path: Path, admission: dict[str, Any]) -> bool:
+        from library.reading_retirement import verify_private_admission
+
+        return verify_private_admission(self.root, path, admission)
+
     def prepare_parent(self, target: Path) -> None:
         for length in range(1, len(target.parent.relative_to(self.root).parts) + 1):
             (self.root.joinpath(*target.parent.relative_to(self.root).parts[:length])).mkdir(mode=0o700, exist_ok=True)
@@ -239,11 +244,11 @@ class AdmissionRecovery(Publisher):
             previous = self.target_path(current['target'])
             recovery = self.recovery / operation['id']
             if previous.exists() and not recovery.exists():
-                verify(previous, current['manifest'])
+                self.verify_committed(previous, current)
                 rename_atomic(previous, recovery, private_root=self.root)
             elif previous.exists() or not recovery.exists():
                 raise LibraryError('Admission recovery divergence')
-            verify(recovery, current['manifest'])
+            self.verify_committed(recovery, current)
         asset = state['assets'][operation['asset']]
         asset['admission'] = {
             key: operation[key] for key in ('target', 'manifest', 'signature', 'status', 'transformation')}
@@ -307,7 +312,7 @@ class AdmissionRecovery(Publisher):
                 if not previous_exists and not recovery_exists:
                     raise LibraryError('Previous admission target is missing')
                 try:
-                    verify(recovery if recovery_exists else previous, previous_manifest)
+                    self.verify_committed(recovery if recovery_exists else previous, current)
                 except (LibraryError, OSError) as exc:
                     location = 'recovery' if recovery_exists else 'target'
                     raise LibraryError(f'Previous admission {location} failed verification: {exc}') from exc
@@ -320,7 +325,7 @@ class AdmissionRecovery(Publisher):
                         if parent == self.root:
                             break
                     rename_atomic(recovery, previous, private_root=self.root)
-                    verify(previous, previous_manifest)
+                    self.verify_committed(previous, current)
                 elif not exposed:
                     # The restore may have stopped before syncing its destination.
                     sync_dir(previous.parent)
@@ -335,7 +340,7 @@ class AdmissionRecovery(Publisher):
         if op['phase'] == 'committed':
             current = (self.store.get('assets', op['asset']) or {}).get('admission', {})
             if current.get('operation') == op['id']:
-                verify(target, op['manifest'])
+                self.verify_committed(target, {**op, 'operation': op['id']})
             return
         if not target.exists() and op['phase'] in ('prepared', 'verified'):
             if op.get('conflict'):
@@ -479,7 +484,7 @@ class AdmissionPublisher(AdmissionRecovery):
                 continue
             try:
                 verify_admission(self.operations, peer, current)
-                verify(self.target_path(current['target']), current['manifest'])
+                self.verify_committed(self.target_path(current['target']), current)
             except (LibraryError, OSError):
                 review = 'copy_unverified'
                 continue
@@ -508,7 +513,7 @@ class AdmissionPublisher(AdmissionRecovery):
             if current and not any(op['id'] == current['operation'] and op['asset'] == key for op in operations):
                 raise LibraryError('Admission journal missing')
             if current and eligible(self.store.working_set('admit', {'assets': [key]}), key):
-                verify(self.target_path(current['target']), current['manifest'])
+                self.verify_committed(self.target_path(current['target']), current)
         return operations
 
     def publish_asset(self, key: str, *, expected_signature: str | None = None) -> dict[str, Any]:
@@ -525,7 +530,8 @@ class AdmissionPublisher(AdmissionRecovery):
                 if expected_signature is not None and desired['signature'] != expected_signature:
                     raise ResultInputsChanged('Copy inputs changed after discovery')
                 current = asset.get('admission')
-                if current and current['signature'] == desired['signature']:
+                if current and (current['signature'] == desired['signature'] or
+                                self.verify_committed(self.target_path(current['target']), current)):
                     return self.load_operation(current['operation'])
                 selection: dict[str, Any] = asset.get('reader_selection', {})
                 if selection.get('signature') == desired['signature'] and selection.get('duplicate_of'):

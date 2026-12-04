@@ -126,3 +126,43 @@ never appeared or Komga has already removed it. Booksys continues with other
 files and does not retry the ambiguous link. An old pending replacement also
 keeps its existing publication record. A downgrade to a release that can replace
 reading files requires disabling reading publication on that release.
+
+## Reversible retirement of a private reading CBZ
+
+Use the configured `copies` environment and its existing reception, private
+library and reading mounts. Read only the Booksys journal on the reading mount.
+Give the command the exact asset SHA-256, current admission operation ID, and
+published CBZ SHA-256.
+
+```sh
+python -m library.reading_retirement --state STATE --reception RECEPTION --library LIBRARY preview ASSET OPERATION SHA256
+```
+
+Preview is read-only. It checks the completed handoff, current operation,
+private files and original. Its result is provisional. The explicitly approved
+`retire` action checks the same inputs under lock, reconstructs the exact CBZ
+in private scratch space, and moves the admitted CBZ to private recovery.
+Hold any asset with a pending handoff, unavailable original, or different
+reconstruction hash. Keep the fiche in the admission directory.
+
+Use `restore` with the same arguments while that admission is current.
+Before reclaim, it moves the retained CBZ back. After reclaim, it reconstructs
+the exact CBZ from the original in private scratch space. It records a restore
+intent before putting verified bytes at the original private path. Keep the
+receipt and seal. An interrupted restore can resume from that proof. A later
+`retire` reports the restored state. A later `reclaim` refuses restored bytes.
+
+Use `reclaim-preview` to report the retained file's allocated bytes. Use
+`reclaim` only with separate approval for irreversible removal. The command
+repeats exact reconstruction in private scratch space before it seals the
+receipt and unlinks the retained CBZ. A retry can verify a completed reclaim
+from the seal. A missing file without that seal fails verification. The
+reported payload bytes are logical bytes. Storage snapshots may retain blocks.
+Use `rebuild-check` to verify exact reconstruction again in private scratch
+space after reclaim.
+
+After retirement, the admission remains a historic record. Later metadata
+improvements stay in the catalogue. They do not create another private CBZ.
+These commands do not inspect or change the reader-facing file.
+Before starting an older worker that requires the legacy layout, explicitly
+restore each current retired admission and verify its original full manifest.
