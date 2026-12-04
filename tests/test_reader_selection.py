@@ -327,12 +327,15 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(publisher.publish_asset(key)['id'], current['id'])
 
         public.write_bytes(edited)
+        original_inode = public.stat().st_ino
         relocation = ReadingRelocation(reading)
         report = relocation.inventory(store)
         self.assertEqual(report['held'], [])
+        self.assertEqual(len(report['plan']['moves']), 1)
         self.assertEqual(relocation.run(report['plan'], snapshot_hash(report['plan']), 'apply')['status'], 'complete')
         effective = reading_root / 'bd/Fixture/Fixture v01 - Revised.cbz'
         self.assertEqual(effective.read_bytes(), edited)
+        self.assertEqual(effective.stat().st_ino, original_inode)
         self.assertFalse(public.exists())
         self.assertEqual(reading.journal.read_bytes(), immutable)
         self.assertEqual(receipt_for(publisher.root, admission), receipt)

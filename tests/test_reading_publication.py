@@ -61,6 +61,12 @@ class ReadingPublicationTests(unittest.TestCase):
         occupied.unlink()
         self.assertEqual(relocation.run(plan, digest, 'preview')['status'], 'verified')
         self.assertFalse(relocation.journal.exists())
+        with patch('library.reading_relocation.MAX_PLAN_BYTES', 32):
+            with self.assertRaisesRegex(LibraryError, 'journal exceeds its size limit'):
+                relocation.run(plan, digest, 'apply')
+        self.assertTrue(source.is_file())
+        self.assertFalse(target.exists())
+        self.assertFalse(relocation.journal.exists())
         paused = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None, paused=True)
         with self.assertRaisesRegex(LibraryLockBusy, 'paused'):
             paused.publish(qualified, None)
@@ -103,6 +109,50 @@ class ReadingPublicationTests(unittest.TestCase):
         another_run = self.candidate(b'different run', asset='d', family='Comics', series='Batman')
         another_run = replace(another_run, name=ReadingName('Comics', 'Batman', year=2011, issue='1'))
         self.assertEqual(self.publisher.publish(another_run, None), 'published')
+
+    def test_inventory_holds_only_conflicting_series_folders(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading_relocation import ReadingRelocation
+
+        catalogue = Mock()
+        catalogue.backend.return_value.get.side_effect = lambda kind, asset, **kwargs: {
+            'work_result': {'status': 'identified', 'work': {
+                'family': 'BD', 'series': series[asset], 'number': numbers[asset]}}}
+        series, numbers, records = {}, {}, {}
+        self.publisher.private.mkdir(mode=0o700)
+        family = self.root / 'bd'
+        family.mkdir(mode=0o755)
+        for letter, name, number in (('a', 'Le Club', '1'), ('b', 'Club', '2'), ('c', 'Unrelated', '1')):
+            book = self.candidate(asset=letter, series=name, issue=number)
+            series[book.asset], numbers[book.asset] = name, number
+            old = f'bd/{name}/T0{number}.cbz'
+            source = self.root / old
+            source.parent.mkdir(mode=0o755)
+            source.write_bytes(b'old bytes')
+            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256, 'target': old,
+                                      'previous': '', 'pending': False}
+        self.publisher.save(records)
+        report = ReadingRelocation(self.publisher).inventory(catalogue)
+        self.assertEqual({row['asset'] for row in report['held']}, {'a' * 64, 'b' * 64})
+        self.assertEqual([row['asset'] for row in report['plan']['moves']], ['c' * 64])
+
+    def test_oversized_name_intent_does_not_block_ordinary_publication(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from library.reading_names import ReadingName
+
+        first = self.candidate(family='Comics', series='Batman')
+        qualified = replace(first, name=ReadingName('Comics', 'Batman', year=2003, issue='1'))
+        with patch('library.reading.MAX_NAME_KEYS_BYTES', 32):
+            with self.assertRaisesRegex(LibraryError, 'YAML exceeds its journal size limit'):
+                self.publisher.publish(qualified, None)
+            self.assertEqual(self.publisher.records(), {})
+            self.assertEqual(self.publisher.name_keys(), {})
+            self.assertFalse((self.root / qualified.naming().target()).exists())
+            fallback = self.candidate(asset='b', family='Comics', series='Other')
+            self.assertEqual(self.publisher.publish(fallback, None), 'published')
 
     def test_existing_tome_keeps_its_path_and_new_tome_joins_the_series(self) -> None:
         first = self.candidate()

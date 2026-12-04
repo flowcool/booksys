@@ -19,7 +19,7 @@ from library.admission import admission_path, eligible_asset, projection, verify
 from library.catalog import Catalog
 from library.locking import check_effect
 from library.operational_state import CopyOperations
-from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir
+from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.readers import sha256
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
@@ -30,6 +30,8 @@ FAMILIES = FAMILY_ROOTS
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
+MAX_READING_JOURNAL_BYTES = 4 * 1024**2
+MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
 
 
 class Entry(TypedDict):
@@ -371,9 +373,9 @@ class ReadingPublisher:
             return {}
         self.check_file(self.journal)
         with self.journal.open('rb') as stream:
-            raw = stream.read(4 * 1024**2 + 1)
+            raw = stream.read(MAX_READING_JOURNAL_BYTES + 1)
         try:
-            value = yaml.safe_load(raw) if len(raw) <= 4 * 1024**2 else None
+            value = yaml.safe_load(raw) if len(raw) <= MAX_READING_JOURNAL_BYTES else None
         except (yaml.YAMLError, RecursionError) as exc:
             raise LibraryError('Invalid reading publication journal') from exc
         if not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('issues'), dict):
@@ -397,9 +399,9 @@ class ReadingPublisher:
         self.directory(self.private)
         self.check_file(self.names)
         with self.names.open('rb') as stream:
-            raw = stream.read(1024**2 + 1)
+            raw = stream.read(MAX_NAME_KEYS_BYTES + 1)
         try:
-            value = yaml.safe_load(raw) if len(raw) <= 1024**2 else None
+            value = yaml.safe_load(raw) if len(raw) <= MAX_NAME_KEYS_BYTES else None
         except (yaml.YAMLError, RecursionError) as exc:
             raise LibraryError('Invalid reading name key journal') from exc
         if (not isinstance(value, dict) or set(value) != {'schema', 'keys'} or value['schema'] != 1
@@ -468,7 +470,7 @@ class ReadingPublisher:
         self.guard()
         self.directory(self.private)
         check_effect()
-        atomic_yaml(self.journal, {'schema': 1, 'issues': records})
+        atomic_yaml(self.journal, {'schema': 1, 'issues': records}, max_bytes=MAX_READING_JOURNAL_BYTES)
 
     def publish(self, book: Candidate, expected_target: str | None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
@@ -490,6 +492,20 @@ class ReadingPublisher:
             if target.exists() or target.is_symlink():
                 raise LibraryError('Unmanaged reading target already exists')
 
+            keys: dict[str, str] | None = None
+            if book.issue_key != book.legacy_issue_key:
+                intents = self.name_keys()
+                if intents.get(book.issue_key, book.legacy_issue_key) != book.legacy_issue_key:
+                    raise LibraryError('Reading name key differs from the recorded intent')
+                keys = {key: legacy for key, legacy in intents.items() if key in records}
+                keys[book.issue_key] = book.legacy_issue_key
+                if len(yaml_bytes({'schema': 1, 'keys': keys})) > MAX_NAME_KEYS_BYTES:
+                    raise LibraryError('YAML exceeds its journal size limit')
+            # False is the larger of the two persisted YAML boolean spellings.
+            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
+                                      'target': relative, 'previous': '', 'pending': False}
+            if len(yaml_bytes({'schema': 1, 'issues': records})) > MAX_READING_JOURNAL_BYTES:
+                raise LibraryError('YAML exceeds its journal size limit')
             self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
             self.clear_temporary(book)
@@ -508,14 +524,9 @@ class ReadingPublisher:
             if target.exists() or target.is_symlink():
                 self.clear_temporary(book)
                 raise LibraryError('Unmanaged reading target already exists')
-            if book.issue_key != book.legacy_issue_key:
-                keys = self.name_keys()
-                if keys.get(book.issue_key, book.legacy_issue_key) != book.legacy_issue_key:
-                    raise LibraryError('Reading name key differs from the recorded intent')
-                keys[book.issue_key] = book.legacy_issue_key
-                atomic_yaml(self.names, {'schema': 1, 'keys': keys})
-            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
-                                      'target': relative, 'previous': '', 'pending': True}
+            if keys is not None:
+                atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
+            records[book.issue_key]['pending'] = True
             self.save(records)
             self.guard()
             self.directory(target.parent.parent)

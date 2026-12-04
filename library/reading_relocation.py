@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -15,7 +16,7 @@ import yaml
 
 from library.locking import check_effect
 from library.catalog import Catalog
-from library.primitives import LibraryError, atomic_yaml, lock, sync_dir
+from library.primitives import LibraryError, atomic_yaml, lock, sync_dir, yaml_bytes
 from library.readers import sha256
 from library.reading_names import FAMILY_ROOTS, path_key
 
@@ -202,14 +203,46 @@ class ReadingRelocation:
                 moves.append(move)
             except (LibraryError, OSError) as exc:
                 held.append({'asset': row['asset'], 'source': row['target'], 'reason': str(exc)})
-        by_target: dict[str, int] = {}
+        by_target = Counter(path_key(move.target) for move in moves)
+        aliases = Counter(move.alias for move in moves if move.alias)
+        folders: dict[str, set[str]] = defaultdict(set)
+        runs: dict[str, set[str]] = defaultdict(set)
         for move in moves:
-            key = path_key(move.target)
-            by_target[key] = by_target.get(key, 0) + 1
+            run = (move.alias or move.issue).partition(':')[0]
+            folder = Path(move.target).parent
+            if folder.name != '_oneshots':
+                folders[path_key(str(folder))].add(run)
+            runs[run].add(path_key(str(folder)))
+        blocked: dict[str, str] = {}
+        for move in moves:
+            run = (move.alias or move.issue).partition(':')[0]
+            folder_key = path_key(str(Path(move.target).parent))
+            if by_target[path_key(move.target)] != 1:
+                reason = 'Planned target collision'
+            elif move.alias and (move.alias in records or aliases[move.alias] > 1):
+                reason = 'Relocation alias is already reserved'
+            elif len(folders[folder_key]) > 1 or len(runs[run]) > 1:
+                reason = 'Relocation series folder conflict'
+            else:
+                continue
+            blocked[move.issue] = reason
+        # A conflicting issue can leave the rest of its run split. Hold the
+        # complete connected run/folder group, except the shared one-shot root.
+        while True:
+            blocked_runs = {(move.alias or move.issue).partition(':')[0]
+                            for move in moves if move.issue in blocked}
+            blocked_folders = {path_key(str(Path(move.target).parent)) for move in moves
+                               if move.issue in blocked and Path(move.target).parent.name != '_oneshots'}
+            additions = {move.issue for move in moves if move.issue not in blocked and (
+                (move.alias or move.issue).partition(':')[0] in blocked_runs
+                or path_key(str(Path(move.target).parent)) in blocked_folders)}
+            if not additions:
+                break
+            blocked.update(dict.fromkeys(additions, 'Relocation series folder conflict'))
         unique = []
         for move in moves:
-            if by_target[path_key(move.target)] != 1:
-                held.append({'asset': move.asset, 'source': move.source, 'reason': 'Planned target collision'})
+            if held_reason := blocked.get(move.issue):
+                held.append({'asset': move.asset, 'source': move.source, 'reason': held_reason})
             else:
                 unique.append(asdict(move))
         plan = {'schema': 1, 'moves': unique, 'receipts_sha256': snapshot_hash(records)}
@@ -342,11 +375,14 @@ class ReadingRelocation:
                     self.file(path, move)
             status = {'phase': 'rolling-back' if rollback else 'moving', 'plan': plan, 'sha256': digest,
                       'plan_sha256': snapshot_hash(plan)}
-            atomic_yaml(self.journal, status)
+            # The rollback phase has the longest serialized phase name.
+            if len(yaml_bytes({**status, 'phase': 'rolling-back'})) > MAX_PLAN_BYTES:
+                raise LibraryError('Relocation journal exceeds its size limit')
+            atomic_yaml(self.journal, status, max_bytes=MAX_PLAN_BYTES)
             for move in reversed(moves) if rollback else moves:
                 self.move(move, rollback=rollback)
             status['phase'] = 'rolled-back' if rollback else 'complete'
-            atomic_yaml(self.journal, status)
+            atomic_yaml(self.journal, status, max_bytes=MAX_PLAN_BYTES)
             return {'status': status['phase'], 'moves': len(moves), 'sha256': digest}
 
 
