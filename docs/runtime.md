@@ -72,6 +72,16 @@ any pending entry until its exact target and hash are reconciled.
 Omit `BOOKSYS_READING_ROOT` to disable publication. Keep the existing admission
 and original-media mounts. This pilot processes only approved entries.
 
+A reviewed exact list can include one identified integral per series.
+Preview with `--include-integrals`. The current CBZ and its admission must
+verify. A validated original name must carry a `#INT` or `#INTnnn` marker.
+A conflicting numbered original, conflicting integral ordinals or an
+unresolved alternate copy holds the integral for review. The file is copied
+whole as `Intégrale [ordinal] [- title].cbz`, beside numbered issues.
+The integral has its own retained identity and path. A second integral for
+the same series requires review. Continuous publication remains limited to
+numbered issues.
+
 ## Continuous reading publication
 
 After the pilot is settled, keep the same reading bind, NFS source and writer

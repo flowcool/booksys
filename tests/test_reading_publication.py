@@ -303,3 +303,78 @@ class ContinuousReadingTests(unittest.TestCase):
         events = work.events('reading', asset_id)
         self.assertIn('Unmanaged reading target already exists', events[0][3])
         self.assertEqual(target.read_bytes(), b'local collection')
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
+                     'Requires an isolated PostgreSQL fixture')
+class IntegralReadingTests(unittest.TestCase):
+    def test_exact_integral_uses_its_own_stable_path_beside_numbered_issues(self) -> None:
+        from dataclasses import replace
+        import json
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.reading import ReadingPilot, candidate
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, original, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        origin_id = catalog.get('assets', asset_id)['origins'][0]
+        source = original.parent / 'Old series (2020) #INT005 - Complete.cbz'
+        original.rename(source)
+        state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
+        state['origins'][origin_id].update(source='external:' + str(source.relative_to(reception)),
+                                          path=str(source.relative_to(reception)))
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'title': 'Complete', 'number': 5, 'integral': True}}
+        catalog.save(state, expected=state['revision'])
+        with patch('library.intake.EXTERNAL_ROOT', reception):
+            AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+
+        with self.assertRaises(LibraryError):
+            candidate(catalog, library, asset_id)
+        book = candidate(catalog, library, asset_id, allow_integrals=True)
+
+        contents = b'numbered tome'
+        issue = base / 'numbered.cbz'
+        issue.write_bytes(contents)
+        numbered = Candidate('f' * 64, hashlib.sha256(contents).hexdigest(),
+                             issue, 'BD', 'Old series', '5', 'Numbered')
+        publisher.publish(numbered, 'bd/Old series/T05 - Numbered.cbz')
+        target = 'bd/Old series/Intégrale 05 - Complete.cbz'
+        self.assertEqual(publisher.target(book), target)
+        plan = base / 'list.json'
+        entry = {'asset': book.asset, 'sha256': book.sha256, 'target': target}
+        duplicate = {'asset': 'f' * 64, 'sha256': 'c' * 64,
+                     'target': 'bd/Old series/Intégrale 06.cbz'}
+        plan.write_text(json.dumps({'schema': 1, 'entries': [entry, duplicate]}))
+        with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
+              patch('library.reading.configured', return_value=publisher)):
+            pilot = ReadingPilot(catalog, library)
+            with self.assertRaisesRegex(LibraryError, 'multiple integrals'):
+                pilot.step()
+            self.assertFalse((reading / target).exists())
+            plan.write_text(json.dumps({'schema': 1, 'entries': [entry]}))
+            self.assertEqual(pilot.step(), asset_id)
+            self.assertIsNone(pilot.step())
+        self.assertEqual((reading / target).read_bytes(), book.source.read_bytes())
+        self.assertEqual((reading / 'bd/Old series/T05 - Numbered.cbz').read_bytes(), contents)
+
+        self.assertEqual(publisher.target(replace(book, title='Corrected title')), target)
+        with self.assertRaisesRegex(LibraryError, 'different selected copy'):
+            publisher.target(replace(book, asset='f' * 64, issue='6'))
+
+        numbered_label = source.parent / 'Old series (2020) #05.cbz'
+        state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
+        state['origins'][origin_id].update(source='external:' + str(numbered_label.relative_to(reception)),
+                                          path=str(numbered_label.relative_to(reception)))
+        catalog.save(state, expected=state['revision'])
+        with self.assertRaisesRegex(LibraryError, 'confirmed integral marker'):
+            candidate(catalog, library, asset_id, allow_integrals=True)
