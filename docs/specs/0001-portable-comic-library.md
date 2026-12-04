@@ -31,7 +31,13 @@ Publish WEBTOONSVF chapters separately under `webtoon/<series>/<chapter>/`.
 Each file version keeps its own managed directory with `book.cbz` and `fiche.md`.
 Use the Telegram index title and filename chapter from rule 13 of spec 0003.
 Keep missing metadata explicit. Preserve original files during later enrichment.
-Komga deployment and synchronization remain outside this scope.
+
+When Booksys has enough evidence to classify a comic, publish its reading CBZ
+under the accepted family and series. Give it a clean issue filename and include
+the title when Booksys can verify it. Keep the published path in the journal so
+later revisions use the same path. A reader application can enrich its own
+catalogue after publication. Booksys keeps the embedded metadata and does not
+import changes to the Komga catalogue. Infra owns Komga deployment.
 
 Bundle source sets and total expanded contents each have a 10 GB ceiling
 (10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
