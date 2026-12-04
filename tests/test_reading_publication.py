@@ -43,6 +43,109 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(len(list((self.root / 'bd/Old series').glob('*.cbz'))), 2)
         self.assertEqual((self.root / next_target).read_bytes(), b'new arrival')
 
+    def test_confirmed_removal_stays_removed_after_restart_and_metadata_update(self) -> None:
+        first = self.candidate()
+        target = 'bd/Old series/T01 - The first.cbz'
+        self.publisher.publish(first, target)
+        (self.root / target).unlink()
+
+        self.publisher.observe_removals('')
+        updated = self.candidate(b'edited CBZ', title='Corrected title')
+        self.assertEqual(self.publisher.publish(updated, target), 'missing')
+        self.publisher.confirm_removal(first.asset, first.sha256, target)
+
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertEqual(restarted.publish(updated, target), 'removed')
+        self.assertFalse((self.root / target).exists())
+        self.assertEqual(self.source.read_bytes(), b'edited CBZ')
+
+    def test_a_rename_does_not_confirm_removal_and_returned_bytes_can_be_updated(self) -> None:
+        first = self.candidate()
+        relative = 'bd/Old series/T01 - The first.cbz'
+        destination = self.root / relative
+        renamed = destination.with_name('Renamed externally.cbz')
+        self.publisher.publish(first, relative)
+        destination.rename(renamed)
+
+        def unavailable() -> None:
+            raise OSError('reading NFS unavailable')
+
+        offline = ReadingPublisher(self.root, self.root.parent, check_mount=unavailable)
+        with self.assertRaisesRegex(OSError, 'NFS unavailable'):
+            offline.confirm_removal(first.asset, first.sha256, relative)
+        self.publisher.observe_removals('')
+        self.assertEqual(self.publisher.publish(first, relative), 'missing')
+        self.assertEqual(renamed.read_bytes(), b'first')
+        renamed.rename(destination)
+        with self.assertRaisesRegex(LibraryError, 'exact absent finalized'):
+            self.publisher.confirm_removal(first.asset, first.sha256, relative)
+        updated = self.candidate(b'edited CBZ')
+        self.assertEqual(self.publisher.publish(updated, relative), 'verified')
+        self.assertEqual(destination.read_bytes(), b'edited CBZ')
+
+    def test_currently_pending_first_publication_cannot_be_confirmed_removed(self) -> None:
+        from unittest.mock import patch
+
+        book = self.candidate()
+        relative = 'bd/Old series/T01 - The first.cbz'
+        with patch('library.reading.os.link', side_effect=OSError('unstable storage')):
+            with self.assertRaisesRegex(OSError, 'unstable storage'):
+                self.publisher.publish(book, relative)
+        self.publisher.observe_removals('')
+        with self.assertRaisesRegex(LibraryError, 'exact absent finalized'):
+            self.publisher.confirm_removal(book.asset, book.sha256, relative)
+        self.assertEqual(self.publisher.publish(book, relative), 'verified')
+        self.assertEqual((self.root / relative).read_bytes(), b'first')
+
+    def test_explicit_import_adopts_only_confirmed_duplicate_page_removal(self) -> None:
+        from dataclasses import replace
+        from io import BytesIO
+        from unittest.mock import patch
+        from zipfile import ZipFile
+
+        from PIL import Image
+
+        self.enterContext(patch('library.decode.WORK_ROOT', str(self.root.parent)))
+
+        def image(color: str) -> bytes:
+            buffer = BytesIO()
+            Image.new('RGB', (4, 4), color).save(buffer, format='PNG')
+            return buffer.getvalue()
+
+        repeated = image('red')
+        unique = image('blue')
+        def archive(path: Path, pages: tuple[tuple[str, bytes], ...]) -> bytes:
+            with ZipFile(path, 'w') as content:
+                for name, data in pages:
+                    content.writestr(name, data)
+                content.writestr('ComicInfo.xml', '<ComicInfo><Title>The first</Title></ComicInfo>')
+            return path.read_bytes()
+
+        before = archive(self.source, (('1.png', repeated), ('2.png', unique), ('3.png', repeated)))
+        original = replace(self.candidate(before), operation='a' * 32)
+        relative = 'bd/Old series/T01 - The first.cbz'
+        destination = self.root / relative
+        self.publisher.publish(original, relative)
+
+        wrong = archive(destination, (('1.png', repeated), ('3.png', repeated)))
+        self.assertEqual(self.publisher.publish(original, relative), 'conflict')
+        with self.assertRaisesRegex(LibraryError, 'duplicate bytes'):
+            self.publisher.import_edit(original, original.sha256, hashlib.sha256(wrong).hexdigest(), relative)
+        self.assertEqual(destination.read_bytes(), wrong)
+
+        corrected = archive(destination, (('1.png', repeated), ('2.png', unique)))
+        after = hashlib.sha256(corrected).hexdigest()
+        self.assertEqual(self.publisher.import_edit(original, original.sha256, after, relative), ['3.png'])
+        self.assertEqual((self.root / '.booksys' / 'edited' / (after + '.cbz')).read_bytes(), corrected)
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual(destination.read_bytes(), corrected)
+
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertEqual(restarted.import_edit(original, original.sha256, after, relative), ['3.png'])
+        updated = self.candidate(b'new Booksys bytes')
+        self.assertEqual(restarted.publish(updated, relative), 'edited')
+        self.assertEqual(destination.read_bytes(), corrected)
+
     def test_conflicting_issue_and_unmanaged_destination_are_preserved(self) -> None:
         first = self.candidate()
         target = self.root / 'bd/Old series/T01 - The first.cbz'
@@ -100,6 +203,49 @@ class ReadingPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'exclusive ownership'):
             self.publisher.publish(self.candidate(), 'bd/Old series/T01 - The first.cbz')
 
+    def test_pilot_rotates_a_missing_copy_and_retries_after_restoration(self) -> None:
+        import json
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from typing import cast
+        from unittest.mock import patch
+
+        from library.catalog import Catalog
+        from library.reading import ReadingPilot
+
+        first = self.candidate()
+        first_path = 'bd/Old series/T01 - The first.cbz'
+        self.publisher.publish(first, first_path)
+        gone = self.root / first_path
+        gone.unlink()
+        gone.parent.rmdir()
+
+        new_source = self.root.parent / 'next.cbz'
+        data = b'next issue'
+        new_source.write_bytes(data)
+        second = replace(first, asset='b' * 64, sha256=hashlib.sha256(data).hexdigest(),
+                         source=new_source, series='Another series', title='Another')
+        second_path = 'bd/Another series/T01 - Another.cbz'
+        plan = self.root.parent / 'pilot.json'
+        plan.write_text(json.dumps({'schema': 1, 'entries': [
+            {'asset': book.asset, 'sha256': book.sha256, 'target': path}
+            for book, path in ((first, first_path), (second, second_path))
+        ]}))
+        catalog = cast(Catalog, SimpleNamespace(directory=self.root.parent))
+        candidates = {first.asset: first, second.asset: second}
+        with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
+              patch('library.reading.configured', return_value=self.publisher),
+              patch('library.reading.candidate', side_effect=lambda *args, **kwargs: candidates[args[2]])):
+            pilot = ReadingPilot(catalog, self.root.parent)
+            self.assertIsNone(pilot.step())
+            self.assertFalse(gone.parent.exists())
+            self.assertEqual(pilot.step(), second.asset)
+            self.assertEqual((self.root / second_path).read_bytes(), data)
+            gone.parent.mkdir(mode=0o755)
+            gone.write_bytes(b'first')
+            gone.chmod(0o644)
+            self.assertEqual(pilot.step(), first.asset)
+
     def test_pilot_rejects_an_unapproved_file_hash_without_writing(self) -> None:
         import json
         from types import SimpleNamespace
@@ -123,6 +269,25 @@ class ReadingPublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryError, 'approved CBZ hash'):
                 pilot.step()
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_update_does_not_recreate_a_series_removed_during_staging(self) -> None:
+        from shutil import copyfileobj
+        from unittest.mock import patch
+
+        relative = 'bd/Old series/T01 - The first.cbz'
+        destination = self.root / relative
+        self.publisher.publish(self.candidate(), relative)
+        updated = self.candidate(b'edited CBZ')
+
+        def remove_after_copy(source, output) -> None:
+            copyfileobj(source, output)
+            destination.unlink()
+            destination.parent.rmdir()
+
+        with patch('library.reading.shutil.copyfileobj', side_effect=remove_after_copy):
+            with self.assertRaises(FileNotFoundError):
+                self.publisher.publish(updated, relative)
+        self.assertFalse(destination.parent.exists())
 
     def test_damaged_journal_blocks_reading_without_replacing_files(self) -> None:
         book = self.candidate()
@@ -180,6 +345,63 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_cli_import_binds_a_real_committed_admission_operation(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        from unittest.mock import patch
+        from zipfile import ZipFile
+
+        import yaml
+
+        from library.admission import AdmissionPublisher
+        from library.reading import candidate, main
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, original, asset = setup_library(base, self, pages=2)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        state = catalog.working_set('identify', {'assets': [asset]})
+        state['assets'][asset]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'Duplicate page'}}
+        catalog.save(state, expected=state['revision'])
+        admission = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset)
+        book = candidate(catalog, library, asset)
+        self.assertEqual(book.operation, admission['id'])
+        self.assertRegex(book.operation, r'^[0-9a-f]{32}$')
+
+        target = publisher.target(book)
+        publisher.publish(book, target)
+        current = reading / target
+        changed = current.with_suffix('.tmp')
+        original_bytes = original.read_bytes()
+        with ZipFile(current) as source, ZipFile(changed, 'w') as edited:
+            for name in source.namelist():
+                if name != '002.png':
+                    edited.writestr(name, source.read(name))
+        changed.chmod(0o644)
+        os.replace(changed, current)
+        corrected_bytes = current.read_bytes()
+        corrected_sha256 = hashlib.sha256(corrected_bytes).hexdigest()
+
+        output = StringIO()
+        argv = ['reading', '--state', str(catalog.directory), '--library', str(library),
+                '--import-edit', asset, book.sha256, corrected_sha256, target]
+        with (patch('library.reading.configured', return_value=publisher),
+              patch('sys.argv', argv), redirect_stdout(output)):
+            main()
+        self.assertEqual(json.loads(output.getvalue())['removed_pages'], ['002.png'])
+        receipt = yaml.safe_load((reading / '.booksys/reading-edits.yaml').read_text())
+        self.assertEqual(receipt['issues'][book.issue_key]['operation'], admission['id'])
+        self.assertEqual(current.read_bytes(), corrected_bytes)
+        self.assertEqual(original.read_bytes(), original_bytes)
+
     def test_discovers_commits_after_cutover_and_an_update_at_the_same_path(self) -> None:
         from datetime import datetime, timezone
         from unittest.mock import patch
@@ -244,7 +466,9 @@ class ContinuousReadingTests(unittest.TestCase):
             restarted_again.step()
         self.assertEqual(target.read_bytes(), first)
         self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
-        restarted_again.step()
+        from library.primitives import LibraryLockBusy
+        with patch.object(publisher, 'observe_removals', side_effect=LibraryLockBusy('reading audit contended')):
+            restarted_again.step()
         restarted_again.step()
         self.assertNotEqual(target.read_bytes(), first)
         self.assertEqual(list(target.parent.glob('*.cbz')), [target])

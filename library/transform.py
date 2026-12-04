@@ -36,11 +36,15 @@ def transform_archive(source: Path, destination: Path, xml: bytes, asset_hash: s
     if fingerprint(source) != before or sha256(source) != asset_hash or sha256(output) != outcome['artifact_sha256']:
         raise LibraryError('Transformation bytes or original changed')
     parsed = inspect_file(output, stable_seconds=.01, publication=True)
+    xml_sha256 = hashlib.sha256(xml).hexdigest()
     if (parsed['status'] != 'validated' or parsed['page_manifest'] != outcome['page_manifest']
-            or parsed.get('ancillary_manifest') != outcome.get('ancillary_manifest')):
+            or parsed.get('ancillary_manifest') != outcome.get('ancillary_manifest')
+            or parsed.get('xml_sha256') != xml_sha256
+            or parsed.get('xml_schema') != outcome['tool_versions']['xml_schema']
+            or parsed.get('schema_sha256') != outcome['tool_versions']['schema_sha256']):
         raise LibraryError('Generated CBZ failed independent page/content readback')
     with output.open('rb') as handle:
         os.fsync(handle.fileno())
     sync_dir(destination)
-    return {**outcome, 'transform_version': VERSION, 'xml_sha256': hashlib.sha256(xml).hexdigest(),
+    return {**outcome, 'transform_version': VERSION, 'xml_sha256': xml_sha256,
             'source_asset_sha256': asset_hash}

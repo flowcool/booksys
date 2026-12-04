@@ -198,9 +198,34 @@ stay empty. Preserve explicit operator corrections across later enrichment.
 A secondary-field conflict does not erase other supported fields.
 
 Keep a readable fiche and the central machine-readable reference. Write supported
-ComicInfo fields into each CBZ. Preserve ISBN centrally even if a chosen codec
-cannot represent it. Verify the codec/schema pair before adding GTIN or changing
-ComicInfo version. Komga's future import behaviour must be tested separately.
+ComicInfo fields into each CBZ. Retain the original ComicInfo bytes in the asset.
+Export the accepted issue as `Number`. Omit `Volume` because source files use it
+for several different values, including years and issue numbers.
+Keep a positive `Count` only when the original ComicInfo gives that total for
+the accepted series. Apply the same rule to copies identified by series only.
+Leave the total empty when series evidence disagrees. Never count files in a
+folder to derive it.
+
+Write `Manga=YesAndRightToLeft` when the original ComicInfo or an accepted
+edition override gives that exact value. An explicit `Yes` identifies manga
+without requesting right-to-left display. Family alone gives no reading direction.
+Write `AgeRating` only for an exact category accepted by the pinned schema.
+Use one valid source element for each category. Repeated or attributed source
+elements give no proof. Derive no category from adult tags or a numeric age.
+
+Preserve ISBN centrally. Export a checksum-valid ISBN-13 in `GTIN` when a
+single ISBN from the asset agrees with the accepted work ISBN or exact edition
+proof for the series and issue. Hold the export when ISBN or work evidence
+conflicts. A catalogue value or embedded ComicInfo value alone gives no proof.
+
+Use the strict 2.0 schema for copies without `GTIN`. Use the pinned
+[ComicInfo 2.1 draft](https://github.com/anansi-project/comicinfo/blob/0b6e0124adcde99eaf75d20cc924cc0b7eaf607c/drafts/v2.1/ComicInfo.xsd)
+for copies with `GTIN`. Its SHA-256 is
+`c7a925b75a5297ec66b19898f59597077326a6b812d5ce77b3035fc179d75ed9`.
+The shared Anansi MIT license is in [the schema directory](../../library/schemas/LICENSE).
+Keep a source rating with two significant fractional digits on 2.0. The draft
+accepts one fractional digit. Validate the generated XML again when reopening
+the CBZ. Check the XML hash and the schema hash against the transform record.
 
 An automatic Bedetheque identification with series and number alone requires
 cover confirmation. A generic candidate title supplies no title proof. A series

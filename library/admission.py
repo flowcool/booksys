@@ -14,6 +14,7 @@ import uuid
 import yaml
 
 from booksys_core.errors import ResultInputsChanged
+from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
 from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
@@ -23,7 +24,9 @@ from library.reader_selection import identity, keeps_edition, output_pages, work
 from library.readers import sha256
 from library.transform import transform_archive
 from library.webtoons import series_key
-from library.xmlmetadata import work_comicinfo
+from library.work_identity import IDENTITY_FIELDS, normalized
+from library.xmlmetadata import (comicinfo_categories, effective_series, gtin_preserves_rating,
+                                 original_series_count, projected_source_comicinfo, source_category, work_comicinfo)
 
 
 def work_fields(state: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -45,6 +48,37 @@ def slug(value: Any) -> str:
     return text if text and text not in ('.', '..') else 'unknown'
 
 
+def qualified_gtin(asset: dict[str, Any]) -> str | None:
+    from library.series_evidence import METHOD, visible_codes
+
+    result = asset.get('work_result', {})
+    work = result.get('work', {})
+    conflicts = result.get('field_conflicts', {})
+    overrides = asset.get('overrides', {})
+    if not asset.get('sha256') or set(conflicts) & {*IDENTITY_FIELDS, 'isbn'}:
+        return None
+    if any(field in overrides and normalized(overrides[field], field) != normalized(work.get(field), field)
+           for field in IDENTITY_FIELDS):
+        return None
+    if result.get('status') == 'identified':
+        code = equivalent_isbn(str(work.get('isbn', '')))
+    elif result.get('status') == 'series_identified':
+        proof = result.get('series_proof', {})
+        ids = proof.get('edition_isbns', [])
+        if proof.get('method') != METHOD or 'C' not in proof.get('checks', []) or len(ids) != 1:
+            return None
+        code = equivalent_isbn(str(ids[0]))
+    else:
+        return None
+    if code is None or not re.fullmatch(r'[0-9]{13}', code) or visible_codes(asset) != {code}:
+        return None
+    embedded = asset.get('embedded', {})
+    assertions = [overrides.get('isbn'), embedded.get('ISBN'), embedded.get('GTIN')]
+    other_codes = {value for assertion in assertions if isinstance(assertion, str)
+                   and (value := equivalent_isbn(assertion))}
+    return code if other_codes <= {code} else None
+
+
 def projection(state: dict[str, Any], key: str, *,
                references: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     asset = state['assets'][key]
@@ -53,12 +87,31 @@ def projection(state: dict[str, Any], key: str, *,
     if status == 'series_identified' and not asset.get('contested'):
         fields = {field: result['work'][field] for field in ('series', 'number', 'title', 'author', 'publisher')
                   if field in result['work']}
-        signature = digest({'asset': key, 'series_identified': fields, 'family': result['work']['family']})
+        original = projected_source_comicinfo(asset)
+        overrides = asset.get('overrides', {})
+        for field, tag in (('manga', 'Manga'), ('age_rating', 'AgeRating')):
+            value = overrides.get(field)
+            if field not in overrides and field not in result.get('field_conflicts', {}) and original is not None:
+                annotation = source_category(original, tag)
+                value = annotation.text if annotation is not None else None
+            if isinstance(value, str) and value != 'Unknown' and value in comicinfo_categories(tag):
+                fields[field] = value
+        signature_inputs = {'asset': key, 'series_identified': fields, 'family': result['work']['family']}
+        accepted_series = fields['series'] if 'series' not in result.get('field_conflicts', {}) else None
+        original_count = original_series_count(original, accepted_series)
+        source_count = original_count.text if original_count is not None else None
+        if source_count is not None:
+            signature_inputs['source_count'] = source_count
+        gtin = qualified_gtin(asset)
+        if gtin is not None:
+            signature_inputs['gtin'] = gtin
+        signature = digest(signature_inputs)
         series_folder = Path('classified') / slug(result['work']['family']) / slug(fields['series'])
         if fields.get('number'):
             series_folder /= slug(fields['number'])
         leaf = 'series--' + key + '--' + signature[:12]
-        return {'status': 'classified', 'series_only': True, 'signature': signature,
+        return {'status': 'classified', 'series_only': True, 'signature': signature, 'source_count': source_count,
+                'gtin': gtin,
                 'target': str(series_folder / leaf), 'fields': fields, 'fiche_title': fields['series']}
     if status in ('periodical', 'webtoon'):
         fields = {field: result['work'][field] for field in ('series', 'number')}
@@ -75,7 +128,22 @@ def projection(state: dict[str, Any], key: str, *,
     work = work_fields(state, key)
     fields = {**(work or {}), **asset.get('overrides', {})}
     status = 'classified' if work else 'holding'
-    signature = digest({'asset': key, 'work': work, 'overrides': asset.get('overrides', {})})
+    signature_inputs = {'asset': key, 'work': work, 'overrides': asset.get('overrides', {})}
+    original = projected_source_comicinfo(asset)
+    if original is not None:
+        if original.find('Volume') is not None:
+            signature_inputs['omit_source_volume'] = True
+        if (original.find('Count') is not None
+                and original_series_count(original, effective_series(work or {}, asset.get('overrides', {}))) is None):
+            signature_inputs['omit_unproven_source_count'] = True
+        for field, tag in (('manga', 'Manga'), ('age_rating', 'AgeRating')):
+            if (field not in fields and field not in (work or {}).get('field_conflicts', {})
+                    and original.find(tag) is not None and source_category(original, tag) is None):
+                signature_inputs.setdefault('omit_unproven_source_categories', []).append(tag)
+    gtin = qualified_gtin(asset) if work and gtin_preserves_rating(original) else None
+    if gtin is not None:
+        signature_inputs['gtin'] = gtin
+    signature = digest(signature_inputs)
     work_title = (work or {}).get('title')
     series_fallback = work.get('series') if work and not work_title else None
     series, number, title = fields.get('series'), fields.get('number'), fields.get('title')
@@ -93,7 +161,7 @@ def projection(state: dict[str, Any], key: str, *,
     leaf = safe_label + '--' + key + '--' + signature[:12]
     family = str(fields.get('family')) if fields.get('family') in ('BD', 'Manga', 'Comics') else 'Unknown family'
     target = str(Path('classified') / family / slug(fields.get('series') or fields.get('title')) / leaf) if work else str(Path('holding') / leaf)
-    return {'status': status, 'signature': signature, 'target': target, 'fields': work or {},
+    return {'status': status, 'signature': signature, 'target': target, 'fields': work or {}, 'gtin': gtin,
             'fiche_title': str(work_title or series_fallback or 'À identifier')}
 
 
@@ -104,11 +172,13 @@ def current_projection(state: dict[str, Any], key: str, directory: Path) -> dict
 
 def publication_comicinfo(asset: dict[str, Any], desired: dict[str, Any], key: str) -> bytes:
     fields = desired['fields']
-    if desired['status'] in ('periodical', 'webtoon') or desired.get('series_only'):
+    if desired.get('series_only'):
+        return work_comicinfo({}, fields, source_count=desired.get('source_count'), gtin=desired.get('gtin'))
+    if desired['status'] in ('periodical', 'webtoon'):
         return work_comicinfo({}, fields)
     notes = 'Booksys; source_asset_sha256=' + key + '; admission=' + desired['status']
     old_notes = asset.get('embedded', {}).get('Notes', '')
-    return work_comicinfo(asset, {**fields, 'notes': str(old_notes) + '\n' + notes})
+    return work_comicinfo(asset, {**fields, 'notes': str(old_notes) + '\n' + notes}, gtin=desired.get('gtin'))
 
 
 def admission_path(root: Path, relative: str) -> Path:

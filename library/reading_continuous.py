@@ -8,7 +8,7 @@ from pathlib import Path
 import psycopg
 
 from library.catalog import Catalog
-from library.primitives import LibraryError
+from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import ReadingPilot, ReadingPublisher, candidate, configured
 from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
@@ -52,6 +52,7 @@ class ReadingContinuous:
         self.work = WorkItems(self.store._database, max_attempts={'reading': 3},
                               lease_seconds=STEP_SECONDS + 10)
         self.after = ''
+        self.removal_after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.gate, claim=self.claim)
 
@@ -130,17 +131,28 @@ class ReadingContinuous:
         try:
             book = candidate(self.catalog, self.library, task.entity,
                              operation=task.input_revision, require_selection=True)
-            relative = self.publisher.choose_target(book, records)
-            self.publisher.publish(book, relative, allow_superseded=True)
+            status = self.publisher.publish(book, None, allow_superseded=True)
+        except LibraryLockBusy:
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'processing_lock_busy'})
         except OSError:
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
                               diagnostic={'reason': 'nas_unavailable'})
-        return StepResult('done', diagnostic={'detail': 'Reading CBZ verified'})
+        details = {'missing': 'Published reading copy is absent', 'conflict': 'Published reading copy changed externally',
+                   'removed': 'Reading removal confirmed', 'edited': 'Approved reading edit retained',
+                   'verified': 'Reading CBZ verified'}
+        if status in ('missing', 'conflict'):
+            # Leave ordinary admissions a chance before a missing or edited target is checked again.
+            return StepResult('defer', due_at=now + timedelta(minutes=5),
+                              diagnostic={'reason': 'recovery_wait', 'detail': details[status]})
+        return StepResult('done', diagnostic={'detail': details[status]})
 
     def step(self) -> None:
         now = datetime.now(timezone.utc)
         try:
             self.discover(now)
             self.actor.step(now=now)
+            if not self.gate(now):
+                self.removal_after = self.publisher.poll_removals(self.removal_after)
         except psycopg.Error as exc:
             raise LibraryError('Reading queue storage unavailable') from exc

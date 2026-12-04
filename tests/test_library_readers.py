@@ -136,6 +136,49 @@ class ReaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(LibraryError, 'Archive expansion limit'):
                     inspect_archive(source, '.cbz', publication=True)
 
+    def test_strict_gtin_cbz_round_trip_records_both_hashes(self):
+        from library.admission import projection, publication_comicinfo
+        from library.readers import sha256
+        from library.transform import transform_archive
+        from library.xmlmetadata import GTIN_SCHEMA_PATH
+
+        isbn = '9780306406157'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, staging, destination = root / 'original.cbz', root / 'work', root / 'copy'
+            staging.mkdir()
+            destination.mkdir()
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', image_bytes())
+                archive.writestr('ComicInfo.xml', '<ComicInfo><Title>Original</Title></ComicInfo>')
+            original_hash = sha256(source)
+            asset = {'sha256': original_hash, 'work_result': {'status': 'identified',
+                     'work': {'title': 'Edition', 'isbn': isbn}},
+                     'barcode': {'asset_sha256': original_hash, 'codes': [{'ean': isbn}]}}
+            desired = projection({'assets': {original_hash: asset}}, original_hash)
+            xml = publication_comicinfo(asset, desired, original_hash)
+            with patch('library.decode.WORK_ROOT', str(staging)):
+                proof = transform_archive(source, destination, xml, original_hash)
+                reopened = inspect_file(destination / 'book.cbz', stable_seconds=0, publication=True)
+                intake = inspect_file(source, stable_seconds=0)
+                self.assertEqual(intake['status'], 'validated')
+                self.assertEqual(intake['embedded']['Title'], 'Original')
+                self.assertEqual(reopened['embedded']['GTIN'], isbn)
+                self.assertEqual(reopened['schema_sha256'], sha256(GTIN_SCHEMA_PATH))
+                self.assertEqual(reopened['xml_sha256'], hashlib.sha256(xml).hexdigest())
+                self.assertEqual(proof['xml_sha256'], reopened['xml_sha256'])
+                self.assertEqual(proof['tool_versions']['xml_schema'], 'ComicInfo-2.1-draft')
+                self.assertEqual(proof['tool_versions']['schema_sha256'], reopened['schema_sha256'])
+                self.assertEqual(sha256(source), original_hash)
+                invalid = root / 'invalid.cbz'
+                with zipfile.ZipFile(invalid, 'w') as archive:
+                    archive.writestr('1.png', image_bytes())
+                    archive.writestr('ComicInfo.xml', xml.replace(isbn.encode(), b'9780306406158'))
+                self.assertEqual(inspect_file(invalid, stable_seconds=0)['status'], 'validated')
+                rejected = inspect_file(invalid, stable_seconds=0, publication=True)
+                self.assertEqual(rejected['status'], 'rejected')
+                self.assertIn('canonical checksum-valid ISBN-13', rejected['reason'])
+
     def test_only_transform_raises_the_decoder_file_limit(self):
         import subprocess
         import sys

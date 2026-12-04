@@ -23,6 +23,7 @@ from xml.etree import ElementTree
 from PIL import Image
 
 from library.primitives import LibraryError
+from library.reader_inputs import sha256
 from library.readers import (GENERIC_ARCHIVE_SUFFIXES, MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES,
                              MAX_EXPANDED, MAX_FILE, MAX_PAGES, READER_POLICY)
 
@@ -155,6 +156,13 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
         seen.add(name.casefold())
         before = output['pages']
         member(name, data, output)
+        if publication and name == 'ComicInfo.xml':
+            from library.xmlmetadata import validate_xml
+
+            schema = validate_xml(data)
+            output['xml_sha256'] = hashlib.sha256(data).hexdigest()
+            output['xml_schema'] = schema.stem
+            output['schema_sha256'] = sha256(schema)
         if output['pages'] > before:
             output['page_manifest'].append({'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)})
         elif PurePosixPath(name).name == '.picasa.ini':
@@ -276,7 +284,6 @@ def main() -> None:
     work = Path(sys.argv[4])
     if operation in ('barcode_pages', 'printed_pages'):
         from library.file_pages import BARCODE_METHOD, barcode_hits, boundary, raster, selected_pages
-        from library.reader_inputs import sha256
 
         request = json.load(sys.stdin)
         if sha256(path) != request['asset_sha256']:
@@ -354,7 +361,6 @@ def main() -> None:
             output = {'status': 'pending', 'reason': 'Suffix and actual format differ'}
         else:
             if operation == 'first_page':
-                from library.reader_inputs import sha256
                 request = json.loads(sys.stdin.buffer.read(2 * 1024**2))
                 expected = request['member']
                 if request['asset_sha256'] != file_hash.hexdigest():
@@ -390,7 +396,7 @@ def main() -> None:
                 from library.xmlmetadata import validate_xml
                 request = json.loads(sys.stdin.buffer.read(2 * 1024**2))
                 xml = base64.b64decode(request['comicinfo'], validate=True)
-                validate_xml(xml)
+                schema = validate_xml(xml)
                 destination = work / 'book.cbz'
                 with zipfile.ZipFile(destination, 'x', compression=zipfile.ZIP_STORED) as archive:
                     def write_member(name: str, data: bytes) -> None:
@@ -405,10 +411,9 @@ def main() -> None:
                     write_member('ComicInfo.xml', xml)
                 if output['status'] != 'validated':
                     raise PendingFile(output['reason'])
-                from library.readers import sha256
                 output['artifact_sha256'] = sha256(destination)
                 output['tool_versions'] = {**output.get('tool_versions', {}), 'python': platform.python_version(), 'archive_writer': 'stdlib.zipfile',
-                    'xml_schema': 'ComicInfo-2.0', 'schema_sha256': sha256(Path(__file__).parent / 'schemas/ComicInfo-2.0.xsd')}
+                    'xml_schema': schema.stem, 'schema_sha256': sha256(schema)}
                 if suffix == '.cbr':
                     import rarfile
                     version = subprocess.run([rarfile.UNRAR_TOOL, '-?'], capture_output=True, timeout=3, check=False)

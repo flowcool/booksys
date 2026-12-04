@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 import json
@@ -10,7 +11,8 @@ from pathlib import Path
 import re
 import shutil
 import stat
-from typing import Any, TypedDict, cast
+from tempfile import TemporaryDirectory
+from typing import Any, Literal, TypedDict, cast
 
 import yaml
 
@@ -19,13 +21,15 @@ from library.catalog import Catalog
 from library.locking import check_effect
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir
-from library.readers import sha256
+from library.readers import fingerprint, sha256
+from library.reading_edits import RemovedPage, compare_duplicates, snapshot
 from library.work_identity import normalized
 
 
 FAMILIES = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics'}
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
+REMOVAL_AUDIT_PAGE = 32
 
 
 class Entry(TypedDict):
@@ -37,6 +41,18 @@ class Entry(TypedDict):
 class Record(Entry):
     previous: str
     pending: bool
+
+
+class Absence(Entry):
+    confirmed: bool
+
+
+
+class Edit(Entry):
+    operation: str
+    previous_sha256: str
+    corrected_sha256: str
+    removed_pages: list[RemovedPage]
 
 
 def target_path(relative: str) -> Path:
@@ -88,6 +104,7 @@ class Candidate:
     issue: str
     title: str
     integral: bool = False
+    operation: str = ''
 
     @property
     def series_key(self) -> str:
@@ -164,7 +181,7 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
         raise LibraryError('Committed reading CBZ is missing or invalid')
     title = fields.get('title') if work['status'] == 'identified' else ''
     title = title if isinstance(title, str) and normalized(title, 'title') != normalized(series, 'series') else ''
-    return Candidate(asset_id, artifact, source, family, series, issue, title, bool(integral))
+    return Candidate(asset_id, artifact, source, family, series, issue, title, bool(integral), admission['operation'])
 
 
 def require_reading_mount(root: Path, expected_source: str) -> None:
@@ -187,6 +204,9 @@ class ReadingPublisher:
         self.owner = os.getuid() if owner is None else owner
         self.private = root / '.booksys'
         self.journal = self.private / 'reading.yaml'
+        self.absences_path = self.private / 'reading-absences.yaml'
+        self.edits_path = self.private / 'reading-edits.yaml'
+        self.edited_files = self.private / 'edited'
 
     def directory(self, path: Path, *, create: bool = False, mode: int = 0o755) -> None:
         if create and not path.exists():
@@ -206,22 +226,25 @@ class ReadingPublisher:
         self.check_mount()
         self.directory(self.root)
 
-    def records(self) -> dict[str, Record]:
+    def journal_values(self, path: Path, label: str) -> dict[str, Any]:
         if not self.private.exists() and not self.private.is_symlink():
             return {}
         self.directory(self.private)
-        if not self.journal.exists() and not self.journal.is_symlink():
+        if not path.exists() and not path.is_symlink():
             return {}
-        self.check_file(self.journal)
-        with self.journal.open('rb') as stream:
+        self.check_file(path)
+        with path.open('rb') as stream:
             raw = stream.read(4 * 1024**2 + 1)
         try:
             value = yaml.safe_load(raw) if len(raw) <= 4 * 1024**2 else None
         except (yaml.YAMLError, RecursionError) as exc:
-            raise LibraryError('Invalid reading publication journal') from exc
+            raise LibraryError(f'Invalid reading {label} journal') from exc
         if not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('issues'), dict):
-            raise LibraryError('Invalid reading publication journal')
-        records = value['issues']
+            raise LibraryError(f'Invalid reading {label} journal')
+        return cast(dict[str, Any], value['issues'])
+
+    def records(self) -> dict[str, Record]:
+        records = self.journal_values(self.journal, 'publication')
         for key, record in records.items():
             if (not isinstance(key, str) or not re.fullmatch('[0-9a-f]{64}:[0-9a-f]{64}', key)
                     or not isinstance(record, dict)
@@ -233,6 +256,184 @@ class ReadingPublisher:
                 raise LibraryError('Invalid reading publication journal record')
             target_path(record['target'])
         return cast(dict[str, Record], records)
+
+    def absences(self, records: dict[str, Record]) -> dict[str, Absence]:
+        absences = self.journal_values(self.absences_path, 'absence')
+        for issue, absence in absences.items():
+            previous = records.get(issue)
+            if (previous is None or previous['pending'] or not isinstance(absence, dict)
+                    or set(absence) != {'asset', 'sha256', 'target', 'confirmed'}
+                    or type(absence['confirmed']) is not bool
+                    or (absence['asset'], absence['sha256'], absence['target'])
+                    != (previous['asset'], previous['sha256'], previous['target'])):
+                raise LibraryError('Reading absence differs from the publication journal')
+        return cast(dict[str, Absence], absences)
+
+    def edits(self, records: dict[str, Record]) -> dict[str, Edit]:
+        edits = self.journal_values(self.edits_path, 'edit')
+        for issue, edit in edits.items():
+            previous = records.get(issue)
+            if (previous is None or previous['pending'] or not isinstance(edit, dict)
+                    or set(edit) != {'asset', 'sha256', 'target', 'operation', 'previous_sha256',
+                                     'corrected_sha256', 'removed_pages'}
+                    or (edit['asset'], edit['sha256'], edit['target'])
+                    != (previous['asset'], previous['sha256'], previous['target'])
+                    or not isinstance(edit['operation'], str) or not re.fullmatch('[0-9a-f]{32}', edit['operation'])
+                    or any(not isinstance(edit[key], str) or not HASH.fullmatch(edit[key])
+                           for key in ('previous_sha256', 'corrected_sha256'))
+                    or not isinstance(edit['removed_pages'], list) or not edit['removed_pages']
+                    or any(not isinstance(page, dict) or set(page) != {'name', 'sha256'}
+                           or not isinstance(page['name'], str) or not isinstance(page['sha256'], str)
+                           or not HASH.fullmatch(page['sha256']) for page in edit['removed_pages'])):
+                raise LibraryError('Reading edit differs from the publication journal')
+        return cast(dict[str, Edit], edits)
+
+    def save_absences(self, absences: dict[str, Absence]) -> None:
+        self.guard()
+        self.directory(self.private)
+        check_effect()
+        atomic_yaml(self.absences_path, {'schema': 1, 'issues': absences})
+
+    @staticmethod
+    def report_absence(absence: Absence) -> None:
+        from booksys_core.diagnostics import emit
+        emit(service='library', stage='local', queue='reading', code='waiting',
+             reason='recovery_wait', detail='Published reading copy is absent',
+             refs=[{'kind': 'asset', 'id': absence['asset']}])
+
+    def target_missing(self, target: Path) -> bool:
+        for directory in (target.parent.parent, target.parent):
+            try:
+                self.directory(directory)
+            except FileNotFoundError:
+                return True
+        try:
+            target.lstat()
+        except FileNotFoundError:
+            return True
+        return False
+
+    def observe_removals(self, after: str) -> str:
+        with lock(self.state / 'reading-copy.lock', blocking=False):
+            self.guard()
+            records = self.records()
+            absences = self.absences(records)
+            keys = sorted(records)
+            page = keys[bisect_right(keys, after):][:REMOVAL_AUDIT_PAGE]
+            found: list[str] = []
+            for issue in page:
+                previous = records[issue]
+                if not previous['pending'] and issue not in absences:
+                    if self.target_missing(self.root / target_path(previous['target'])):
+                        found.append(issue)
+            if found:
+                self.guard()
+            added: list[Absence] = []
+            for issue in found:
+                previous = records[issue]
+                if self.target_missing(self.root / target_path(previous['target'])):
+                    absences[issue] = {'asset': previous['asset'], 'sha256': previous['sha256'],
+                                       'target': previous['target'], 'confirmed': False}
+                    added.append(absences[issue])
+            if added:
+                self.save_absences(absences)
+                for absence in added:
+                    self.report_absence(absence)
+            return page[-1] if len(page) == REMOVAL_AUDIT_PAGE else ''
+
+    def poll_removals(self, after: str) -> str:
+        from booksys_core.diagnostics import emit, exception_details
+
+        try:
+            return self.observe_removals(after)
+        except (LibraryError, OSError) as exc:
+            emit(service='library', stage='local', queue='reading', code='degraded', **exception_details(exc))
+            return after
+
+    def confirm_removal(self, asset: str, expected_sha256: str, relative: str) -> None:
+        target = self.root / target_path(relative)
+        with lock(self.state / 'reading-copy.lock', blocking=False):
+            self.guard()
+            records = self.records()
+            absences = self.absences(records)
+            edits = self.edits(records)
+            issue = next((key for key, previous in records.items()
+                          if previous['asset'] == asset and previous['target'] == relative
+                          and (edits[key]['corrected_sha256'] if key in edits else previous['sha256']) == expected_sha256
+                          and not previous['pending']), None)
+            if issue is None or not self.target_missing(target):
+                raise LibraryError('Removal requires the exact absent finalized reading copy')
+            self.guard()
+            if not self.target_missing(target):
+                raise LibraryError('Reading copy returned before removal confirmation')
+            if issue in absences and absences[issue]['confirmed']:
+                return
+            absences[issue] = {'asset': asset, 'sha256': records[issue]['sha256'], 'target': relative, 'confirmed': True}
+            self.save_absences(absences)
+
+    def import_edit(self, book: Candidate, expected_sha256: str, corrected_sha256: str,
+                    relative: str) -> list[str]:
+        if (not HASH.fullmatch(expected_sha256) or not HASH.fullmatch(corrected_sha256)
+                or expected_sha256 == corrected_sha256 or not re.fullmatch('[0-9a-f]{32}', book.operation)):
+            raise LibraryError('Reading edit requires an exact admission and distinct CBZ hashes')
+        target = self.root / target_path(relative)
+        with lock(self.state / 'reading-copy.lock', blocking=False):
+            self.guard()
+            records = self.records()
+            previous = records.get(book.issue_key)
+            edits = self.edits(records)
+            active = edits.get(book.issue_key)
+            absence = self.absences(records).get(book.issue_key)
+            if (previous is None or previous['pending'] or (absence and absence['confirmed'])
+                    or (previous['asset'], previous['sha256'], previous['target']) != (book.asset, book.sha256, relative)):
+                raise LibraryError('Reading edit requires the exact finalized Booksys publication')
+            self.directory(target.parent.parent)
+            self.directory(target.parent)
+            self.check_file(target)
+            if (active and active['previous_sha256'] == expected_sha256
+                    and active['corrected_sha256'] == corrected_sha256):
+                self.directory(self.edited_files)
+                retained = self.edited_files / (corrected_sha256 + '.cbz')
+                self.check_file(retained)
+                if sha256(target) != corrected_sha256 or sha256(retained) != corrected_sha256:
+                    raise LibraryError('Previously imported reading edit no longer matches')
+                return [page['name'] for page in active['removed_pages']]
+            before = self.edited_files / (expected_sha256 + '.cbz') if active else book.source
+            if (active['corrected_sha256'] if active else previous['sha256']) != expected_sha256:
+                raise LibraryError('Reading edit does not match the retained edition digest')
+            if active:
+                self.directory(self.edited_files)
+                self.check_file(before)
+            with TemporaryDirectory(dir=self.private) as staging:
+                incoming = Path(staging) / 'book.cbz'
+                observed = snapshot(target, incoming, corrected_sha256)
+                removed = compare_duplicates(before, expected_sha256, incoming, corrected_sha256)
+                self.guard()
+                self.directory(target.parent.parent)
+                self.directory(target.parent)
+                self.check_file(target)
+                if fingerprint(target) != observed or sha256(target) != corrected_sha256:
+                    raise LibraryError('External reading edit changed after verification')
+                self.directory(self.edited_files, create=True, mode=0o700)
+                retained = self.edited_files / (corrected_sha256 + '.cbz')
+                try:
+                    os.link(incoming, retained)
+                except FileExistsError:
+                    self.check_file(retained)
+                    if sha256(retained) != corrected_sha256:
+                        raise LibraryError('Retained reading edit has unexpected bytes') from None
+                sync_dir(self.edited_files)
+                self.guard()
+                self.directory(target.parent.parent)
+                self.directory(target.parent)
+                self.check_file(target)
+                if fingerprint(target) != observed:
+                    raise LibraryError('External reading edit changed before recording')
+                edits[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256, 'target': relative,
+                                         'operation': book.operation, 'previous_sha256': expected_sha256,
+                                         'corrected_sha256': corrected_sha256, 'removed_pages': removed}
+                atomic_yaml(self.edits_path, {'schema': 1, 'issues': edits})
+                return [page['name'] for page in removed]
 
     def check_file(self, path: Path) -> None:
         status = path.lstat()
@@ -270,12 +471,20 @@ class ReadingPublisher:
         check_effect()
         atomic_yaml(self.journal, {'schema': 1, 'issues': records})
 
-    def publish(self, book: Candidate, expected_target: str, *, allow_superseded: bool = False) -> None:
+    def publish(self, book: Candidate, expected_target: str | None, *,
+                allow_superseded: bool = False) -> Literal['verified', 'missing', 'removed', 'edited', 'conflict']:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.guard()
             records = self.records()
+            absences = self.absences(records)
+            edit = self.edits(records).get(book.issue_key)
+            absence = absences.get(book.issue_key)
+            if absence and absence['confirmed']:
+                if expected_target is not None and expected_target != absence['target']:
+                    raise LibraryError('Reading target differs from the approved path')
+                return 'removed'
             relative = self.choose_target(book, records)
-            if relative != expected_target:
+            if expected_target is not None and relative != expected_target:
                 raise LibraryError('Reading target differs from the approved path')
             target = self.root / target_path(relative)
             previous = records.get(book.issue_key)
@@ -290,6 +499,25 @@ class ReadingPublisher:
                     raise LibraryError('Unmanaged reading target already exists')
                 self.check_file(target)
             current = sha256(target) if exists else ''
+            if previous and not previous['pending']:
+                if not exists:
+                    self.guard()
+                    if not self.target_missing(target):
+                        return 'conflict'
+                    absences[book.issue_key] = {'asset': previous['asset'], 'sha256': previous['sha256'],
+                                               'target': relative, 'confirmed': False}
+                    if absence is None:
+                        self.save_absences(absences)
+                        self.report_absence(absences[book.issue_key])
+                    return 'missing'
+                expected = edit['corrected_sha256'] if edit else previous['sha256']
+                if current != expected:
+                    return 'conflict'
+                if absence:
+                    del absences[book.issue_key]
+                    self.save_absences(absences)
+                if edit:
+                    return 'edited'
             old = current
             if previous and previous['pending']:
                 if previous['sha256'] != book.sha256:
@@ -303,14 +531,12 @@ class ReadingPublisher:
                     previous['previous'] = ''
                     self.save(records)
                     self.clear_temporary(book)
-                    return
+                    return 'verified'
                 elif current != previous['previous']:
                     raise LibraryError('Unexpected reading file during reconciliation')
-            elif previous and current != previous['sha256']:
-                raise LibraryError('Previously published reading file changed or is missing')
             elif previous and current == book.sha256:
                 self.clear_temporary(book)
-                return
+                return 'verified'
 
             self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
@@ -325,8 +551,8 @@ class ReadingPublisher:
                 self.clear_temporary(book)
                 raise LibraryError('Committed admission CBZ digest changed')
             self.guard()
-            self.directory(target.parent.parent, create=True)
-            self.directory(target.parent, create=True)
+            self.directory(target.parent.parent, create=not old)
+            self.directory(target.parent, create=not old)
             records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
                                       'target': relative, 'previous': old, 'pending': True}
             self.save(records)
@@ -352,6 +578,7 @@ class ReadingPublisher:
             records[book.issue_key]['previous'] = ''
             self.save(records)
             self.clear_temporary(book)
+            return 'verified'
 
     def temporary(self, book: Candidate) -> Path:
         return self.private / f'{book.asset}-{book.sha256}.part'
@@ -385,6 +612,8 @@ class ReadingPilot:
     def __init__(self, catalog: Catalog, library: Path):
         self.catalog, self.library = catalog, library
         self.done: set[tuple[str, str, str]] = set()
+        self.after: tuple[str, str, str] | None = None
+        self.removal_after = ''
 
     def step(self) -> str | None:
         publisher = configured(self.catalog.directory)
@@ -396,7 +625,11 @@ class ReadingPilot:
         entries = [(entry['asset'], entry['sha256'], entry['target'])
                    for entry in allowlist(Path(setting))]
         self.done.intersection_update(entries)
+        if self.after is not None and self.after in entries:
+            start = entries.index(self.after) + 1
+            entries = entries[start:] + entries[:start]
         remaining = [entry for entry in entries if entry not in self.done]
+        self.removal_after = publisher.poll_removals(self.removal_after)
         if not remaining:
             return None
         publisher.guard()
@@ -413,9 +646,11 @@ class ReadingPilot:
         book = candidate(self.catalog, self.library, asset_id, allow_integrals=True)
         if book.sha256 != expected_hash:
             raise LibraryError('Reading source differs from the approved CBZ hash')
-        publisher.publish(book, target)
-        self.done.add(stamp)
-        return book.asset
+        status = publisher.publish(book, target)
+        self.after = stamp
+        if status not in ('missing', 'conflict'):
+            self.done.add(stamp)
+        return book.asset if status == 'verified' else None
 
 
 def main() -> None:
@@ -423,9 +658,33 @@ def main() -> None:
     parser.add_argument('--state', type=Path, required=True)
     parser.add_argument('--library', type=Path, required=True)
     parser.add_argument('--include-integrals', action='store_true', help='Preview integral candidates for an exact list')
-    parser.add_argument('asset', nargs='+')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--confirm-removal', nargs=3, metavar=('ASSET', 'SHA256', 'TARGET'),
+                        help='Confirm the exact absent finalized reading copy without deleting any file')
+    action.add_argument('--import-edit', nargs=4, metavar=('ASSET', 'PREVIOUS_SHA256', 'CORRECTED_SHA256', 'TARGET'),
+                        help='Verify and retain an exact duplicate-only edit without replacing its public copy')
+    parser.add_argument('asset', nargs='*')
     args = parser.parse_args()
     publisher = configured(args.state)
+    if args.confirm_removal:
+        if publisher is None or args.asset or args.include_integrals:
+            parser.error('A removal confirmation needs a configured reading root and no preview assets')
+        publisher.confirm_removal(*args.confirm_removal)
+        print(json.dumps({'status': 'removed', 'target': args.confirm_removal[2]}, ensure_ascii=False))
+        return
+    if args.import_edit:
+        if publisher is None or args.asset or args.include_integrals:
+            parser.error('A reading edit needs a configured reading root and no preview assets')
+        asset, expected, corrected, target = args.import_edit
+        if not all(HASH.fullmatch(value) for value in (asset, expected, corrected)) or expected == corrected:
+            parser.error('A reading edit requires an asset hash and two distinct full CBZ hashes')
+        target_path(target)
+        book = candidate(Catalog(args.state), args.library, asset, allow_integrals=True)
+        removed = publisher.import_edit(book, expected, corrected, target)
+        print(json.dumps({'status': 'edited', 'target': target, 'removed_pages': removed}, ensure_ascii=False))
+        return
+    if not args.asset:
+        parser.error('Provide at least one asset to preview')
     catalog = Catalog(args.state)
     for asset_id in args.asset:
         try:
