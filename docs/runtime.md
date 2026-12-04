@@ -106,12 +106,14 @@ New and revised validated Bookys or Telegram acquisitions can qualify.
 Original-only external files from the historical collection need an approved
 batch. A revision of a file already selected in reading keeps its stable path,
 including a file selected by the pilot. Keep the output on the qualified NFS
-bind and the reader mounts read-only.
+bind. A reader that edits or removes files needs write access to its library
+roots. Keep `.booksys/` outside the reader mounts.
 
 Inspect `work_items` with `stage='reading'` and the selected cutoff in
-`method`, and `work_events` for the same stage. Conflicts and ambiguous copies
-stay visible as reading failures once attempts run out. Storage unavailability
-defers reading while admission remains active. Omit `BOOKSYS_READING_ROOT` to
+`method`, and `work_events` for the same stage. An external file change or a
+missing file pauses the affected publication. An ambiguous copy can exhaust its
+attempts. Storage unavailability defers reading while admission remains active.
+Omit `BOOKSYS_READING_ROOT` to
 stop reading writes and preserve its journal. Reconcile any pending output
 before changing the cutoff or switching mode.
 
