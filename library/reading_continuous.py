@@ -57,7 +57,7 @@ class ReadingContinuous:
                               lease_seconds=STEP_SECONDS + 10)
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
-                               gate=self.gate, claim=self.claim)
+                               gate=self.publication_gate, claim=self.claim)
         self.retirement = ReadingRetirement(catalog, reception, library, publisher) if reception else None
         self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
@@ -138,7 +138,7 @@ class ReadingContinuous:
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN o.phase='committed' AND o.ownership_valid IS TRUE
-                        AND p.status='classified'
+                        AND p.status IN ('classified','periodical')
                         AND (w.input_rev IS DISTINCT FROM o.id
                              OR (w.method IS DISTINCT FROM %s AND w.state<>'done'))
                     THEN CASE WHEN (o.payload::json->>'committed_at')::timestamptz >= %s
@@ -167,9 +167,23 @@ class ReadingContinuous:
     def claim(self, now: datetime) -> Item | None:
         return self.work.claim('reading', 'reading', now=now, method=self.method)
 
+    def publication_gate(self, now: datetime) -> str:
+        if self.publisher.paused:
+            return 'processing_lock_busy'
+        if reason := self.gate(now):
+            return reason
+        try:
+            self.publisher.locations()
+        except LibraryLockBusy:
+            return 'processing_lock_busy'
+        except (LibraryError, OSError):
+            return 'nas_unavailable'
+        return ''
+
     def publish(self, task: Task, now: datetime) -> StepResult:
         try:
             records = self.publisher.records()
+            locations = self.publisher.locations(records)
             prior = reservation(records, task.entity)
             if prior is not None:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
@@ -191,7 +205,8 @@ class ReadingContinuous:
             if not row[0] or not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
-                                        operation=task.input_revision, require_selection=True)
+                                        operation=task.input_revision, require_selection=True, locations=locations,
+                                        legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
         except LibraryLockBusy:
@@ -205,7 +220,7 @@ class ReadingContinuous:
     def step(self) -> None:
         now = datetime.now(timezone.utc)
         try:
-            if not self.gate(now):
+            if not self.publication_gate(now):
                 self.discover(now)
             self.actor.step(now=now)
         except psycopg.Error as exc:

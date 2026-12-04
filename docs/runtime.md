@@ -127,6 +127,59 @@ files and does not retry the ambiguous link. An old pending replacement also
 keeps its existing publication record. A downgrade to a release that can replace
 reading files requires disabling reading publication on that release.
 
+## Reading names and one-time relocation
+
+Booksys uses the names in [specification 0003](specs/0003-work-identification-and-metadata.md#reading-names).
+The accepted BD or Manga number gives the volume. The accepted Comics number
+gives the issue. The accepted periodical file evidence gives the issue.
+
+Set `BOOKSYS_READING_NAME_PROOFS` to a read-only JSON file when an operator has
+verified extra evidence. Use `{"schema":1,"assets":{}}` as its envelope. Key
+`assets` by asset SHA-256. Give each entry a non-empty `reference` that identifies
+the evidence. Use `year` for the verified run start, string `volume`, `issue`
+or `chapter` for independent numbers, string `month` in YYYY-MM for a qualified
+periodical, or `standalone: true` for a proven standalone. Use no other fields.
+Keep the accepted primary number and file classification. A contradictory
+proof holds the publication. Keep the approved file available for later issues.
+Mount the approved file read-only in the copies container. Point the variable
+to that in-container path. The file adds naming evidence for the exact asset;
+it cannot change the accepted primary number or catalogue identity.
+Published periodicals retain their private admission files. Automatic private
+retirement still applies to classified book admissions only.
+
+Run the one-time inventory from the configured copies environment. Review every
+move, unchanged path, hold and unmanaged path. Extract the inventory's `plan`
+as JSON and approve its exact SHA-256 before apply.
+Start the new worker with `BOOKSYS_READING_PUBLICATION_PAUSE=1` for the
+cutover. The pause stops new reader-facing publication and keeps private
+retirement active. Refresh the inventory while paused. An unexpected receipt
+change invalidates the plan before its first write.
+
+```sh
+python -m library.reading_relocation --state STATE inventory
+python -m library.reading_relocation --state STATE preview MANIFEST SHA256
+python -m library.reading_relocation --state STATE apply MANIFEST SHA256
+python -m library.reading_relocation --state STATE rollback MANIFEST SHA256
+```
+
+Pause other writers to the reader-facing tree. The relocation journal pauses
+normal publication until apply or rollback finishes. Apply creates hard links
+on the same mount and verifies the approved inode and current digest before
+unlinking old names. It copies no CBZ payload bytes. Budget space for directory
+entries and the journal. Keep the same mounted filesystem for retries, or hold
+the move if its recorded device or inode changed. Source and destination
+overlaps stay held. Rollback uses the same manifest and refuses changed
+files or occupied paths. Do it before resuming other writers.
+Remove the pause after verifying the completed move or rollback.
+
+The original publication ledger stays immutable. The relocation journal
+reserves verified effective paths and issue aliases. Future qualified names
+keep their fallback keys in a separate `reading-name-keys.yaml`. Keep all
+three journals. Reverting code that does not read the naming journals requires
+pausing its reading publisher until the effective paths and reservations have
+been reconciled.
+Private retirement still uses the original published digest and receipt.
+
 ## Automatic retirement of private reading CBZs
 
 Use the configured `copies` environment and its existing reception, private
