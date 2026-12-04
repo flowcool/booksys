@@ -26,9 +26,137 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_exact_relocation_resumes_hardlink_and_preserves_receipts_and_edited_bytes(self) -> None:
+        from dataclasses import asdict, replace
+        from unittest.mock import patch
+
+        from library.primitives import LibraryLockBusy
+        from library.reading_names import ReadingName
+        from library.reading_relocation import Move, ReadingRelocation, snapshot_hash
+
+        book = self.candidate(family='Comics', series='Batman')
+        qualified = replace(book, name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
+        old = 'comics/Batman/T01 - The first.cbz'
+        new = 'comics/Batman (2003)/Batman (2003) #001 - The first.cbz'
+        source, target = self.root / old, self.root / new
+        for directory in (source.parent.parent, source.parent, target.parent):
+            directory.mkdir(mode=0o755)
+        edited = b'operator-edited bytes'
+        source.write_bytes(edited)
+        self.publisher.private.mkdir(mode=0o700)
+        immutable = {'asset': book.asset, 'sha256': book.sha256, 'target': old, 'previous': '', 'pending': False}
+        self.publisher.save({book.issue_key: immutable})
+        original_journal = self.publisher.journal.read_bytes()
+        info = source.stat()
+        move = Move(book.asset, book.issue_key, qualified.issue_key, book.sha256, old, new,
+                    hashlib.sha256(edited).hexdigest(), len(edited), info.st_dev, info.st_ino, info.st_mtime_ns)
+        plan = {'schema': 1, 'moves': [asdict(move)], 'receipts_sha256': snapshot_hash(self.publisher.records())}
+        relocation = ReadingRelocation(self.publisher)
+        digest = hashlib.sha256(repr(plan).encode()).hexdigest()
+
+        occupied = target.with_name(target.name.lower())
+        occupied.write_bytes(b'unmanaged')
+        with self.assertRaisesRegex(LibraryError, 'case or Unicode collision'):
+            relocation.run(plan, digest, 'preview')
+        occupied.unlink()
+        self.assertEqual(relocation.run(plan, digest, 'preview')['status'], 'verified')
+        self.assertFalse(relocation.journal.exists())
+        with patch('library.reading_relocation.MAX_PLAN_BYTES', 32):
+            with self.assertRaisesRegex(LibraryError, 'journal exceeds its size limit'):
+                relocation.run(plan, digest, 'apply')
+        self.assertTrue(source.is_file())
+        self.assertFalse(target.exists())
+        self.assertFalse(relocation.journal.exists())
+        paused = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None, paused=True)
+        with self.assertRaisesRegex(LibraryLockBusy, 'paused'):
+            paused.publish(qualified, None)
+        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
+        original_link = os.link
+
+        def stop_after_link(*args: object, **kwargs: object) -> None:
+            original_link(*args, **kwargs)
+            raise RuntimeError('interrupted after link')
+
+        with patch('library.reading_relocation.os.link', side_effect=stop_after_link):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted after link'):
+                relocation.run(plan, digest, 'apply')
+        self.assertTrue(source.samefile(target))
+        with self.assertRaises(LibraryLockBusy):
+            self.publisher.publish(qualified, None)
+        restarted = ReadingRelocation(self.publisher)
+        self.assertEqual(restarted.run(plan, digest, 'apply')['status'], 'complete')
+        self.assertFalse(source.exists())
+        self.assertEqual(target.read_bytes(), edited)
+        self.assertEqual(target.stat().st_ino, info.st_ino)
+        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
+        self.assertEqual(self.publisher.publish(replace(qualified, asset='b' * 64), None), 'already_published')
+        self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64), None), 'already_published')
+        with self.assertRaisesRegex(LibraryError, 'qualified start year'):
+            self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None)
+        source.write_bytes(edited)
+        with self.assertRaisesRegex(LibraryError, 'approved current bytes'):
+            restarted.run(plan, digest, 'rollback')
+        source.unlink()
+        self.assertEqual(restarted.run(plan, digest, 'rollback')['status'], 'rolled-back')
+        self.assertEqual(source.read_bytes(), edited)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
+        self.assertEqual(restarted.run(plan, digest, 'apply')['status'], 'complete')
+        new_issue = self.candidate(b'new issue', title='New', asset='c', family='Comics', series='Batman', issue='2')
+        new_issue = replace(new_issue, name=ReadingName('Comics', 'Batman', 'New', year=2003, issue='2'))
+        self.assertEqual(self.publisher.publish(new_issue, None), 'published')
+        self.assertTrue((self.root / 'comics/Batman (2003)/Batman (2003) #002 - New.cbz').is_file())
+        another_run = self.candidate(b'different run', asset='d', family='Comics', series='Batman')
+        another_run = replace(another_run, name=ReadingName('Comics', 'Batman', year=2011, issue='1'))
+        self.assertEqual(self.publisher.publish(another_run, None), 'published')
+
+    def test_inventory_holds_only_conflicting_series_folders(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading_relocation import ReadingRelocation
+
+        catalogue = Mock()
+        catalogue.backend.return_value.get.side_effect = lambda kind, asset, **kwargs: {
+            'work_result': {'status': 'identified', 'work': {
+                'family': 'BD', 'series': series[asset], 'number': numbers[asset]}}}
+        series, numbers, records = {}, {}, {}
+        self.publisher.private.mkdir(mode=0o700)
+        family = self.root / 'bd'
+        family.mkdir(mode=0o755)
+        for letter, name, number in (('a', 'Le Club', '1'), ('b', 'Club', '2'), ('c', 'Unrelated', '1')):
+            book = self.candidate(asset=letter, series=name, issue=number)
+            series[book.asset], numbers[book.asset] = name, number
+            old = f'bd/{name}/T0{number}.cbz'
+            source = self.root / old
+            source.parent.mkdir(mode=0o755)
+            source.write_bytes(b'old bytes')
+            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256, 'target': old,
+                                      'previous': '', 'pending': False}
+        self.publisher.save(records)
+        report = ReadingRelocation(self.publisher).inventory(catalogue)
+        self.assertEqual({row['asset'] for row in report['held']}, {'a' * 64, 'b' * 64})
+        self.assertEqual([row['asset'] for row in report['plan']['moves']], ['c' * 64])
+
+    def test_oversized_name_intent_does_not_block_ordinary_publication(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from library.reading_names import ReadingName
+
+        first = self.candidate(family='Comics', series='Batman')
+        qualified = replace(first, name=ReadingName('Comics', 'Batman', year=2003, issue='1'))
+        with patch('library.reading.MAX_NAME_KEYS_BYTES', 32):
+            with self.assertRaisesRegex(LibraryError, 'YAML exceeds its journal size limit'):
+                self.publisher.publish(qualified, None)
+            self.assertEqual(self.publisher.records(), {})
+            self.assertEqual(self.publisher.name_keys(), {})
+            self.assertFalse((self.root / qualified.naming().target()).exists())
+            fallback = self.candidate(asset='b', family='Comics', series='Other')
+            self.assertEqual(self.publisher.publish(fallback, None), 'published')
+
     def test_existing_tome_keeps_its_path_and_new_tome_joins_the_series(self) -> None:
         first = self.candidate()
-        target = 'bd/Old series/T01 - The first.cbz'
+        target = 'bd/Old series/Old series v01 - The first.cbz'
         self.publisher.publish(first, target)
         self.publisher.publish(first, target)
 
@@ -38,7 +166,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual((self.root / target).read_bytes(), b'first')
 
         second = self.candidate(b'new arrival', title='The second', asset='b', issue='2')
-        next_target = 'bd/Old series/T02 - The second.cbz'
+        next_target = 'bd/Old series/Old series v02 - The second.cbz'
         self.publisher.publish(second, next_target)
         self.assertEqual(len(list((self.root / 'bd/Old series').glob('*.cbz'))), 2)
         self.assertEqual((self.root / next_target).read_bytes(), b'new arrival')
@@ -47,7 +175,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from unittest.mock import patch
 
         first = self.candidate()
-        target = 'bd/Old series/T01 - The first.cbz'
+        target = 'bd/Old series/Old series v01 - The first.cbz'
         destination = self.root / target
         self.assertEqual(self.publisher.publish(first, target), 'published')
         recorded = self.publisher.journal.read_bytes()
@@ -67,7 +195,7 @@ class ReadingPublicationTests(unittest.TestCase):
         with (patch.object(Path, 'stat', no_public_stat),
               patch.object(Path, 'lstat', no_public_lstat),
               patch('library.reading.sha256', side_effect=AssertionError('unexpected hash'))):
-            self.assertEqual(restarted.publish(revised, 'manga/Corrected series/T17 - The first.cbz'),
+            self.assertEqual(restarted.publish(revised, 'manga/Corrected series/Corrected series v17 - The first.cbz'),
                              'already_published')
         self.assertEqual(destination.read_bytes(), b'Komga edit')
         destination.unlink()
@@ -83,7 +211,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from unittest.mock import patch
 
         book = self.candidate()
-        relative = 'bd/Old series/T01 - The first.cbz'
+        relative = 'bd/Old series/Old series v01 - The first.cbz'
         with patch('library.reading.os.link', side_effect=OSError('unstable storage')) as link:
             with self.assertRaisesRegex(OSError, 'unstable storage'):
                 self.publisher.publish(book, relative)
@@ -94,7 +222,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertTrue(self.publisher.temporary(book).is_file())
 
         other = self.candidate(b'next issue', asset='b', issue='2')
-        next_target = 'bd/Old series/T02 - The first.cbz'
+        next_target = 'bd/Old series/Old series v02 - The first.cbz'
         self.assertEqual(self.publisher.publish(other, next_target), 'published')
         self.assertEqual((self.root / next_target).read_bytes(), b'next issue')
 
@@ -102,7 +230,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from unittest.mock import patch
 
         book = self.candidate()
-        target = 'bd/Old series/T01 - The first.cbz'
+        target = 'bd/Old series/Old series v01 - The first.cbz'
         destination = self.root / target
         exclusive_link = os.link
 
@@ -119,7 +247,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
     def test_same_issue_alternative_and_unmanaged_destination_are_preserved(self) -> None:
         first = self.candidate()
-        target = self.root / 'bd/Old series/T01 - The first.cbz'
+        target = self.root / 'bd/Old series/Old series v01 - The first.cbz'
         target.parent.mkdir(parents=True, mode=0o755)
         target.parent.parent.chmod(0o755)
         target.write_bytes(b'local collection')
@@ -130,7 +258,7 @@ class ReadingPublicationTests(unittest.TestCase):
         target.unlink()
         self.publisher.publish(first, target.relative_to(self.root).as_posix())
         conflict = self.candidate(b'alternate version', title='Another label', asset='b')
-        self.assertEqual(self.publisher.publish(conflict, 'bd/Old series/T01 - Another label.cbz'),
+        self.assertEqual(self.publisher.publish(conflict, 'bd/Old series/Old series v01 - Another label.cbz'),
                          'already_published')
         self.assertEqual(target.read_bytes(), b'first')
 
@@ -140,7 +268,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from library.reading import select_candidate
 
         first = self.candidate()
-        self.publisher.publish(first, 'bd/Old series/T01 - The first.cbz')
+        self.publisher.publish(first, 'bd/Old series/Old series v01 - The first.cbz')
         records = self.publisher.records()
         catalog = Mock()
         catalog.backend.return_value.get.return_value = {'work_result': {
@@ -157,7 +285,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from unittest.mock import patch
 
         book = self.candidate(family='Manga')
-        target = 'manga/Old series/T01 - The first.cbz'
+        target = 'manga/Old series/Old series v01 - The first.cbz'
         original_save = self.publisher.save
         def fail_final_readback(records: dict[str, object]) -> None:
             from typing import cast
@@ -185,16 +313,16 @@ class ReadingPublicationTests(unittest.TestCase):
 
         publisher = ReadingPublisher(self.root, self.root.parent, check_mount=unavailable)
         with self.assertRaisesRegex(OSError, 'reading NFS unavailable'):
-            publisher.publish(book, 'comics/Old series/T01 - The first.cbz')
+            publisher.publish(book, 'comics/Old series/Old series #001 - The first.cbz')
         self.assertEqual(self.source.read_bytes(), b'first')
         self.assertEqual(list(self.root.iterdir()), [])
-        self.publisher.publish(book, 'comics/Old series/T01 - The first.cbz')
-        self.assertEqual((self.root / 'comics/Old series/T01 - The first.cbz').read_bytes(), b'first')
+        self.publisher.publish(book, 'comics/Old series/Old series #001 - The first.cbz')
+        self.assertEqual((self.root / 'comics/Old series/Old series #001 - The first.cbz').read_bytes(), b'first')
 
     def test_refuses_a_directory_that_allows_a_second_writer(self) -> None:
         self.root.chmod(0o775)
         with self.assertRaisesRegex(LibraryError, 'exclusive ownership'):
-            self.publisher.publish(self.candidate(), 'bd/Old series/T01 - The first.cbz')
+            self.publisher.publish(self.candidate(), 'bd/Old series/Old series v01 - The first.cbz')
 
     def test_pilot_skips_known_asset_and_publishes_following_entry(self) -> None:
         import json
@@ -207,7 +335,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from library.reading import ReadingPilot, select_candidate
 
         first = self.candidate()
-        first_path = 'bd/Old series/T01 - The first.cbz'
+        first_path = 'bd/Old series/Old series v01 - The first.cbz'
         self.publisher.publish(first, first_path)
         gone = self.root / first_path
         gone.unlink()
@@ -218,7 +346,7 @@ class ReadingPublicationTests(unittest.TestCase):
         new_source.write_bytes(data)
         second = replace(first, asset='b' * 64, sha256=hashlib.sha256(data).hexdigest(),
                          source=new_source, series='Another series', title='Another')
-        second_path = 'bd/Another series/T01 - Another.cbz'
+        second_path = 'bd/Another series/Another series v01 - Another.cbz'
         plan = self.root.parent / 'pilot.json'
         plan.write_text(json.dumps({'schema': 1, 'entries': [
             {'asset': book.asset, 'sha256': book.sha256, 'target': path}
@@ -249,7 +377,7 @@ class ReadingPublicationTests(unittest.TestCase):
         from library.reading import ReadingPilot
 
         book = self.candidate()
-        expected_target = 'bd/Old series/T01 - The first.cbz'
+        expected_target = 'bd/Old series/Old series v01 - The first.cbz'
         plan = self.root.parent / 'pilot.json'
         plan.write_text(json.dumps({'schema': 1, 'entries': [
             {'asset': book.asset, 'sha256': 'b' * 64, 'target': expected_target}
@@ -265,7 +393,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
     def test_damaged_journal_blocks_reading_without_replacing_files(self) -> None:
         book = self.candidate()
-        target = 'bd/Old series/T01 - The first.cbz'
+        target = 'bd/Old series/Old series v01 - The first.cbz'
         self.publisher.publish(book, target)
         (self.root / '.booksys/reading.yaml').write_text('issues: [')
         update = self.candidate(b'edited CBZ')
@@ -275,7 +403,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
     def test_legacy_pending_replacement_proves_a_prior_publication(self) -> None:
         book = self.candidate()
-        target = 'bd/Old series/T01 - The first.cbz'
+        target = 'bd/Old series/Old series v01 - The first.cbz'
         self.publisher.publish(book, target)
         revised = self.candidate(b'staged revision')
         records = self.publisher.records()
@@ -290,7 +418,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertFalse((self.root / target).exists())
 
         another = self.candidate(b'independent first write', asset='b', issue='2')
-        self.assertEqual(restarted.publish(another, 'bd/Old series/T02 - The first.cbz'), 'published')
+        self.assertEqual(restarted.publish(another, 'bd/Old series/Old series v02 - The first.cbz'), 'published')
         self.assertEqual(restarted.records()[book.issue_key], records[book.issue_key])
 
     def test_mount_guard_pins_the_exact_writable_nfs_bind(self) -> None:
@@ -313,6 +441,58 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
+        import json
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.periodicals import periodical_result
+        from library.reading import candidate
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        for case, work, proof, expected in (
+            ('run', {'status': 'identified', 'work': {'family': 'Comics', 'series': 'Batman', 'number': '2'}},
+             {'year': 2011, 'volume': '1'}, 'comics/Batman (2011)/Batman (2011) v01 #002.cbz'),
+            ('chapter', {'status': 'identified', 'work': {'family': 'Manga', 'series': 'Saga', 'number': '3'}},
+             {'chapter': '9'}, 'manga/Saga/Saga v03 c009.cbz'),
+            ('standalone', {'status': 'identified', 'work': {'family': 'BD', 'title': 'A standalone book'}},
+             {'standalone': True}, 'bd/_oneshots/A standalone book.cbz'),
+            ('catalogue-standalone', {'status': 'series_identified', 'reason_code': 'series_proof_accepted',
+             'work': {'family': 'BD', 'title': 'A proven standalone', 'series': 'A proven standalone', 'number': ''},
+             'series_proof': {'method': 'printed-series-volume-abc-v1', 'checks': [],
+                              'records': [{'title': 'A proven standalone', 'series': '', 'edition_number': ''}]}},
+             {}, 'bd/_oneshots/A proven standalone.cbz'),
+            ('periodical', periodical_result({'provenance': {
+                'series': [{'scope': 'asset', 'source': 'fixture', 'value': 'Fillette'}],
+                'number': [{'scope': 'asset', 'source': 'fixture', 'value': '12'}],
+             }}), {'month': '1967-06'}, 'periodicals/Fillette/Fillette #012 1967-06.cbz'),
+        ):
+            with self.subTest(case=case):
+                root = base / case
+                root.mkdir()
+                catalogue, reception, _, asset = setup_library(root, self)
+                state = catalogue.working_set('admit', {'assets': [asset]})
+                self.assertIsNotNone(work)
+                state['assets'][asset]['work_result'] = work
+                catalogue.save(state, expected=state['revision'])
+                library = root / 'library'
+                private = AdmissionPublisher(catalogue, reception, library, isolated=True)
+                private.publish_asset(asset)
+                proof_file = root / 'proofs.json'
+                proof_file.write_text(json.dumps({'schema': 1, 'assets': {
+                    asset: {'reference': 'approved fixture evidence', **proof}}}))
+                target_root = root / 'reading'
+                target_root.mkdir(mode=0o755)
+                publisher = ReadingPublisher(target_root, catalogue.directory, check_mount=lambda: None)
+                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': str(proof_file)}):
+                    book = candidate(catalogue, library, asset)
+                    self.assertEqual(publisher.target(book), expected)
+                    self.assertEqual(publisher.publish(book, None), 'published')
+                    self.assertEqual((target_root / expected).read_bytes(), book.source.read_bytes())
+
     def test_discovers_after_cutover_and_skips_revised_admission(self) -> None:
         from datetime import datetime, timezone
         from unittest.mock import patch
@@ -358,7 +538,7 @@ class ContinuousReadingTests(unittest.TestCase):
         restarted = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(restarted.close)
         restarted.step()
-        target = reading / 'bd/Old series/T04 - After cutover.cbz'
+        target = reading / 'bd/Old series/Old series v04 - After cutover.cbz'
         self.assertTrue(target.is_file())
         first = target.read_bytes()
         original_bytes = original.read_bytes()
@@ -435,7 +615,7 @@ class ContinuousReadingTests(unittest.TestCase):
         state['assets'][asset_id]['work_result']['work']['title'] = 'Other title'
         catalog.save(state, expected=state['revision'])
         AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
-        target = reading / 'comics/Archived series/T07 - Other title.cbz'
+        target = reading / 'comics/Archived series/Archived series #007 - Other title.cbz'
         target.parent.mkdir(parents=True, mode=0o755)
         target.parent.parent.chmod(0o755)
         target.write_bytes(b'local collection')
@@ -493,13 +673,13 @@ class IntegralReadingTests(unittest.TestCase):
         issue.write_bytes(contents)
         numbered = Candidate('f' * 64, hashlib.sha256(contents).hexdigest(),
                              issue, 'BD', 'Old series', '5', 'Numbered')
-        publisher.publish(numbered, 'bd/Old series/T05 - Numbered.cbz')
-        target = 'bd/Old series/Intégrale 05 - Complete.cbz'
+        publisher.publish(numbered, 'bd/Old series/Old series v05 - Numbered.cbz')
+        target = 'bd/Old series/Old series Intégrale 05 - Complete.cbz'
         self.assertEqual(publisher.target(book), target)
         plan = base / 'list.json'
         entry = {'asset': book.asset, 'sha256': book.sha256, 'target': target}
         duplicate = {'asset': 'f' * 64, 'sha256': 'c' * 64,
-                     'target': 'bd/Old series/Intégrale 06.cbz'}
+                     'target': 'bd/Old series/Old series Intégrale 06.cbz'}
         plan.write_text(json.dumps({'schema': 1, 'entries': [entry, duplicate]}))
         with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
               patch('library.reading.configured', return_value=publisher)):
@@ -511,7 +691,7 @@ class IntegralReadingTests(unittest.TestCase):
             self.assertEqual(pilot.step(), asset_id)
             self.assertIsNone(pilot.step())
         self.assertEqual((reading / target).read_bytes(), book.source.read_bytes())
-        self.assertEqual((reading / 'bd/Old series/T05 - Numbered.cbz').read_bytes(), contents)
+        self.assertEqual((reading / 'bd/Old series/Old series v05 - Numbered.cbz').read_bytes(), contents)
 
         self.assertEqual(publisher.target(replace(book, title='Corrected title')), target)
         self.assertEqual(publisher.target(replace(book, asset='e' * 64, issue='6')), target)

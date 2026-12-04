@@ -29,13 +29,25 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False) -> None:
+def yaml_bytes(value: Any) -> bytes:
+    return yaml.dump(value, Dumper=getattr(yaml, 'CSafeDumper', yaml.SafeDumper),
+                     allow_unicode=True, sort_keys=True).encode('utf-8')
+
+
+def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False, max_bytes: int | None = None) -> None:
+    data = yaml_bytes(value) if max_bytes is not None else None
+    if data is not None and max_bytes is not None and len(data) > max_bytes:
+        raise LibraryError('YAML exceeds its journal size limit')
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
     temporary = Path(name)
     try:
-        with os.fdopen(fd, 'w') as out:
-            yaml.dump(value, out, Dumper=getattr(yaml, 'CSafeDumper', yaml.SafeDumper), allow_unicode=True, sort_keys=True)
+        with os.fdopen(fd, 'wb') as out:
+            if data is None:
+                yaml.dump(value, out, Dumper=getattr(yaml, 'CSafeDumper', yaml.SafeDumper),
+                          allow_unicode=True, sort_keys=True, encoding='utf-8')
+            else:
+                out.write(data)
             out.flush()
             os.fsync(out.fileno())
         if exclusive:

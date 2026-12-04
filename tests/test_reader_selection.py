@@ -280,6 +280,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
         from library.reading import ReadingPublisher, candidate
         from library.reading_continuous import ReadingContinuous
+        from library.reading_relocation import ReadingRelocation, snapshot_hash
         from library.reading_retirement import ReadingRetirement, receipt_for
 
         store, reception, key, publisher = self.copies()
@@ -288,11 +289,18 @@ class ReaderSelectionTests(unittest.TestCase):
         first = publisher.publish_asset(key)
         reading_root = publisher.root.parent / 'reading'
         reading_root.mkdir(mode=0o755)
-        reading = ReadingPublisher(reading_root, store.directory, check_mount=lambda: None)
+        reading = ReadingPublisher(reading_root, store.directory, check_mount=lambda: None, paused=True)
         book = candidate(store, publisher.root, key)
-        public = reading_root / reading.target(book)
-        reading.publish(book, None)
-        public.unlink()
+        legacy = 'bd/Fixture/T01 - First.cbz'
+        public = reading_root / legacy
+        public.parent.mkdir(parents=True, mode=0o755)
+        public.parent.parent.chmod(0o755)
+        public.parent.chmod(0o755)
+        edited = b'edited Komga file'
+        reading.private.mkdir(mode=0o700)
+        reading.save({book.issue_key: {'asset': key, 'sha256': book.sha256, 'target': legacy,
+                                      'previous': '', 'pending': False}})
+        immutable = reading.journal.read_bytes()
 
         self.identify(store, key, {**work, 'title': 'Revised'}, '12345')
         current = publisher.publish_asset(key)
@@ -318,6 +326,19 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(receipt['manifest']['book.cbz'], current_digest)
         self.assertEqual(publisher.publish_asset(key)['id'], current['id'])
 
+        public.write_bytes(edited)
+        original_inode = public.stat().st_ino
+        relocation = ReadingRelocation(reading)
+        report = relocation.inventory(store)
+        self.assertEqual(report['held'], [])
+        self.assertEqual(len(report['plan']['moves']), 1)
+        self.assertEqual(relocation.run(report['plan'], snapshot_hash(report['plan']), 'apply')['status'], 'complete')
+        effective = reading_root / 'bd/Fixture/Fixture v01 - Revised.cbz'
+        self.assertEqual(effective.read_bytes(), edited)
+        self.assertEqual(effective.stat().st_ino, original_inode)
+        self.assertFalse(public.exists())
+        self.assertEqual(reading.journal.read_bytes(), immutable)
+        self.assertEqual(receipt_for(publisher.root, admission), receipt)
         worker.retire_step()
         retirement = ReadingRetirement(store, reception, publisher.root, reading)
         result = retirement.run(key, current['id'], current_digest,

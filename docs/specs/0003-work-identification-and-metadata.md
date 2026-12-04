@@ -205,6 +205,9 @@ publication. Keep the asset and issue in the durable reading journal. A later
 identification or admission can improve Booksys metadata and its private copy.
 It leaves the reader-facing CBZ and its path alone. Komga owns subsequent
 changes in `reading`. Its changes and removals require no action in Booksys.
+The [one-time relocation](0001-portable-comic-library.md#relocate-existing-reading-copies-once)
+moves existing bytes under explicit operator approval and preserves the
+original publication receipt.
 
 Export the accepted issue as `Number`. Omit `Volume` because source files use it
 for several different values, including years and issue numbers.
@@ -330,6 +333,62 @@ backup or production preparation is required for this lab.
   suite for the final candidate, complete independent review, then commit.
 - Record the exact lab candidate, operation plan, source preservation, readback and
   recovery before activation. Keep Komga installation outside this delivery.
+
+## Reading names
+
+Use `reading/<library>/<series run>/<file>.cbz`. Use `bd`, `manga`,
+`comics` or `periodicals` as the library root. Use one directory for a
+series run. Keep publisher information in metadata. The WEBTOONSVF rule
+continues to use its existing separate scope.
+
+| Qualified evidence | Example relative to `reading/` |
+| --- | --- |
+| BD album volume and title | `bd/Series/Series v03 - Album Title.cbz` |
+| Manga volume | `manga/Series/Series v02.cbz` |
+| Independently established volume and chapter | `manga/Series/Series v02 c007 - Chapter Title.cbz` |
+| Comics issue and distinct run with a proven start year | `comics/Series (2003)/Series (2003) #012 - Issue Title.cbz` |
+| Independently established volume and issue | `comics/Series/Series v02 #012.cbz` |
+| Integral with a proven ordinal | `bd/Series/Series Intégrale 02.cbz` |
+| Proven standalone book | `bd/_oneshots/Standalone Title.cbz` |
+| Qualified periodical issue and month | `periodicals/Journal/Journal #024 2024-06.cbz` |
+
+- Keep the accepted series display name and its supported edition marker.
+  Add a verified start year as `(YYYY)` when it distinguishes a confirmed
+  run. Keep the same marker in its directory and file names. An issue
+  publication date, copyright date or uncorroborated source tag gives no
+  run-year proof. Hold unresolved run collisions for review.
+- Use `v` for a volume, `#` for an issue, and `c` for a chapter. Pad the
+  integer part to at least two digits for volumes and three for issues and
+  chapters. Keep a supported suffix and the full number. Use both identifiers
+  only when the evidence supports them independently. Map the existing
+  accepted BD or Manga tome number to volume and the existing accepted
+  Comics issue number to issue where evidence supplies only that number.
+  Leave an unqualified secondary identifier empty.
+- Append the accepted issue, volume or chapter title when it adds information.
+  Keep accents and the real title. A title equivalent to the series name,
+  an absent title or an unresolved title stays out of the filename.
+  Normalize Unicode, handle unsafe characters and reject collisions caused
+  by normalization, case, or component length limits.
+- Give a confirmed integral one file. Use `Intégrale` with its qualified
+  ordinal when one exists. Evidence for one numbered volume or one file in a
+  series is insufficient to classify a standalone book. Put a proven
+  standalone under its family root in `_oneshots`, with its accepted title.
+- Use the existing periodical qualification in rule 12. An accepted issue
+  number uses `#NNN`. An accepted issue year and month use `YYYY-MM`.
+  Include both when both are proven. The date form does not change the
+  evidence required to enter the periodical pipeline.
+
+The path convention changes neither the accepted work data nor the ComicInfo
+fields written to existing CBZs. In particular, evidence that qualifies a path
+token does not change the ComicInfo `Volume` rule. The
+[Komga community discussion](https://github.com/gotson/komga/discussions/1295)
+illustrates possible grouping. These rules define the Booksys layout.
+
+Acceptance covers all supported name forms, missing and conflicting qualifiers,
+and names that collide after normalization. The historical inventory has
+accepted family, series and number for each classified asset. When records
+lack separate volume, chapter, run-year or standalone proof, use only the
+qualified historical fields.
 
 ## References
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -15,18 +15,23 @@ from typing import Any, Literal, TypedDict, cast
 import yaml
 
 from booksys_core.diagnostics import emit
-from library.admission import admission_path, eligible_asset, projection, slug, verify_admission
+from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
 from library.locking import check_effect
 from library.operational_state import CopyOperations
-from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir
+from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.readers import sha256
+from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
+from library.reading_relocation import ReadingRelocation
 from library.work_identity import normalized
 
 
-FAMILIES = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics'}
+FAMILIES = FAMILY_ROOTS
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
+ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
+MAX_READING_JOURNAL_BYTES = 4 * 1024**2
+MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
 
 
 class Entry(TypedDict):
@@ -52,6 +57,23 @@ def reservation(records: dict[str, Record], asset: str, issue_key: str = '') -> 
     return next((record for record in records.values() if record['asset'] == asset), records.get(issue_key))
 
 
+def named_reservation(records: dict[str, Record], book: Candidate,
+                      locations: dict[str, tuple[str, str]],
+                      legacy_keys: dict[str, str]) -> Record | None:
+    prior = reservation(records, book.asset, book.issue_key)
+    if prior is not None:
+        return prior
+    for key, (_, alias) in locations.items():
+        if alias == book.issue_key:
+            return records[key]
+    legacy = book.legacy_issue_key
+    if legacy == book.issue_key:
+        return next((records[key] for key, fallback in legacy_keys.items() if fallback == legacy), None)
+    if legacy not in locations or not locations[legacy][1]:
+        return records.get(legacy)
+    return None
+
+
 def reservation_status(record: Record) -> Literal['already_published', 'uncertain']:
     # In v1 a pending replacement proves a prior publication. A pending initial
     # link could have succeeded before interruption, even if its file vanished.
@@ -62,7 +84,7 @@ def target_path(relative: str) -> Path:
     path = Path(relative)
     if (path.is_absolute() or len(path.parts) != 3 or '..' in path.parts
             or path.parts[0] not in FAMILIES.values() or path.suffix != '.cbz'
-            or str(path) != relative):
+            or str(path) != relative or any(part.startswith('.') for part in path.parts)):
         raise LibraryError('Invalid reading target path')
     return path
 
@@ -86,13 +108,13 @@ def allowlist(path: Path) -> list[Entry]:
                 or not HASH.fullmatch(entry['asset']) or not HASH.fullmatch(entry['sha256'])):
             raise LibraryError('Invalid reading allowlist entry')
         path = target_path(entry['target'])
-        if re.match(r'^Intégrale(?: |$)', path.stem):
+        if re.search(r'(?:^| )Intégrale(?: |$)', path.stem):
             series = (path.parts[0], normalized(path.parts[1], 'series'))
             if series in integral_series:
                 raise LibraryError('Reading allowlist contains multiple integrals for a series')
             integral_series.add(series)
     if len({entry['asset'] for entry in entries}) != len(entries) or len({
-            entry['target'].casefold() for entry in entries}) != len(entries):
+            path_key(entry['target']) for entry in entries}) != len(entries):
         raise LibraryError('Reading allowlist repeats an asset or target')
     return entries
 
@@ -107,14 +129,45 @@ class Candidate:
     issue: str
     title: str
     integral: bool = False
+    name: ReadingName | None = None
+
+    def naming(self) -> ReadingName:
+        if self.name is not None:
+            return self.name
+        if self.integral:
+            return ReadingName(self.family, self.series, self.title, issue=self.issue, kind='integral')
+        if self.family == 'Periodical':
+            return ReadingName(self.family, self.series, issue=self.issue, kind='periodical')
+        return ReadingName(self.family, self.series, self.title,
+                           issue=self.issue if self.family == 'Comics' else '',
+                           volume=self.issue if self.family != 'Comics' else '')
+
+    @property
+    def legacy_issue_key(self) -> str:
+        return issue_key(self.family, self.series, self.issue, self.integral)
 
     @property
     def series_key(self) -> str:
+        name = self.naming()
+        if name.kind == 'one-shot':
+            return digest([self.family, 'one-shot', normalized(name.title, 'title')])
+        if name.year:
+            return digest([self.family, normalized(self.series, 'series'), name.year])
         return series_key(self.family, self.series)
 
     @property
     def issue_key(self) -> str:
-        return issue_key(self.family, self.series, self.issue, self.integral)
+        name = self.naming()
+        if name.kind == 'one-shot':
+            return self.series_key + ':' + digest(['one-shot'])
+        if self.integral:
+            return self.series_key + ':' + digest(['integral'])
+        identifiers = [value for value in (name.volume, name.issue, name.chapter) if value]
+        if len(identifiers) == 1 and not name.chapter:
+            return self.series_key + ':' + digest(self.issue)
+        if name.kind == 'periodical' and self.issue:
+            return self.series_key + ':' + digest(self.issue)
+        return self.series_key + ':' + digest([name.volume, name.issue, name.chapter, name.month])
 
 
 def series_key(family: str, series: str) -> str:
@@ -155,7 +208,9 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
 
 def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: dict[str, Record], *,
                      operation: str = '', require_selection: bool = False,
-                     allow_integrals: bool = False) -> Candidate | Record:
+                     allow_integrals: bool = False,
+                     locations: dict[str, tuple[str, str]] | None = None,
+                     legacy_keys: dict[str, str] | None = None) -> Candidate | Record:
     prior = reservation(records, asset_id)
     if prior is not None:
         return prior
@@ -163,31 +218,10 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     asset = store.get('assets', asset_id, media=False)
     if asset is None:
         raise LibraryError('Asset is not eligible for reading publication')
-    work = asset.get('work_result', {})
-    if (work.get('status') not in ('identified', 'series_identified')
-            or set(work.get('field_conflicts', {})) & {'family', 'series', 'number', 'integral'}):
-        raise LibraryError('Reading publication requires an identified issue without a conflict')
-    fields = work['work']
-    if work['status'] == 'identified':
-        fields = {**fields, **asset.get('overrides', {})}
-    family, series, number = (fields.get(field) for field in ('family', 'series', 'number'))
-    integral = fields.get('integral')
-    if (not isinstance(family, str) or family not in FAMILIES
-            or not isinstance(series, str) or not normalized(series, 'series')
-            or (integral and integral is not True)
-            or (not integral and (isinstance(number, bool) or not isinstance(number, (str, int, float))))):
-        raise LibraryError('Reading publication requires a confirmed family, series and issue')
-    issue = ''
-    if not integral:
-        if not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(number).strip()):
-            raise LibraryError('Reading issue number is missing or ambiguous')
-        issue = normalized(number, 'number')
-        if not issue:
-            raise LibraryError('Reading issue number is missing or ambiguous')
-    prior = records.get(issue_key(family, series, issue, bool(integral)))
+    book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals)
+    prior = named_reservation(records, book, locations or {}, legacy_keys or {})
     if prior is not None:
         return prior
-
     if not eligible_asset(asset):
         raise LibraryError('Asset is not eligible for reading publication')
     admission = asset.get('admission', {})
@@ -196,14 +230,9 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise LibraryError('Reading admission changed after discovery')
     if require_selection and selection.get('review'):
         raise LibraryError('Reading issue has an unresolved alternate copy')
-    if admission.get('status') != 'classified' or selection.get('duplicate_of'):
+    status = 'periodical' if book.family == 'Periodical' else 'classified'
+    if admission.get('status') != status or selection.get('duplicate_of'):
         raise LibraryError('Reading publication requires a classified issue without a conflict')
-    if integral:
-        if not allow_integrals:
-            raise LibraryError('Reading publication requires a confirmed family, series and issue')
-        if work['status'] != 'identified' or selection.get('review'):
-            raise LibraryError('Reading publication requires an identified integral without an alternate copy')
-        issue = integral_ordinal(store.get_many('origins', asset['origins'], media=False), asset_id)
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise LibraryError('Current metadata does not match the committed admission')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
@@ -211,9 +240,81 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     artifact = admission['manifest'].get('book.cbz', '')
     if not HASH.fullmatch(artifact) or source.is_symlink() or not source.is_file():
         raise LibraryError('Committed reading CBZ is missing or invalid')
-    title = fields.get('title') if work['status'] == 'identified' else ''
-    title = title if isinstance(title, str) and normalized(title, 'title') != normalized(series, 'series') else ''
-    return Candidate(asset_id, artifact, source, family, series, issue, title, bool(integral))
+    return replace(book, sha256=artifact, source=source)
+
+
+def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
+                   allow_integrals: bool, proofs: dict[str, dict[str, Any]] | None = None) -> Candidate:
+    work = asset.get('work_result', {})
+    status = work.get('status')
+    conflicts = work.get('field_conflicts', {})
+    if (status not in ('identified', 'series_identified', 'periodical')
+            or set(conflicts) & {'family', 'series', 'number', 'integral'}):
+        raise LibraryError('Reading publication requires an identified issue without a conflict')
+    fields = work['work']
+    if status == 'identified':
+        fields = {**fields, **asset.get('overrides', {})}
+    proof = (qualified_names() if proofs is None else proofs).get(asset_id, {})
+    family, series, raw_number = (fields.get(field) for field in ('family', 'series', 'number'))
+    title = fields.get('title') if 'title' not in conflicts else ''
+    title = title if isinstance(title, str) else ''
+    series = series if isinstance(series, str) else ''
+    integral = fields.get('integral')
+    if status == 'periodical':
+        from library.periodicals import PERIODICAL_TITLES
+
+        if (work.get('reason_code') != 'periodical_file_evidence'
+                or series not in PERIODICAL_TITLES.values() or set(proof) - {'reference', 'month'}):
+            raise LibraryError('Periodical requires qualified file evidence')
+        family = 'Periodical'
+    elif family not in ('BD', 'Manga', 'Comics') or 'month' in proof:
+        raise LibraryError('Reading family or qualifiers are unconfirmed')
+    series_proof = work.get('series_proof', {})
+    supporting = series_proof.get('records', [])
+    standalone = (status == 'series_identified'
+                  and work.get('reason_code') == 'series_proof_accepted'
+                  and series_proof.get('method') == 'printed-series-volume-abc-v1'
+                  and series_proof.get('checks') == [] and bool(supporting)
+                  and all(isinstance(row, dict) and not row.get('series') and not row.get('edition_number')
+                          and normalized(row.get('title'), 'title') == normalized(title, 'title')
+                          for row in supporting))
+    if proof.get('standalone') or standalone:
+        if ((status != 'identified' and not standalone) or not title or integral or raw_number not in ('', None)
+                or (series and normalized(series, 'series') != normalized(title, 'title'))
+                or set(proof) - {'reference', 'standalone'}):
+            raise LibraryError('Standalone proof contradicts the accepted work')
+        return Candidate(asset_id, '', Path(), family, series, '', title,
+                         name=ReadingName(family, title=title, kind='one-shot'))
+    if not normalized(series, 'series'):
+        raise LibraryError('Reading series is unconfirmed')
+    if status != 'identified':
+        title = ''
+    issue = ''
+    if integral:
+        if (integral is not True or not allow_integrals or status != 'identified'
+                or (asset.get('reader_selection') or {}).get('review')
+                or set(proof) - {'reference', 'year'}):
+            raise LibraryError('Reading publication requires a confirmed integral')
+        origins = catalog.backend().get_many('origins', asset['origins'], media=False)
+        issue = integral_ordinal(origins, asset_id)
+        name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
+    else:
+        if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
+            raise LibraryError('Reading issue number is missing or ambiguous')
+        issue = normalized(raw_number, 'number')
+        if status == 'periodical':
+            name = ReadingName(family, series, issue=issue, month=proof.get('month', ''), kind='periodical')
+        else:
+            primary = 'issue' if family == 'Comics' else 'volume'
+            tokens = {field: normalized(proof[field], 'number') for field in ('volume', 'issue', 'chapter') if field in proof}
+            if primary in tokens and tokens[primary] != issue:
+                raise LibraryError('Reading qualifier contradicts the accepted number')
+            if any(value == issue for field, value in tokens.items() if field != primary):
+                raise LibraryError('Reading qualifier repeats the accepted number')
+            tokens[primary] = issue
+            name = ReadingName(family, series, title, year=proof.get('year'), **tokens)
+    name.target()
+    return Candidate(asset_id, '', Path(), family, series, issue, title, bool(integral), name)
 
 
 def require_reading_mount(root: Path, expected_source: str) -> None:
@@ -231,11 +332,13 @@ def require_reading_mount(root: Path, expected_source: str) -> None:
 
 class ReadingPublisher:
     def __init__(self, root: Path, state: Path, *, check_mount: Callable[[], None],
-                 owner: int | None = None):
+                 owner: int | None = None, paused: bool = False):
         self.root, self.state, self.check_mount = root, state, check_mount
         self.owner = os.getuid() if owner is None else owner
+        self.paused = paused
         self.private = root / '.booksys'
         self.journal = self.private / 'reading.yaml'
+        self.names = self.private / 'reading-name-keys.yaml'
 
     def directory(self, path: Path, *, create: bool = False, mode: int = 0o755) -> None:
         if create and not path.exists():
@@ -255,6 +358,13 @@ class ReadingPublisher:
         self.check_mount()
         self.directory(self.root)
 
+    def publication_guard(self) -> None:
+        from library.primitives import LibraryLockBusy
+
+        if self.paused:
+            raise LibraryLockBusy('Reading publication is paused for relocation')
+        self.guard()
+
     def records(self) -> dict[str, Record]:
         if not self.private.exists() and not self.private.is_symlink():
             return {}
@@ -263,16 +373,16 @@ class ReadingPublisher:
             return {}
         self.check_file(self.journal)
         with self.journal.open('rb') as stream:
-            raw = stream.read(4 * 1024**2 + 1)
+            raw = stream.read(MAX_READING_JOURNAL_BYTES + 1)
         try:
-            value = yaml.safe_load(raw) if len(raw) <= 4 * 1024**2 else None
+            value = yaml.safe_load(raw) if len(raw) <= MAX_READING_JOURNAL_BYTES else None
         except (yaml.YAMLError, RecursionError) as exc:
             raise LibraryError('Invalid reading publication journal') from exc
         if not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('issues'), dict):
             raise LibraryError('Invalid reading publication journal')
         records = value['issues']
         for key, record in records.items():
-            if (not isinstance(key, str) or not re.fullmatch('[0-9a-f]{64}:[0-9a-f]{64}', key)
+            if (not isinstance(key, str) or not ISSUE_KEY.fullmatch(key)
                     or not isinstance(record, dict)
                     or set(record) != {'asset', 'sha256', 'target', 'previous', 'pending'}
                     or not isinstance(record['pending'], bool)
@@ -283,58 +393,119 @@ class ReadingPublisher:
             target_path(record['target'])
         return cast(dict[str, Record], records)
 
+    def name_keys(self) -> dict[str, str]:
+        if not self.names.exists() and not self.names.is_symlink():
+            return {}
+        self.directory(self.private)
+        self.check_file(self.names)
+        with self.names.open('rb') as stream:
+            raw = stream.read(MAX_NAME_KEYS_BYTES + 1)
+        try:
+            value = yaml.safe_load(raw) if len(raw) <= MAX_NAME_KEYS_BYTES else None
+        except (yaml.YAMLError, RecursionError) as exc:
+            raise LibraryError('Invalid reading name key journal') from exc
+        if (not isinstance(value, dict) or set(value) != {'schema', 'keys'} or value['schema'] != 1
+                or not isinstance(keys := value['keys'], dict)
+                or any(not isinstance(item, str) or not ISSUE_KEY.fullmatch(item)
+                       for pair in keys.items() for item in pair)):
+            raise LibraryError('Invalid reading name key journal')
+        return cast(dict[str, str], keys)
+
+    def legacy_keys(self, records: dict[str, Record]) -> dict[str, str]:
+        # A stopped attempt can leave an intent before its publication receipt.
+        return {key: legacy for key, legacy in self.name_keys().items() if key in records}
+
     def check_file(self, path: Path) -> None:
         status = path.lstat()
         if not stat.S_ISREG(status.st_mode) or status.st_uid != self.owner or status.st_mode & 0o022:
             raise LibraryError('Unmanaged reading file')
 
     @staticmethod
-    def choose_target(book: Candidate, records: dict[str, Record]) -> str:
-        prior = reservation(records, book.asset, book.issue_key)
+    def choose_target(book: Candidate, records: dict[str, Record],
+                      locations: dict[str, tuple[str, str]] | None = None,
+                      legacy_keys: dict[str, str] | None = None) -> str:
+        locations = locations or {}
+        legacy_keys = legacy_keys or {}
+        prior = named_reservation(records, book, locations, legacy_keys)
         if prior is not None:
-            return prior['target']
-        family = FAMILIES[book.family]
-        folder = next((target_path(record['target']).parent for key, record in records.items()
-                       if key.startswith(book.series_key + ':')), Path(family) / slug(book.series))
-        if any(target_path(record['target']).parent.as_posix().casefold() == folder.as_posix().casefold()
-               for key, record in records.items() if not key.startswith(book.series_key + ':')):
+            return next((target for key, (target, _) in locations.items()
+                         if records[key] == prior), prior['target'])
+        if book.naming().year is None and book.naming().kind not in ('one-shot', 'periodical'):
+            legacy_series = series_key(book.family, book.series) + ':'
+            if (any(key.startswith(legacy_series) and alias and not alias.startswith(legacy_series)
+                    for key, (_, alias) in locations.items())
+                    or any(legacy.startswith(legacy_series) and not key.startswith(legacy_series)
+                           for key, legacy in legacy_keys.items())):
+                raise LibraryError('Reading series run needs a qualified start year')
+        target = target_path(book.naming().target())
+        effective = {key: locations.get(key, (record['target'], '')) for key, record in records.items()}
+        folders = {target_path(path).parent for key, (path, alias) in effective.items()
+                   if key in locations and (alias or key).startswith(book.series_key + ':')}
+        if len(folders) > 1:
+            raise LibraryError('Relocated series has conflicting folders')
+        folder = next(iter(folders), target.parent)
+        if folder.name != ONE_SHOTS and any(
+                path_key(str(target_path(path).parent)) == path_key(str(folder))
+                for key, (path, alias) in effective.items() if not (alias or key).startswith(book.series_key + ':')):
             raise LibraryError('Reading series folder conflicts with a different series')
-        number = slug(book.issue).zfill(2) if book.issue or not book.integral else ''
-        label = f'Intégrale {number}'.rstrip() if book.integral else f'T{number}'
-        title = (' - ' + slug(book.title)) if book.title else ''
-        stem = (label + title).encode()[:220].decode(errors='ignore').rstrip(' .-')
-        relative = (folder / (stem + '.cbz')).as_posix()
-        if any(record['target'].casefold() == relative.casefold() for record in records.values()):
+        filename = target.name
+        if folder != target.parent:
+            filename = folder.name + filename.removeprefix(target.parent.name)
+        relative = (folder / filename).as_posix()
+        reserved_paths = {record['target'] for record in records.values()}
+        reserved_paths.update(path for path, _ in effective.values())
+        if any(path_key(reserved) == path_key(relative) for reserved in reserved_paths):
             raise LibraryError('Reading target conflicts with a prior publication')
         return relative
 
+    def locations(self, records: dict[str, Record] | None = None) -> dict[str, tuple[str, str]]:
+        return ReadingRelocation(self).locations(self.records() if records is None else records)
+
     def target(self, book: Candidate) -> str:
         self.guard()
-        return self.choose_target(book, self.records())
+        records = self.records()
+        return self.choose_target(book, records, self.locations(records), self.legacy_keys(records))
 
     def save(self, records: dict[str, Record]) -> None:
         self.guard()
         self.directory(self.private)
         check_effect()
-        atomic_yaml(self.journal, {'schema': 1, 'issues': records})
+        atomic_yaml(self.journal, {'schema': 1, 'issues': records}, max_bytes=MAX_READING_JOURNAL_BYTES)
 
     def publish(self, book: Candidate, expected_target: str | None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
-            self.guard()
+            self.publication_guard()
             records = self.records()
-            prior = reservation(records, book.asset, book.issue_key)
+            locations = self.locations(records)
+            legacy_keys = self.legacy_keys(records)
+            prior = named_reservation(records, book, locations, legacy_keys)
             if prior is not None:
                 return reservation_status(prior)
-            relative = self.choose_target(book, records)
+            relative = self.choose_target(book, records, locations, legacy_keys)
             if expected_target is not None and relative != expected_target:
                 raise LibraryError('Reading target differs from the approved path')
             target = self.root / target_path(relative)
+            ReadingRelocation(self).collision(target)
             for parent in (target.parent.parent, target.parent):
                 if parent.exists() or parent.is_symlink():
                     self.directory(parent)
             if target.exists() or target.is_symlink():
                 raise LibraryError('Unmanaged reading target already exists')
 
+            keys: dict[str, str] | None = None
+            if book.issue_key != book.legacy_issue_key:
+                intents = self.name_keys()
+                if intents.get(book.issue_key, book.legacy_issue_key) != book.legacy_issue_key:
+                    raise LibraryError('Reading name key differs from the recorded intent')
+                keys = {key: legacy for key, legacy in intents.items() if key in records}
+                keys[book.issue_key] = book.legacy_issue_key
+                if len(yaml_bytes({'schema': 1, 'keys': keys})) > MAX_NAME_KEYS_BYTES:
+                    raise LibraryError('YAML exceeds its journal size limit')
+            # False is the larger of the two persisted YAML boolean spellings.
+            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
+                                      'target': relative, 'previous': '', 'pending': False}
+            if len(yaml_bytes({'schema': 1, 'issues': records})) > MAX_READING_JOURNAL_BYTES:
+                raise LibraryError('YAML exceeds its journal size limit')
             self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
             self.clear_temporary(book)
@@ -353,8 +524,9 @@ class ReadingPublisher:
             if target.exists() or target.is_symlink():
                 self.clear_temporary(book)
                 raise LibraryError('Unmanaged reading target already exists')
-            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
-                                      'target': relative, 'previous': '', 'pending': True}
+            if keys is not None:
+                atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
+            records[book.issue_key]['pending'] = True
             self.save(records)
             self.guard()
             self.directory(target.parent.parent)
@@ -393,8 +565,11 @@ def configured(state: Path) -> ReadingPublisher | None:
     if not source or not uid.isdecimal():
         raise LibraryError('Reading publication requires a pinned NFS source and writer UID')
     root = Path(setting)
+    pause = os.environ.get('BOOKSYS_READING_PUBLICATION_PAUSE', '0')
+    if pause not in ('0', '1'):
+        raise LibraryError('Reading publication pause must be 0 or 1')
     return ReadingPublisher(root, state, check_mount=lambda: require_reading_mount(root, source),
-                            owner=int(uid))
+                            owner=int(uid), paused=pause == '1')
 
 
 class ReadingPilot:
@@ -405,7 +580,7 @@ class ReadingPilot:
 
     def step(self) -> str | None:
         publisher = configured(self.catalog.directory)
-        if publisher is None:
+        if publisher is None or publisher.paused:
             return None
         setting = os.environ.get('BOOKSYS_READING_ALLOWLIST')
         if not setting:
@@ -418,7 +593,9 @@ class ReadingPilot:
             return None
         publisher.guard()
         asset_id, expected_hash, target = stamp
-        selected = select_candidate(self.catalog, self.library, asset_id, publisher.records(), allow_integrals=True)
+        records = publisher.records()
+        selected = select_candidate(self.catalog, self.library, asset_id, records, allow_integrals=True,
+                                    locations=publisher.locations(records), legacy_keys=publisher.legacy_keys(records))
         if isinstance(selected, Candidate):
             if selected.sha256 != expected_hash:
                 raise LibraryError('Reading source differs from the approved CBZ hash')
@@ -450,18 +627,25 @@ def main() -> None:
             if publisher is not None:
                 publisher.guard()
             records = publisher.records() if publisher else {}
+            locations = publisher.locations(records) if publisher else {}
+            legacy_keys = publisher.legacy_keys(records) if publisher else {}
             selected = select_candidate(catalog, args.library, asset_id, records,
-                                        allow_integrals=args.include_integrals)
+                                        allow_integrals=args.include_integrals, locations=locations, legacy_keys=legacy_keys)
             if isinstance(selected, Candidate):
                 result: dict[str, Any] = {'asset': asset_id, 'sha256': selected.sha256,
-                    'source': str(selected.source), 'target': ReadingPublisher.choose_target(selected, records),
+                    'source': str(selected.source),
+                    'target': ReadingPublisher.choose_target(selected, records, locations, legacy_keys),
                     'family': selected.family, 'series': selected.series, 'issue': selected.issue,
                     'disposition': 'candidate'}
                 if selected.integral:
                     result['integral'] = True
             else:
-                result = {'asset': asset_id, 'sha256': selected['sha256'], 'target': selected['target'],
+                effective = next((target for key, (target, _) in locations.items()
+                                  if records[key] == selected), selected['target'])
+                result = {'asset': asset_id, 'sha256': selected['sha256'], 'target': effective,
                           'disposition': reservation_status(selected)}
+                if effective != selected['target']:
+                    result['receipt_target'] = selected['target']
         except (LibraryError, OSError) as exc:
             result = {'asset': asset_id, 'disposition': 'withheld', 'reason': str(exc)}
         print(json.dumps(result, ensure_ascii=False))
