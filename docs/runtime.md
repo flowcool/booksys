@@ -120,8 +120,9 @@ before changing the cutoff or switching mode.
 A bounded scan records an absent finalized copy after checking the expected
 NFS mount. This pauses the affected publication. A pending initial copy and
 an unavailable mount cannot confirm a removal. A moved file at a different
-path stays unmanaged. Returning the expected bytes to the recorded path
-allows the next publication attempt to proceed.
+path stays unmanaged. The pilot moves to the next listed file and revisits
+the paused entry. Returning the expected bytes to the recorded path allows
+that publication to proceed.
 
 Use the qualified writer and an exact asset, current reading SHA-256 and
 relative target to confirm an intentional removal. This command records the

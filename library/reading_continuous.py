@@ -8,7 +8,7 @@ from pathlib import Path
 import psycopg
 
 from library.catalog import Catalog
-from library.primitives import LibraryError
+from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import ReadingPilot, ReadingPublisher, candidate, configured
 from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
@@ -132,6 +132,9 @@ class ReadingContinuous:
             book = candidate(self.catalog, self.library, task.entity,
                              operation=task.input_revision, require_selection=True)
             status = self.publisher.publish(book, None, allow_superseded=True)
+        except LibraryLockBusy:
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'processing_lock_busy'})
         except OSError:
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
                               diagnostic={'reason': 'nas_unavailable'})
@@ -139,7 +142,8 @@ class ReadingContinuous:
                    'removed': 'Reading removal confirmed', 'edited': 'Approved reading edit retained',
                    'verified': 'Reading CBZ verified'}
         if status in ('missing', 'conflict'):
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+            # Leave ordinary admissions a chance before a missing or edited target is checked again.
+            return StepResult('defer', due_at=now + timedelta(minutes=5),
                               diagnostic={'reason': 'recovery_wait', 'detail': details[status]})
         return StepResult('done', diagnostic={'detail': details[status]})
 
@@ -147,8 +151,8 @@ class ReadingContinuous:
         now = datetime.now(timezone.utc)
         try:
             self.discover(now)
-            if not self.gate(now):
-                self.removal_after = self.publisher.observe_removals(self.removal_after)
             self.actor.step(now=now)
+            if not self.gate(now):
+                self.removal_after = self.publisher.poll_removals(self.removal_after)
         except psycopg.Error as exc:
             raise LibraryError('Reading queue storage unavailable') from exc

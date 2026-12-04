@@ -341,6 +341,15 @@ class ReadingPublisher:
                     self.report_absence(absence)
             return page[-1] if len(page) == REMOVAL_AUDIT_PAGE else ''
 
+    def poll_removals(self, after: str) -> str:
+        from booksys_core.diagnostics import emit, exception_details
+
+        try:
+            return self.observe_removals(after)
+        except (LibraryError, OSError) as exc:
+            emit(service='library', stage='local', queue='reading', code='degraded', **exception_details(exc))
+            return after
+
     def confirm_removal(self, asset: str, expected_sha256: str, relative: str) -> None:
         target = self.root / target_path(relative)
         with lock(self.state / 'reading-copy.lock', blocking=False):
@@ -542,8 +551,8 @@ class ReadingPublisher:
                 self.clear_temporary(book)
                 raise LibraryError('Committed admission CBZ digest changed')
             self.guard()
-            self.directory(target.parent.parent, create=True)
-            self.directory(target.parent, create=True)
+            self.directory(target.parent.parent, create=not old)
+            self.directory(target.parent, create=not old)
             records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256,
                                       'target': relative, 'previous': old, 'pending': True}
             self.save(records)
@@ -603,6 +612,7 @@ class ReadingPilot:
     def __init__(self, catalog: Catalog, library: Path):
         self.catalog, self.library = catalog, library
         self.done: set[tuple[str, str, str]] = set()
+        self.after: tuple[str, str, str] | None = None
         self.removal_after = ''
 
     def step(self) -> str | None:
@@ -614,9 +624,12 @@ class ReadingPilot:
             raise LibraryError('Reading publication requires an exact allowlist')
         entries = [(entry['asset'], entry['sha256'], entry['target'])
                    for entry in allowlist(Path(setting))]
-        self.removal_after = publisher.observe_removals(self.removal_after)
         self.done.intersection_update(entries)
+        if self.after is not None and self.after in entries:
+            start = entries.index(self.after) + 1
+            entries = entries[start:] + entries[:start]
         remaining = [entry for entry in entries if entry not in self.done]
+        self.removal_after = publisher.poll_removals(self.removal_after)
         if not remaining:
             return None
         publisher.guard()
@@ -634,6 +647,7 @@ class ReadingPilot:
         if book.sha256 != expected_hash:
             raise LibraryError('Reading source differs from the approved CBZ hash')
         status = publisher.publish(book, target)
+        self.after = stamp
         if status not in ('missing', 'conflict'):
             self.done.add(stamp)
         return book.asset if status == 'verified' else None
