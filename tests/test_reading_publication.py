@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -133,6 +134,32 @@ class ReadingPublicationTests(unittest.TestCase):
             self.publisher.publish(update, target)
         self.assertEqual((self.root / target).read_bytes(), b'first')
 
+    def test_continuous_replaces_a_superseded_pending_revision_at_the_same_path(self) -> None:
+        from unittest.mock import patch
+
+        first = self.candidate()
+        relative = 'bd/Old series/T01 - The first.cbz'
+        self.publisher.publish(first, relative)
+
+        update = self.candidate(b'edited CBZ', title='New title')
+        target = self.root / relative
+        replace = os.replace
+
+        def interrupt_cutover(source: Path, destination: Path) -> None:
+            if destination == target:
+                raise OSError('interrupted before replacement')
+            replace(source, destination)
+
+        with patch('library.reading.os.replace', side_effect=interrupt_cutover):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.publisher.publish(update, relative)
+        self.assertEqual(target.read_bytes(), b'first')
+
+        newest = self.candidate(b'corrected again', title='Better title')
+        self.publisher.publish(newest, relative, allow_superseded=True)
+        self.assertEqual(target.read_bytes(), b'corrected again')
+        self.assertEqual(list(target.parent.glob('*.cbz')), [target])
+
     def test_mount_guard_pins_the_exact_writable_nfs_bind(self) -> None:
         from unittest.mock import patch
 
@@ -148,3 +175,131 @@ class ReadingPublicationTests(unittest.TestCase):
         with patch.object(Path, 'read_text', return_value=mountinfo.replace('rw,relatime', 'ro,relatime')):
             with self.assertRaisesRegex(LibraryError, 'expected writable NFS'):
                 require_reading_mount(mount, source)
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
+                     'Requires an isolated PostgreSQL fixture')
+class ContinuousReadingTests(unittest.TestCase):
+    def test_discovers_commits_after_cutover_and_an_update_at_the_same_path(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, original, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        def admit(title: str) -> None:
+            state = catalog.working_set('identify', {'assets': [asset_id]})
+            state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+                'family': 'BD', 'series': 'Old series', 'number': 4, 'title': title}}
+            catalog.save(state, expected=state['revision'])
+            # Intent time can precede cutover. The committed copy is stamped later.
+            with patch('library.admission.now', return_value='2026-01-01T00:00:00+00:00'):
+                admission = AdmissionPublisher(catalog, reception, library, isolated=True)
+                first = admission.publish_asset(asset_id)
+                self.assertEqual(admission.publish_asset(asset_id), first)
+
+        work = WorkItems(catalog.backend()._database)
+        self.addCleanup(work.close)
+        admit('Before cutover')
+        cutoff = datetime.now(timezone.utc)
+        work.add('reading', asset_id, input_rev='obsolete', method='reading-copy-v1:old-cutoff')
+        normal = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(normal.close)
+        normal.step()
+        self.assertEqual(list(reading.iterdir()), [])
+        self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
+
+        admit('After cutover')
+        restarted = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(restarted.close)
+        restarted.step()
+        target = reading / 'bd/Old series/T04 - After cutover.cbz'
+        self.assertTrue(target.is_file())
+        first = target.read_bytes()
+        original_bytes = original.read_bytes()
+
+        def unavailable() -> None:
+            raise OSError('Isolated reading storage unavailable')
+
+        with patch.object(publisher, 'check_mount', unavailable):
+            admit('Improved metadata')
+            work.add('copies', asset_id, input_rev='normal-copy-sha', method='copies')
+            copied = work.claim('copies', 'copies')
+            assert copied is not None
+            self.assertTrue(work.done(copied))
+            restarted_again = ReadingContinuous(catalog, library, publisher, cutoff)
+            self.addCleanup(restarted_again.close)
+            restarted_again.after = 'f' * 64  # The regular admission sweep has passed this asset.
+            restarted_again.step()
+        self.assertEqual(target.read_bytes(), first)
+        self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
+        restarted_again.step()
+        restarted_again.step()
+        self.assertNotEqual(target.read_bytes(), first)
+        self.assertEqual(list(target.parent.glob('*.cbz')), [target])
+        self.assertEqual(original.read_bytes(), original_bytes)
+
+    def test_external_only_admission_stays_outside_and_unmanaged_copy_is_visible(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, original, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        # The admission can read the same synthetic original through either source seam.
+        origin_id = catalog.get('assets', asset_id)['origins'][0]
+        state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
+        native_source = state['origins'][origin_id]['source']
+        state['origins'][origin_id]['source'] = 'external:' + str(original.relative_to(reception))
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'Comics', 'series': 'Archived series', 'number': 7, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        with patch('library.intake.EXTERNAL_ROOT', reception):
+            AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        archived = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(archived.close)
+        archived.step()
+        self.assertEqual(list(reading.iterdir()), [])
+
+        state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
+        state['origins'][origin_id]['source'] = native_source
+        state['assets'][asset_id]['work_result']['work']['title'] = 'Other title'
+        catalog.save(state, expected=state['revision'])
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        target = reading / 'comics/Archived series/T07 - Other title.cbz'
+        target.parent.mkdir(parents=True, mode=0o755)
+        target.parent.parent.chmod(0o755)
+        target.write_bytes(b'local collection')
+
+        native = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(native.close)
+        native.step()
+        work = WorkItems(catalog.backend()._database)
+        self.addCleanup(work.close)
+        self.assertEqual(work.counts('reading'), {'reading': {'waiting': 1}})
+        events = work.events('reading', asset_id)
+        self.assertIn('Unmanaged reading target already exists', events[0][3])
+        self.assertEqual(target.read_bytes(), b'local collection')

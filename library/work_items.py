@@ -190,7 +190,8 @@ class WorkItems:
         return 'superseded'
 
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
-              batch_phase: str = '', batch_members: list[str] | None = None) -> Item | None:
+              batch_phase: str = '', batch_members: list[str] | None = None,
+              item: str | None = None, method: str | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
@@ -207,6 +208,12 @@ class WorkItems:
                             "AND (%(collecting)s OR source NOT IN ('backfill','unresolved'))")
         parameters: dict[str, Any] = {'s': stage, 'n': at, 'l': self.lease_seconds_by_stage.get(stage, self.lease_seconds),
                                       'w': worker, 'recovery': worker}
+        if item is not None:
+            parameters['item'] = item
+            eligible = f"({eligible}) AND item=%(item)s"
+        if method is not None:
+            parameters['method'] = method
+            eligible = f"({eligible}) AND method=%(method)s"
         if stage == 'evidence' and batch_phase:
             parameters['members'] = batch_members or []
             if batch_phase == 'finished':

@@ -21,7 +21,7 @@ from library.work_items import Item, WorkItems, retry_delay
 # Poll unmet routing prerequisites hourly. Queue and intake evidence can change without a new submission revision.
 WAIT_BACKOFF = {'retirement_prerequisites': 600, 'native_package_unavailable': 300, 'routing_prerequisites': 3600}
 STAGE_OF = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
-            'copies': 'publication', 'routing': 'downloads', 'retirement': 'retirement'}
+            'copies': 'publication', 'reading': 'publication', 'routing': 'downloads', 'retirement': 'retirement'}
 MAPPED = {'network_budget_wait': 'provider_wait', 'network_authority_unavailable': 'missing_dependency',
           'storage_wait': 'storage_busy'}
 
@@ -39,8 +39,9 @@ class WorkActor:
                  ready: Callable[[Task, datetime], str] = lambda task, stamp: '',
                  gate: Callable[[datetime], str] = lambda stamp: '',
                  clock: Callable[[], datetime] | None = None,
-                 receipt: Callable[[Task], tuple[str, str] | StepResult] | None = None):
-        self.receipt = receipt
+                 receipt: Callable[[Task], tuple[str, str] | StepResult] | None = None,
+                 claim: Callable[[datetime], Item | None] | None = None):
+        self.receipt, self.claim = receipt, claim
         self.store, self.work, self.queue = store, work, queue
         self.execute, self.ready, self.gate, self.clock = execute, ready, gate, clock
         self.worker = queue
@@ -92,7 +93,9 @@ class WorkActor:
                         next_attempt=(now + timedelta(seconds=1)).astimezone(timezone.utc).isoformat())
             return closed
         stamp = self._now(now)
-        if self.queue == 'evidence':
+        if self.claim is not None:
+            item = self.claim(stamp)
+        elif self.queue == 'evidence':
             from library.evidence_stage import claim
 
             item = claim(self.store, self.work, self.worker, stamp)

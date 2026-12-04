@@ -369,7 +369,8 @@ class AdmissionPublisher(AdmissionRecovery):
                 or set(value.get('manifest', {})) != {'book.cbz', 'fiche.md'}):
             raise LibraryError('Invalid admission journal')
         self.target_path(value['target'])
-        return value
+        # The terminal transaction adds discovery metadata outside the copy result.
+        return {key: field for key, field in value.items() if key != 'committed_at'}
 
     def select_reader_copy(self, state: dict[str, Any], operation: dict[str, Any]) -> dict[str, Any] | None:
         key = operation['asset']
