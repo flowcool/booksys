@@ -32,12 +32,54 @@ Each file version keeps its own managed directory with `book.cbz` and `fiche.md`
 Use the Telegram index title and filename chapter from rule 13 of spec 0003.
 Keep missing metadata explicit. Preserve original files during later enrichment.
 
-When Booksys has enough evidence to classify a comic, publish its reading CBZ
-under the accepted family and series. Give it a clean issue filename and include
-the title when Booksys can verify it. Publish the reading copy once. Keep its
-asset and issue in the journal so later revisions cannot publish it again.
-Komga can update its catalogue and the reader-facing file after publication.
-Keep the original and the private Booksys admission. Infra owns Komga deployment.
+When Booksys has enough evidence to publish a reading CBZ, use the
+[reading naming rules](0003-work-identification-and-metadata.md#reading-names).
+Publish the reading copy once. Keep its asset and issue in the journal so later
+revisions cannot publish it again. Komga can update its catalogue and the
+reader-facing file after publication. Keep the original and the private Booksys
+admission. Infra owns Komga deployment.
+
+## Relocate existing reading copies once
+
+Before the first Komga scan, use an approved manifest to move the existing
+reading CBZs to the new paths. Komga has no installed catalogue or reading
+progress to migrate. This is a one-time operator action.
+
+- Reconcile the current reading tree with all publication receipts. Report
+  each file as a move, already at its intended path, or held with its reason.
+  Report unmanaged paths separately. Refresh the inventory at cutover.
+- Record the asset, issue reservation, source and destination, original CBZ
+  SHA-256 from the receipt, and current reader-facing file SHA-256 and size.
+  The current CBZ can contain operator edits. Move those bytes on the same
+  filesystem. Leave the original download, Booksys admission and original
+  receipt intact.
+- Hold missing, unmanaged, symlinked and ambiguous files. Check names against
+  the full current inventory, including held files and completed moves.
+  Compare names after Unicode normalization and case folding. An occupied
+  destination or a source and destination overlap requires an explicitly
+  verified staging plan for the same inodes, or stays held.
+- Exclude automatic reading publication during the move. Keep a durable
+  manifest and per-file recoverable state before changing any path. Use
+  filesystem operations that preserve an unexpected file. Read back the live
+  digest and size at the new path. Stop on drift or an uncertain move.
+- Record verified effective paths and any proven issue or run aliases outside
+  the publication receipts. The publisher uses that information to reserve
+  names and to place later issues in the same folder. It keeps existing
+  asset and issue reservations, including held entries. Resume publication
+  after the move or rollback is verified. Recovery may complete or reverse
+  an interrupted move using the same manifest. A rollback must also refuse
+  changed bytes and occupied paths.
+- Keep automatic private retirement bound to its original publication receipt,
+  private admission and reconstruction proof. A change to an effective path
+  does not alter that proof or cause retries, a new retirement or a recheck of
+  reader-facing bytes.
+
+Acceptance in isolation covers an edited CBZ, a collision with an unmanaged
+file, a case or Unicode collision, an interruption after moving bytes, and exact
+rollback. Verify original receipts byte-for-byte, stable retirement proof,
+continued publication of new issues, and zero republications of moved or held
+assets. Before cutover, account for every live file and reserve every approved
+destination. After cutover, verify the approved hashes, counts and effective paths.
 
 After a completed publication, the continuous copies worker automatically
 retires the private CBZ. It keeps the admission record, file hashes, fiche
