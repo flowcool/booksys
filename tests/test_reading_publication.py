@@ -141,6 +141,26 @@ class ReadingPublicationTests(unittest.TestCase):
                 book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
                 self.assertEqual(book.naming().target(), target)
 
+    def test_adult_conflict_is_held_unless_family_or_receipt_proves_adult(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading import describe_asset
+
+        catalogue = Mock()
+        path = 'telegram-archive/BD_X18/1_Book.cbz'
+        telegram = {'source': 'external:' + path, 'path': path,
+                    'telegram': {'channel': 1235693416, 'topic': None}}
+        conflict = {'adult': [True, False]}
+        catalogue.backend.return_value.get_many.return_value = {}
+        asset = {'work_result': {'status': 'identified', 'field_conflicts': conflict,
+                                 'work': {'family': 'Comics', 'series': 'Series', 'number': '1'}}}
+        with self.assertRaisesRegex(LibraryError, 'Adult classification conflict'):
+            describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+        catalogue.backend.return_value.get_many.return_value = {'origin': telegram}
+        book = describe_asset(catalogue, 'a' * 64, {**asset, 'origins': ['origin']},
+                              allow_integrals=False, proofs={})
+        self.assertEqual(book.naming().target(), 'adult/Series/Series v01.cbz')
+
     def test_exact_relocation_resumes_hardlink_and_preserves_receipts_and_edited_bytes(self) -> None:
         from dataclasses import asdict, replace
         from unittest.mock import patch
