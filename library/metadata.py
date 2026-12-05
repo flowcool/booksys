@@ -435,6 +435,9 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         asset['printed'] = printed_evidence(asset_id, barcode, [])
     _prepare_album(state, store, asset_id, providers, references, reception=reception)
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
+        from library.work_enrichment import refresh_series_family
+
+        refresh_series_family(asset, previous, providers)
         return state
     if asset['work_result']['status'] in ('review', 'no_match') and (code := _printed_code(asset)):
         from library.work_enrichment import enrich_printed_isbn_album
@@ -444,7 +447,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         response = providers.cached_bedetheque_isbn(code)
         add_assertions(asset, response)
         if response['status'] == 'ok' and not enrich_printed_isbn_album(
-                state, asset_id, code, response['candidate']):
+                state, asset_id, code, response['candidate'], providers):
             return state  # Keep the asset in review when its own labels conflict.
     from library.series_evidence import apply
 

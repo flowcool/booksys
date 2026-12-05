@@ -9,6 +9,17 @@ class FrenchMetadataTests(unittest.TestCase):
         body='<main><a href="/serie-1-BD-Geeks.html">Les Geeks</a><a href="/serie/index/s/2">Geeks Club</a></main>'
         self.assertEqual([r.reference_id for r in parse_series_search(body)],['1','2'])
 
+    def test_series_family_comes_from_the_labelled_origin(self) -> None:
+        from library.french_metadata import parse_series_family
+
+        for origin, family in (('Manga', 'Manga'), ('Franco-Belge', 'BD'),
+                               ('Comics', 'Comics'), ('Autre', None)):
+            with self.subTest(origin=origin):
+                body = ('<li title="Origine de la série">'
+                        f'<i class="fa-solid fa-torii-gate bdt-ori bdt-ori-2"></i> {origin}</li>')
+                self.assertEqual(parse_series_family(body), family)
+        self.assertIsNone(parse_series_family('<li>Manga</li>'))
+
     def test_album_keeps_roles_and_unknown_language_age_without_first_contributor_loss(self):
         body='''<html><h1><a href="/serie/index/s/7">Geeks</a></h1>
         <meta itemprop="name" content="Geeks - Album"><meta itemprop="alternativeheadline" content="Tome 4">

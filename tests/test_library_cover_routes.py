@@ -2,8 +2,9 @@
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from library.metadata import prepare_enrichment
 from library.work_enrichment import apply_bdnex_decision, enrich_work
@@ -98,7 +99,7 @@ class CoverRouteTests(unittest.TestCase):
         asset = state['assets'][key]
         asset['origins'] = ['o']
         state['origins']['o'] = {'sha256': key, 'path': 'Series T02.cbz'}
-        row.update(score=83, url='https://www.bedetheque.com/BD-Series-Number-2-123.html')
+        row.update(score=83, url='https://www.bedetheque.com/BD-Series-Number-2-123.html', family='BD')
         engine = Engine.__new__(Engine)
         engine.numbered = {}
         other = {**row, 'edition_ref': '124', 'url': 'https://www.bedetheque.com/BD-Other-124.html',
@@ -277,6 +278,39 @@ class CoverRouteTests(unittest.TestCase):
         self.assertEqual(metadata.due_at, at)
         self.assertNotEqual(metadata.input_revision, 'prior')
 
+    def test_identified_album_uses_series_origin_only_for_missing_family(self) -> None:
+        series_url = 'https://www.bedetheque.com/serie-42-BD-Series.html'
+        retrieved_at = '2026-12-05T00:00:00+00:00'
+        for existing, expected in ((None, 'BD'), ('Manga', 'Manga')):
+            with self.subTest(existing=existing):
+                state, row, providers = self.setup_route()  # type: ignore[no-untyped-call]
+                key = 'a' * 64
+                asset = state['assets'][key]
+                asset['origins'] = ['o']
+                state['origins']['o'] = {'sha256': key, 'path': 'Series T02 Informative Album.cbz'}
+                row['family'] = existing
+                pages = {
+                    'https://www.bedetheque.com/robots.txt': 'User-agent: *\nAllow: /',
+                    row['url']: f'<h1><a href="{series_url}">Series</a></h1>',
+                    series_url: '<li title="Origine de la série"><i class="bdt-ori"></i> Franco-Belge</li>',
+                }
+                requested = []
+
+                def get(url: str) -> dict[str, str]:
+                    requested.append(url)
+                    return {'status': 'ok', 'body': pages[url], 'retrieved_at': retrieved_at}
+
+                providers.get = get
+                enrich_work(state, key, providers, [row], discovery=False)
+                result = asset['work_result']
+                self.assertEqual(result['status'], 'identified')
+                self.assertEqual(result['work']['family'], expected)
+                self.assertEqual(series_url in requested, existing is None)
+                if existing is None:
+                    self.assertIn({'field': 'family', 'value': 'BD', 'source': 'bedetheque',
+                                   'url': series_url, 'retrieved_at': retrieved_at},
+                                  result['classification']['provenance'])
+
     def test_identified_asset_keeps_previous_evidence_after_method_bumps(self):
         from datetime import datetime, timezone
         from library.automatic import evidence_version
@@ -311,6 +345,54 @@ class CoverRouteTests(unittest.TestCase):
         completed = stages.execute(task, now=at)
         self.assertEqual(completed.prepared['assets'][key]['work_result'], previous)
         self.assertNotIn('metadata', [o.stage for o in completed.successors])
+
+    def test_metadata_refresh_adds_family_to_the_accepted_album(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from library.automatic import evidence_version
+        from library.business_stages import BusinessStages
+        from library.stage_model import StepResult, Task
+
+        state, row, providers = self.setup_route()  # type: ignore[no-untyped-call]
+        key = 'a' * 64
+        asset = state['assets'][key]
+        asset.update(status='validated', origins=['o'])
+        state['origins']['o'] = {'availability': 'validated'}
+        at = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        asset['stage_metadata'] = {'method': 'metadata-step-v12-printed-queries', 'outcome': 'done',
+                                  'evidence': evidence_version(asset), 'evaluation': 'previous',
+                                  'next_at': (at + timedelta(days=7)).isoformat()}
+        previous: dict[str, Any] = {
+            'status': 'identified', 'work': {'series': 'Series', 'number': '2', 'family': None},
+            'classification': {'family': None, 'genres': ['Adventure'], 'provenance': []},
+            'provenance': [{k: row[k] for k in ('source', 'url', 'edition_ref')}],
+            'evidence': {'asset': key, 'cover_confirmation': {'result': 'pass'}},
+        }
+        asset['work_result'] = deepcopy(previous)
+        series_url = 'https://www.bedetheque.com/serie-42-BD-Series.html'
+        pages = {
+            'https://www.bedetheque.com/robots.txt': 'User-agent: *\nAllow: /',
+            row['url']: f'<h1><a href="{series_url}">Series</a></h1>',
+            series_url: '<li title="Origine de la série">Franco-Belge</li>',
+        }
+        providers.get = lambda url: {'status': 'ok', 'body': pages[url], 'retrieved_at': at.isoformat()}
+        providers.bdnex = SimpleNamespace(match=lambda *a, **kw: self.fail('Must not query BDneX'))
+        snapshot = Mock()
+        snapshot.result_set.side_effect = lambda *a: deepcopy(state)
+        snapshot.prepare.side_effect = lambda s: s
+        stages = BusinessStages(snapshot, Path('/unused'), Path('/unused'), providers)
+
+        obligation, = [item for item in stages.obligations(state, key, now=at) if item.stage == 'metadata']
+        self.assertEqual(obligation.due_at, at)
+        self.assertNotEqual(obligation.input_revision, 'previous')
+        task = Task(obligation.key, 'metadata', key, obligation.input_revision, obligation.method, None, at.isoformat())
+        completed = stages.execute(task, now=at)
+        assert isinstance(completed, StepResult)
+        prepared: Any = completed.prepared
+        previous['work']['family'] = previous['classification']['family'] = 'BD'
+        previous['classification']['provenance'].append({'field': 'family', 'value': 'BD',
+            'source': 'bedetheque', 'url': series_url, 'retrieved_at': at.isoformat()})
+        self.assertEqual(prepared['assets'][key]['work_result'], previous)
+        self.assertNotIn('metadata', [item.stage for item in completed.successors])
 
     def test_candidate_only_hydration_and_plain_series_number(self):
         for hydrate in (True, False):

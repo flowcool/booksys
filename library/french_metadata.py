@@ -16,6 +16,7 @@ from library.primitives import LibraryError
 
 BASE = 'https://www.bedetheque.com'
 PARSER_VERSION = 'cbzforge-67823315-booksys-adapter-1'
+FAMILIES = {'Franco-Belge': 'BD', 'Manga': 'Manga', 'Comics': 'Comics'}
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,23 @@ def page_id(url: str, kind: str) -> str | None:
 
 def text(node: Any) -> str | None:
     return ' '.join(node.get_text(' ', strip=True).split()) or None if node else None
+
+
+def parse_series_family(body: str) -> str | None:
+    soup = BeautifulSoup(body, 'html.parser')
+    return FAMILIES.get(text(soup.select_one('li[title="Origine de la série"]')) or '')
+
+
+def parse_album_series_url(body: str) -> str | None:
+    soup = BeautifulSoup(body, 'html.parser')
+    link = soup.select_one('h1 a[href]')
+    if link is None:
+        return None
+    try:
+        url = reference_url(str(link['href']))
+        return url if page_id(url, 'series') else None
+    except (LibraryError, ValueError):
+        return None
 
 
 def parse_series_search(body: str) -> list[SeriesReference]:
@@ -173,8 +191,7 @@ def parse_album_page(body: str, url: str, retrieved_at: str) -> ReferenceCandida
     genre = value('meta[itemprop="genre"]', 'content')
     if genre:
         labels = [part.strip() for part in genre.split(' - ') if part.strip()]
-        families = {'Franco-Belge': 'BD', 'Manga': 'Manga', 'Comics': 'Comics'}
-        fields['family'] = families.get(labels[0]) if labels else None
+        fields['family'] = FAMILIES.get(labels[0]) if labels else None
         fields['genres'] = [part.strip() for label in (labels[1:] if fields['family'] else labels)
                             for part in label.split(',') if part.strip()]
         words = ''.join(char for char in unicodedata.normalize('NFKD', genre.casefold())

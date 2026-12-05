@@ -190,6 +190,10 @@ The running implementation is not evidence that this accepted change is delivere
     edition ISBN. Record the ISBN, album URL and edition ID in `printed-isbn-bedetheque-v1`.
     Keep the asset in review if identity evidence conflicts or its series label
     differs from the album series. This rule uses no cover check or network request.
+20. Series origin (Florent, 2026-12-05). If an accepted Bedetheque album has no family assertion,
+    read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
+    and Comics to Comics. Leave the family unknown for Autre or a missing value.
+    Record the series URL as the source. Keep the accepted identity when adding the family later.
 
 ## Metadata and provenance
 

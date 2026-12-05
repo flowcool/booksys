@@ -9,9 +9,12 @@ from library.asset_evidence import bind_evidence
 from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
 from library.bdnex import BDneXClient, family_lookup_for
 from library.bdnex_protocol import FamilyLookup
-from library.cover_confirmation import CoverSource, finalize
+from library.cover_confirmation import CoverSource, finalize, work_slug
 from library.primitives import LibraryError, now
-from library.french_metadata import BASE, clean_discovery_label, discover, parse_album_editions
+from library.french_metadata import (
+    BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_series_url,
+    parse_series_family, reference_url,
+)
 from library.french_source import ProviderPage, robots_allowed
 from library.names import METHOD as NAME_METHOD
 from library.work_identity import (
@@ -409,7 +412,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
 
 
 def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
-                               candidate: dict[str, Any]) -> bool:
+                              candidate: dict[str, Any], providers: Any) -> bool:
     """Apply the cached ISBN fallback after the existing album decisions."""
     asset = state['assets'][key]
     result = asset['work_result']
@@ -437,8 +440,54 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
                   field_conflicts={}, concordant_candidates=[candidate],
                   provenance=[{**provenance, 'method': PRINTED_ISBN_METHOD}])
     result.pop('source_status', None)
-    save_work_result(asset, result)
+    save_work_result(asset, result, providers)
     return True
+
+
+def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
+    """Find an accepted album reference when no family has been asserted."""
+    rows = result.get('concordant_candidates', [])
+    classification = result.get('classification', {})
+    if (result.get('status') != 'identified' or present(result['work'].get('family'))
+            or 'family' in asset.get('overrides', {}) or classification.get('family')
+            or 'family' in result.get('field_conflicts', {})
+            or 'family' in classification.get('field_conflicts', {})
+            or any(present(row.get('family')) for row in rows)):
+        return None
+    for row in rows or result.get('provenance', []):
+        if row.get('source') != 'bedetheque' or not row.get('url'):
+            continue
+        url = work_slug(row) if row.get('edition_record') else row['url']
+        try:
+            if url and page_id(url, 'album'):
+                return reference_url(url)
+        except (LibraryError, ValueError):
+            continue
+    return None
+
+
+def series_family_assertion(asset: dict[str, Any], result: dict[str, Any],
+                            providers: Any) -> dict[str, Any] | None:
+    if not callable(getattr(providers, 'get', None)) or not (album_url := series_family_album(asset, result)):
+        return None
+    source = FrenchSource(providers)
+    album = source.get(album_url)
+    if album.status != 'ok' or not (series_url := parse_album_series_url(album.body)):
+        return None
+    series = source.get(series_url)
+    if series.status != 'ok' or not (family := parse_series_family(series.body)):
+        return None
+    return {'field': 'family', 'value': family, 'source': 'bedetheque',
+            'url': series_url, 'retrieved_at': series.retrieved_at}
+
+
+def refresh_series_family(asset: dict[str, Any], result: dict[str, Any], providers: Any) -> None:
+    if assertion := series_family_assertion(asset, result, providers):
+        family = classify_work(result['work'], [assertion])
+        result['work']['family'] = family['family']
+        classification = result.setdefault('classification', {})
+        classification['family'] = family['family']
+        classification.setdefault('provenance', []).extend(family['provenance'])
 
 
 def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: Any = None,
@@ -481,6 +530,8 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
                 if row.get(field) is not None:
                     assertions.append({'field': field, 'value': row[field], 'source': row['source'],
                         'url': row['url'], 'retrieved_at': row.get('retrieved_at') or row.get('provenance', {}).get('retrieved_at')})
+        if assertion := series_family_assertion(asset, result, providers):
+            assertions.append(assertion)
         classification = classify_work(result['work'], assertions)
         result['classification'] = classification
         result['work'].update({k: classification[k] for k in ('family', 'genres', 'adult', 'recommended_age')})
