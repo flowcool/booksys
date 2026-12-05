@@ -301,19 +301,26 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(cache.bedetheque_album_urls('9782800159454'), set())
                 self.assertEqual(connection.call_count, 2)
 
-    def test_retaining_an_album_page_invalidates_the_isbn_index(self) -> None:
+    def test_retaining_an_album_page_updates_the_isbn_index_without_a_rescan(self) -> None:
         code = '9782800159454'
         first = 'https://www.bedetheque.com/BD-Example-1.html'
         second = 'https://www.bedetheque.com/BD-Example-2.html'
+        third = 'https://www.bedetheque.com/BD-Example-3.html'
         with (tempfile.TemporaryDirectory() as folder,
               patch('library.operational_state.monotonic', return_value=0)):
             directory = Path(folder)
             create_store(self, directory, empty())  # type: ignore[no-untyped-call]
             cache = ProviderCache(directory, 'fixture')
             cache.retain(first, {'status': 'ok', 'body': code})
-            self.assertEqual(cache.bedetheque_album_urls(code), {first})
-            cache.retain(second, {'status': 'ok', 'body': code})
-            self.assertEqual(cache.bedetheque_album_urls(code), {first, second})
+            cache.retain('https://www.bedetheque.com/BD-Never-Built.html', {'status': 'ok', 'body': code})
+            self.assertEqual(cache.bedetheque_album_urls(code), {first, 'https://www.bedetheque.com/BD-Never-Built.html'})
+            with patch.object(DeadlineConnection, 'execute', autospec=True,
+                              side_effect=DeadlineConnection.execute) as execute:
+                cache.retain(second, {'status': 'ok', 'body': '<input id="EAN" value="978 2 8001 5945 4">'})
+                cache.retain(third, {'status': 'unavailable', 'body': code})
+                urls = cache.bedetheque_album_urls(code)
+            self.assertEqual(urls, {first, second, 'https://www.bedetheque.com/BD-Never-Built.html'})
+            self.assertFalse([call for call in execute.call_args_list if 'FROM provider_cache' in call.args[1]])
 
     def test_cached_isbn_identifies_an_album_with_a_dotted_isbn10(self) -> None:
         url = 'https://www.bedetheque.com/album/index/i/1'

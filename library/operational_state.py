@@ -6,6 +6,7 @@ from typing import Any, Callable
 from dataclasses import dataclass
 import copy
 import logging
+import re
 from threading import Lock
 from time import monotonic
 from library.bibliographic import equivalent_isbn, isbn13
@@ -417,6 +418,14 @@ class RuntimeObservation:
             db.execute('INSERT INTO runtime_activation VALUES (%s,%s) ON CONFLICT(role) DO UPDATE SET payload=excluded.payload',(role,encode(value)))
 
 
+_SEPARATOR = '[[:space:].–−-]*'
+_ISBN_13 = f'9{_SEPARATOR}7{_SEPARATOR}[89](?:{_SEPARATOR}[0-9]){{10}}'
+_ISBN_10 = f'[0-9](?:{_SEPARATOR}[0-9]){{8}}{_SEPARATOR}[0-9Xx]'
+_ISBN_SQL_PATTERN = f'(?<![0-9])({_ISBN_13}|{_ISBN_10})(?![0-9Xx])'
+# Python equivalent of the SQL pattern, used to index a page retained after the index was built.
+_ISBN_PATTERN = re.compile(_ISBN_SQL_PATTERN.replace('[[:space:]', r'[\s'))
+
+
 class ProviderCache:
     def __init__(self, directory: Path, namespace: str):
         self._database=Database.configured(directory)
@@ -431,10 +440,7 @@ class ProviderCache:
             return set()
         with self._album_isbns_lock:
             if monotonic() >= self._album_isbns_expires:
-                separator = '[[:space:].–−-]*'
-                isbn_13 = f'9{separator}7{separator}[89](?:{separator}[0-9]){{10}}'
-                isbn_10 = f'[0-9](?:{separator}[0-9]){{8}}{separator}[0-9Xx]'
-                pattern = f'(?<![0-9])({isbn_13}|{isbn_10})(?![0-9Xx])'
+                pattern = _ISBN_SQL_PATTERN
                 index: dict[str, set[str]] = {}
                 try:
                     with self._database.connection(seconds=120) as db:
@@ -466,8 +472,14 @@ class ProviderCache:
         with self._database.connection(write=True) as db:
             db.execute('INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload',(self.namespace,url,encode(value)))
             sync(db,'provider_cache',(self.namespace,url),value)
-        if url.startswith(('https://www.bedetheque.com/BD-','https://www.bedetheque.com/album/index/i/')):
-            self._album_isbns_expires = float('-inf')  # a new album page can break ISBN uniqueness
+        body = value.get('body')
+        if (value.get('status') == 'ok' and isinstance(body, str)
+                and url.startswith(('https://www.bedetheque.com/BD-', 'https://www.bedetheque.com/album/index/i/'))):
+            with self._album_isbns_lock:
+                if self._album_isbns_expires != float('-inf'):  # never built: the first lookup builds it
+                    for match in _ISBN_PATTERN.finditer(body):
+                        if code := equivalent_isbn(match.group(1)):
+                            self._album_isbns.setdefault(code, set()).add(url)
 
 
 class NativeHistory:
