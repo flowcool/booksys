@@ -160,9 +160,11 @@ class ProviderTests(unittest.TestCase):
         code = '9782800159454'
         key = 'a' * 64
         first = 'https://www.bedetheque.com/BD-Example-1.html'
+        alias = 'https://www.bedetheque.com/album/index/i/1'
         second = 'https://www.bedetheque.com/BD-Example-2.html'
         own = ('<h1><a>Les Étoiles</a></h1><meta itemprop="name" content="Le départ">'
                '<meta itemprop="genre" content="Franco-Belge">'
+               '<meta itemprop="alternativeheadline" content="Tome 1">'
                '<input id="EAN" value="978-2-8001-5945-4">')
         related = ('<input id="EAN" value="9782800140964"><dl class="bdt-sheet--compact">'
                    '<dt>Identifiant</dt><dd>1</dd><dt>EAN/ISBN</dt><dd>9782800159454</dd></dl>')
@@ -172,21 +174,23 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(url.startswith(('https://catalogue.bnf.fr/', 'https://openlibrary.org/')), url)
             return 404, ''
 
-        for pages, filename, attempt, status in (
-                ({first: own}, None, 'ok', 'identified'),
-                ({first: own, second: related}, None, 'ok', 'identified'),
-                ({first: own, second: own}, None, 'ambiguous', 'review'),
-                ({second: related}, None, 'no_match', 'review'),
-                ({}, None, 'no_match', 'review'),
-                ({first: own}, 'Étoiles - T01.cbz', 'ok', 'identified'),
-                ({first: own}, 'Autre série - T01.cbz', 'ok', 'review')):
+        for pages, filename, embedded, attempt, status in (
+                ({first: own}, None, {}, 'ok', 'identified'),
+                ({first: own, alias: own, second: related}, None, {}, 'ok', 'identified'),
+                ({first: own, second: own}, None, {}, 'ambiguous', 'review'),
+                ({second: related}, None, {}, 'no_match', 'review'),
+                ({}, None, {}, 'no_match', 'review'),
+                ({first: own}, 'Étoiles - T01.cbz', {}, 'ok', 'identified'),
+                ({first: own}, 'Étoiles - T02.cbz', {}, 'ok', 'review'),
+                ({first: own}, 'Étoiles - T01.cbz', {'Number': '2'}, 'ok', 'review'),
+                ({first: own}, 'Autre série - T01.cbz', {}, 'ok', 'review'),
+                ({first: own}, None, {'Series': 'Fluide Glacial'}, None, 'review')):
             with self.subTest(pages=list(pages), filename=filename, attempt=attempt, status=status):
                 cache = Mock()
-                cache.bedetheque_album_urls.return_value = set(pages) | {
-                    'https://www.bedetheque.com/BD-Missing-3.html'}
                 responses = {url: {'status': 'ok', 'body': body, 'expires': 0,
                                    'retrieved_at': '2026-12-01T00:00:00+00:00'}
                              for url, body in pages.items()}
+                cache.bedetheque_album_pages.return_value = sorted(responses.items())
                 responses[policy] = {'status': 'unavailable', 'expires': float('inf')}
                 cache.get.side_effect = responses.get
                 with patch('library.operational_state.ProviderCache', return_value=cache), \
@@ -194,7 +198,7 @@ class ProviderTests(unittest.TestCase):
                      patch('library.bdnex.configured_client', return_value=None):
                     providers = Providers(Path('cache'), fetch=fetch, binary_fetch=self.fail, interval=0)
                 asset: dict[str, Any] = {
-                    'sha256': key, 'origins': ['o'] if filename else [],
+                    'sha256': key, 'origins': ['o'] if filename else [], 'embedded': embedded,
                     'printed': {'status': 'ok', 'asset': key, 'pages': [{'text': 'ISBN ' + code}]},
                 }
                 store = Mock()
@@ -202,8 +206,9 @@ class ProviderTests(unittest.TestCase):
                     'o': {'sha256': key, 'path': filename, 'source': 'fixture'}}}
                 result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']
                 self.assertEqual(result['status'], status)
-                recorded = [item for item in asset['source_attempts'] if item.get('source') == 'bedetheque']
-                self.assertEqual([(item['isbn'], item['status']) for item in recorded], [(code, attempt)])
+                recorded = [item for item in asset.get('source_attempts', []) if item.get('source') == 'bedetheque']
+                self.assertEqual([(item['isbn'], item['status']) for item in recorded],
+                                 [(code, attempt)] if attempt else [])
                 self.assertEqual([item['url'] for item in result['candidates']], [first] if attempt == 'ok' else [])
                 if status == 'identified':
                     self.assertEqual(result['work']['title'], 'Le départ')
@@ -212,11 +217,15 @@ class ProviderTests(unittest.TestCase):
                         'method': 'printed-isbn-bedetheque-v1', 'isbn': code, 'url': first, 'edition_ref': '1'})
                 elif attempt == 'ok':
                     self.assertEqual(result['reason'], 'Printed ISBN album contradicts asset labels')
+                elif attempt is None:
+                    self.assertEqual(result['reason_code'], 'periodical_issue_uncertain')
+                    cache.bedetheque_album_pages.assert_not_called()
 
-    def test_cached_isbn_index_normalizes_and_refreshes_album_urls(self) -> None:
+    def test_cached_isbn_uses_current_pages_in_its_namespace(self) -> None:
         code = '9782800159454'
         first = 'https://www.bedetheque.com/BD-Example-1.html'
-        second = 'https://www.bedetheque.com/BD-Example-2.html'
+        second = 'https://www.bedetheque.com/album/index/i/2'
+        third = 'https://www.bedetheque.com/BD-Example-3.html'
         record = {'status': 'ok', 'body': code}
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -225,14 +234,12 @@ class ProviderTests(unittest.TestCase):
             cache.retain(first, {**record, 'body': '<input id="EAN" value="978-2-8001-5945-4">'})
             cache.retain('https://www.bedetheque.com/serie-42.html', record)
             ProviderCache(directory, 'other').retain(second, record)
-            with patch('library.operational_state.monotonic', return_value=0) as clock:
-                self.assertEqual(cache.bedetheque_album_urls(code), {first})
-                cache.retain(second, {**record, 'body': f'{code} {code} 9782800159455'})
-                clock.return_value = 86399
-                self.assertEqual(cache.bedetheque_album_urls(code), {first})
-                clock.return_value = 86401
-                self.assertEqual(cache.bedetheque_album_urls(code), {first, second})
-                self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
+            self.assertEqual(set(dict(cache.bedetheque_album_pages(code))), {first})
+            other_writer = ProviderCache(directory, 'fixture')
+            other_writer.retain(second, {**record, 'body': '<input id="EAN" value="2-8001-5945-6">'})
+            other_writer.retain(third, {**record, 'body': '<input id="EAN" value="978 2 8001 5945 4">'})
+            self.assertEqual(set(dict(cache.bedetheque_album_pages(code))), {first, second, third})
+            self.assertEqual(cache.bedetheque_album_pages('9782800159455'), [])
 
     def test_malformed_edition_does_not_hide_later_discovery_candidates(self):
         import json

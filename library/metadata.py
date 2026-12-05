@@ -351,8 +351,7 @@ class Providers:
 
         attempt: dict[str, Any] = {'source': 'bedetheque', 'isbn': isbn, 'status': 'no_match',
                                    'retrieved_at': now()}
-        for url in sorted(self._cache.bedetheque_album_urls(isbn)):
-            page = self.get(url, cached_only=True)
+        for url, page in self._cache.bedetheque_album_pages(isbn):
             if page['status'] != 'ok':
                 continue
             try:
@@ -362,6 +361,8 @@ class Providers:
             if equivalent_isbn(album.fields['isbn'] or '') != isbn:
                 continue
             if 'candidate' in attempt:
+                if attempt['candidate']['edition_ref'] == album.reference_id:
+                    continue  # Both URL forms can name the same album page.
                 attempt.pop('candidate')
                 attempt['status'] = 'ambiguous'
                 break
@@ -445,7 +446,9 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
 
         refresh_series_metadata(asset, previous, providers)
         return state
-    if asset['work_result']['status'] in ('review', 'no_match') and (code := _printed_code(asset)):
+    if (asset['work_result']['status'] in ('review', 'no_match')
+            and asset['work_result'].get('reason_code') != 'periodical_issue_uncertain'
+            and (code := _printed_code(asset))):
         from library.work_enrichment import enrich_printed_isbn_album
 
         if asset['printed'].get('asset') != asset_id:
