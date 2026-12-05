@@ -249,10 +249,10 @@ class ProviderTests(unittest.TestCase):
                               side_effect=DeadlineConnection.execute) as execute:
                 self.assertEqual(cache.bedetheque_album_urls('9782800159454'), {first})
                 self.assertEqual(cache.bedetheque_album_urls('9782800140964'), {second})
-            scans = [call for call in execute.call_args_list if 'FROM provider_cache' in call.args[1]]
+            scans = [call for call in execute.call_args_list if 'regexp_matches' in call.args[1]]
             self.assertEqual(len(scans), 1)
 
-    def test_cached_isbn_refreshes_pages_in_its_namespace_after_24_hours(self) -> None:
+    def test_cached_isbn_sees_other_writers_at_once_and_rebuilds_after_24_hours(self) -> None:
         code = '9782800159454'
         first = 'https://www.bedetheque.com/BD-Example-1.html'
         second = 'https://www.bedetheque.com/album/index/i/2'
@@ -272,7 +272,11 @@ class ProviderTests(unittest.TestCase):
             other_writer.retain(second, {**record, 'body': '<input id="EAN" value="978 2 8001 5945 4">'})
             other_writer.retain(third, {**record, 'body': '<input id="EAN" value="978.2.8001.5945.4">'})
             clock.return_value = 86399
-            self.assertEqual(cache.bedetheque_album_urls(code), {first})
+            # Another writer's pages are found at once by the delta, without a full scan.
+            with patch.object(DeadlineConnection, 'execute', autospec=True,
+                              side_effect=DeadlineConnection.execute) as execute:
+                self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
+            self.assertFalse([call for call in execute.call_args_list if 'regexp_matches' in call.args[1]])
             clock.return_value = 86400
             self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
             self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
@@ -300,6 +304,38 @@ class ProviderTests(unittest.TestCase):
                     for _ in range(2):
                         label_hint_queries(asset, ['Label'], Path(folder))
                 self.assertEqual(request.call_count, calls)
+
+    def test_other_instance_page_with_the_same_isbn_makes_the_lookup_ambiguous_at_once(self) -> None:
+        code = '9782800159454'
+        first = 'https://www.bedetheque.com/BD-Example-1.html'
+        second = 'https://www.bedetheque.com/album/index/i/2'
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.operational_state.monotonic', return_value=0)):
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            one, two = ProviderCache(directory, 'fixture'), ProviderCache(directory, 'fixture')
+            one.retain(first, {'status': 'ok', 'body': code})
+            self.assertEqual(one.bedetheque_album_urls(code), {first})
+            two.retain(second, {'status': 'ok', 'body': code})
+            two.retain('https://www.bedetheque.com/BD-Unavailable.html', {'status': 'unavailable', 'body': code})
+            with patch.object(DeadlineConnection, 'execute', autospec=True,
+                              side_effect=DeadlineConnection.execute) as execute:
+                self.assertEqual(one.bedetheque_album_urls(code), {first, second})
+                self.assertEqual(one.bedetheque_album_urls(code), {first, second})
+            self.assertFalse([call for call in execute.call_args_list if 'regexp_matches' in call.args[1]])
+
+    def test_failed_delta_keeps_the_current_index(self) -> None:
+        code = '9782800159454'
+        first = 'https://www.bedetheque.com/BD-Example-1.html'
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.operational_state.monotonic', return_value=0)):
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            cache = ProviderCache(directory, 'fixture')
+            cache.retain(first, {'status': 'ok', 'body': code})
+            self.assertEqual(cache.bedetheque_album_urls(code), {first})
+            with patch.object(type(cache._database), 'connection', side_effect=RuntimeError('down')):
+                self.assertEqual(cache.bedetheque_album_urls(code), {first})
 
     def test_failed_isbn_scan_degrades_and_is_not_retried_at_once(self) -> None:
         with (tempfile.TemporaryDirectory() as folder,
@@ -334,7 +370,7 @@ class ProviderTests(unittest.TestCase):
                 cache.retain(third, {'status': 'unavailable', 'body': code})
                 urls = cache.bedetheque_album_urls(code)
             self.assertEqual(urls, {first, second, 'https://www.bedetheque.com/BD-Never-Built.html'})
-            self.assertFalse([call for call in execute.call_args_list if 'FROM provider_cache' in call.args[1]])
+            self.assertFalse([call for call in execute.call_args_list if 'regexp_matches' in call.args[1]])
 
     def test_cached_isbn_identifies_an_album_with_a_dotted_isbn10(self) -> None:
         url = 'https://www.bedetheque.com/album/index/i/1'
