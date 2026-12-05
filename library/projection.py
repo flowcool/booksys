@@ -18,7 +18,7 @@ def digest(value: str) -> str:
 def collection_identity(result: dict[str, Any]) -> str:
     if result.get('status') == 'series_identified':
         return 'series identified'
-    if result.get('status') in ('periodical', 'webtoon'):
+    if result.get('status') in ('periodical', 'webtoon', 'private'):
         return str(result['status'])
     return 'webtoon review' if result.get('collection') == 'webtoon' else ''
 

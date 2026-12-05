@@ -86,6 +86,13 @@ The running implementation is not evidence that this accepted change is delivere
     `Number` from file evidence. Two titles or two issue numbers keep the asset in
     review. Removal of a title from the list returns its assets to the normal
     identification queue. A later periodical source needs a new decision.
+    For files from BD_X18, add BD Penthouse Comix, La Poudre aux Rêves and
+    L’Immanquable Hors-série to the closed list. Require the title and one
+    issue number. Require a date or ISSN. Use evidence bound to the file.
+    Require a special-issue marker for L’Immanquable Hors-série.
+    Keep conflicting or missing evidence in
+    review. Publish under `periodicals/`. Set ComicInfo `AgeRating` to
+    `Adults Only 18+` on the reading copy.
 13. WEBTOONSVF chapters (operator decision, 25 November 2026). Apply this rule
     only when all origins of an asset are documents from Telegram channel
     `1288796629`. Use the `WEBTOONS_LISTS` index title from the manifest for
@@ -190,6 +197,8 @@ The running implementation is not evidence that this accepted change is delivere
     edition ISBN. Record the ISBN, album URL and edition ID in `printed-isbn-bedetheque-v1`.
     Keep the asset in review if identity evidence conflicts or its series label
     differs from the album series. This rule uses no cover check or network request.
+    When the metadata method changes, make held files with one valid printed
+    ISBN and no stored Bedetheque album reference due immediately.
 20. Series origin (Florent, 2026-12-05). If an accepted Bedetheque album has no family assertion,
     read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
     and Comics to Comics. Leave the family unknown for Autre or a missing value.
@@ -206,6 +215,20 @@ The running implementation is not evidence that this accepted change is delivere
     A Hors-série or special edition marker on the album excludes it from this rule.
     Read markers from saved album metadata, the accepted URL and the cached album heading.
     Apply the existing integral rules.
+23. BDneX query fallback (Florent, 2026-12-05). Start with the file label.
+    If BDneX returns no candidate, try the qualified printed series and its
+    number when present. Use the first two pages or an assertion bound to
+    the file. If there is still no candidate, try the stored Mistral hint
+    when its input digest matches. Record the query with the candidates.
+    Apply the same work and edition checks to every candidate.
+24. Private adult units (Florent, 2026-12-05). Use the private status for
+    chapters, extracts and image compilations from BD_X18. Record `chapter` or
+    `extract`. Require a clear marker on a file label or an opening page.
+    The page count can prove an extract when it is at most 40% of the count
+    of the exact album named by the file. Require at least 40 pages in the
+    album for this comparison. Keep uncertain cases in review. Retain the
+    private copy. Skip scheduled identification until the file evidence
+    changes. An explicit reference can also reopen the decision.
 
 ## Metadata and provenance
 

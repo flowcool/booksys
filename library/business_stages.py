@@ -8,7 +8,7 @@ from typing import Any
 
 from library.admission import AdmissionPublisher, eligible, projection
 from library.reader_selection import copies_signature
-from library.automatic import evidence_version, WEEK, METHOD
+from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
@@ -93,24 +93,40 @@ class BusinessStages:
         if not prior and legacy.get('method') == METHOD and legacy.get('evidence') == evidence:
             due = datetime.fromtimestamp(legacy.get('next_attempt', 0), timezone.utc)
             changed = False
-        method_changed = prior.get('method', METHODS['metadata']) != METHODS['metadata']
         recorded = asset.get('work_result', {})
+        status = recorded.get('status')
         webtoon = bool(webtoon_origins(state, key))
         webtoon_classified = recorded.get('collection') == 'webtoon'
+        method_changed = (has_valid_origin and not changed and prior.get('method') != METHODS['metadata']
+                          and identification_replay(state, key))
         metadata_due = has_valid_origin and ((changed or not webtoon_classified) if webtoon else (
-            recorded.get('status') != 'identified' and (changed or due <= now or method_changed)))
-        if not webtoon and recorded.get('status') == 'identified':
+            status != 'identified' and (changed or due <= now or method_changed)))
+        if not webtoon and status == 'private':
+            from library.asset_evidence import bind_evidence
+            from library.private_units import file_evidence_digest
+            from library.reading_adult import adult_origin
+
+            inputs = bind_evidence(state, key)
+            private_input = file_evidence_digest(asset, inputs)
+            adult = adult_origin({oid: state['origins'][oid] for oid in asset['origins']})
+            changed = not adult or private_input != recorded.get('private_evidence', {}).get('file_input')
+            metadata_due = has_valid_origin and changed
+        if not webtoon and status == 'identified':
             from library.work_enrichment import series_family_album
 
             # A classified copy can refresh catalogue fields even when its source file is unavailable.
-            method_changed = prior.get('method') != METHODS['metadata']
+            method_changed = prior.get('method') not in ('metadata-step-v15-series-origin', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, recorded))
         if metadata_due:
-            if method_changed and not changed:
+            if status == 'private' and not webtoon:
+                revision = digest({'evidence': evidence, 'file_input': private_input, 'adult': adult})
+            elif method_changed and not changed:
                 # A completed work item ignores a new due date for the same revision.
                 revision = digest({'evidence': evidence, 'evaluation': prior.get('evaluation', ''),
                                    'method': METHODS['metadata']})
+                if status != 'identified':
+                    revision = 'identification-replay:' + revision
             elif not changed and prior.get('outcome') in ('retry', 'defer') and prior.get('evaluation'):
                 revision = prior['evaluation']
             else:

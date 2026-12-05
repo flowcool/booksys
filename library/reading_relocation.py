@@ -210,7 +210,7 @@ class ReadingRelocation:
                 if row['pending']:
                     raise LibraryError('Publication receipt is pending')
                 if self.adult:
-                    if Path(current).parts[0] == ADULT_ROOT:
+                    if Path(current).parts[0] in (ADULT_ROOT, FAMILY_ROOTS['Periodical']):
                         if not has_adult_rating(source):
                             raise LibraryError('Adult reading CBZ has no exact adult rating')
                         unchanged.append(current)

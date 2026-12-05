@@ -39,6 +39,23 @@ class LibraryFunnelTests(unittest.TestCase):
         self.assertEqual(report['upstream']['sources']['www7.bookys-ebooks.com'], {'known': 7, 'done': 7})
         self.assertIn('| www7.bookys-ebooks.com | collection | 7 | 1 |', library_funnel.render(report))
 
+    def test_final_private_chapter_is_outside_unresolved_count(self) -> None:
+        state = self.catalog.read()
+        state['assets'][self.asset]['work_result'] = {'status': 'private', 'reason_code': 'chapter'}
+        self.catalog.save(state, expected=state['revision'])
+        report = library_funnel.measure_dsn(self.dsn_file, self.schema)
+        self.assertEqual(report['asset_totals']['private_chapter'], 1)
+        self.assertEqual(report['assets'][0]['private_chapter'], 1)
+        self.assertEqual(report['unresolved'], [])
+
+    def test_counts_the_current_identification_replay_revision(self) -> None:
+        work = WorkItems(self.catalog.backend()._database)
+        self.addCleanup(work.close)
+        work.add('metadata', self.asset, input_rev='identification-replay:evidence', method='metadata-test')
+        report = library_funnel.measure_dsn(self.dsn_file, self.schema)
+        self.assertEqual(report['asset_totals']['identification_replay'], 1)
+        self.assertEqual(report['assets'][0]['identification_replay'], 1)
+
     def test_counts_reading_outcomes_from_the_current_completion(self) -> None:
         store = self.catalog.backend()
         work = WorkItems(store._database)

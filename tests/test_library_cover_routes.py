@@ -257,8 +257,10 @@ class CoverRouteTests(unittest.TestCase):
         state, _, _ = self.setup_route()
         key = 'a'*64
         asset = state['assets'][key]
-        asset.update(status='validated', origins=['o'], work_result={'status': 'review'})
-        state['origins']['o'] = {'availability': 'validated'}
+        asset.update(status='validated', origins=['o'], work_result={'status': 'review'},
+                     printed={'status': 'ok', 'asset': key, 'pages': [
+                         {'page': 1, 'fields': {'series': 'Printed series', 'confidence': .9}}]})
+        state['origins']['o'] = {'availability': 'validated', 'sha256': key, 'path': 'Book.cbz'}
         at = datetime(2026, 11, 25, tzinfo=timezone.utc)
         asset['stage_metadata'] = {'method': 'metadata-step-v8', 'evidence': evidence_version(asset),
                                    'evaluation': 'prior', 'outcome': 'done',

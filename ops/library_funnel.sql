@@ -27,6 +27,10 @@ asset_fact AS MATERIALIZED (
   SELECT ar.id AS asset,
     coalesce(ad.status, 'none') AS admission,
     coalesce(ar.identity_status, 'unknown') AS identity,
+    ar.r #>> '{work_result,status}' AS work_status,
+    ar.r #>> '{work_result,reason_code}' AS reason_code,
+    EXISTS (SELECT 1 FROM work_items m WHERE m.stage = 'metadata' AND m.item = ar.id
+            AND m.input_rev LIKE 'identification-replay:%') AS identification_replay,
     coalesce(ar.r -> 'work_result' ->> 'reason', '(no work result)') AS reason,
     coalesce(ar.r -> 'work_result' -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
     jsonb_path_exists(ar.r, '$.barcode.codes[*].isbn') AS has_isbn,
@@ -69,6 +73,10 @@ asset_rows AS (
     count(*) FILTER (WHERE f.admission = 'periodical') AS periodical,
     count(*) FILTER (WHERE f.admission = 'webtoon') AS webtoon,
     count(*) FILTER (WHERE f.admission = 'none') AS no_admission,
+    count(*) FILTER (WHERE f.work_status = 'private' AND f.reason_code = 'chapter') AS private_chapter,
+    count(*) FILTER (WHERE f.work_status = 'private' AND f.reason_code = 'extract') AS private_extract,
+    count(*) FILTER (WHERE f.work_status = 'identified' AND f.reason_code = 'printed_isbn_match') AS printed_isbn_resolved,
+    count(*) FILTER (WHERE f.identification_replay) AS identification_replay,
     count(*) FILTER (WHERE f.reading_outcome = 'published') AS reading_published,
     count(*) FILTER (WHERE f.reading_outcome = 'already_published') AS reading_already_published,
     count(*) FILTER (WHERE f.reading_outcome = 'out_of_scope') AS reading_out_of_scope,
@@ -79,7 +87,7 @@ asset_rows AS (
 unresolved AS (
   SELECT DISTINCT s.source, f.*
   FROM asset_source s JOIN asset_fact f USING (asset)
-  WHERE f.admission IN ('holding', 'none')
+  WHERE f.admission IN ('holding', 'none') AND f.work_status IS DISTINCT FROM 'private'
 ),
 unresolved_rows AS (
   SELECT source, count(*) AS assets,
@@ -109,6 +117,10 @@ totals AS (
     count(*) FILTER (WHERE admission = 'periodical') AS periodical,
     count(*) FILTER (WHERE admission = 'webtoon') AS webtoon,
     count(*) FILTER (WHERE admission = 'none') AS no_admission,
+    count(*) FILTER (WHERE work_status = 'private' AND reason_code = 'chapter') AS private_chapter,
+    count(*) FILTER (WHERE work_status = 'private' AND reason_code = 'extract') AS private_extract,
+    count(*) FILTER (WHERE work_status = 'identified' AND reason_code = 'printed_isbn_match') AS printed_isbn_resolved,
+    count(*) FILTER (WHERE identification_replay) AS identification_replay,
     count(*) FILTER (WHERE reading_outcome = 'published') AS reading_published,
     count(*) FILTER (WHERE reading_outcome = 'already_published') AS reading_already_published,
     count(*) FILTER (WHERE reading_outcome = 'out_of_scope') AS reading_out_of_scope,

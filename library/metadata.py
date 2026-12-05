@@ -376,16 +376,6 @@ def add_assertions(asset: dict[str, Any], response: dict[str, Any]) -> None:
     asset['source_attempts'] = asset['source_attempts'][-50:]
 
 
-def _printed_code(asset: dict[str, Any]) -> str | None:
-    from library.printed_model import printed_isbns
-
-    printed = asset.get('printed')
-    if not printed or printed.get('status') != 'ok':
-        return None
-    codes, invalid = printed_isbns(printed)
-    return next(iter(codes)) if len(codes) == 1 and not invalid else None
-
-
 def _corroborated_heading_candidates(state: dict[str, Any], asset_id: str,
                                      candidates: list[dict[str, Any]], providers: Providers) -> list[dict[str, Any]]:
     from library.asset_evidence import bind_evidence
@@ -434,6 +424,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     from library.evidence_stage import accepted_identity, current_barcode
     from library.file_evidence import label_hint_queries, printed_evidence
     from library.origins import resolve_asset
+    from library.printed_model import single_printed_isbn
     from library.work_enrichment import enrich_work
 
     accepted = accepted_identity(asset)
@@ -442,18 +433,17 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         asset['printed'] = printed_evidence(asset_id, barcode, [])
     cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
     _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
+    result = asset['work_result']
+    if result['status'] in ('private', 'periodical') or result.get('reason_code') == 'periodical_issue_uncertain':
+        return state
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
         from library.work_enrichment import refresh_series_metadata
 
         refresh_series_metadata(asset, previous, providers)
         return state
-    if (asset['work_result']['status'] in ('review', 'no_match')
-            and asset['work_result'].get('reason_code') != 'periodical_issue_uncertain'
-            and (code := _printed_code(asset))):
+    if result['status'] in ('review', 'no_match') and (code := single_printed_isbn(asset)):
         from library.work_enrichment import enrich_printed_isbn_album
 
-        if asset['printed'].get('asset') != asset_id:
-            raise LibraryError('Printed assertions are not bound to this asset')
         response = providers.cached_bedetheque_isbn(code)
         add_assertions(asset, response)
         if response['status'] == 'ok' and not enrich_printed_isbn_album(
@@ -465,7 +455,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     result = asset['work_result']
     if (not accepted and result['status'] in ('review', 'no_match')
             and result.get('collection') != 'webtoon'
-            and result.get('reason_code') not in ('periodical_issue_uncertain', 'series_proof_conflict')
+            and result.get('reason_code') != 'series_proof_conflict'
             and isinstance(directory := getattr(store, 'directory', None), Path)):
         def verify_inputs() -> None:
             if isinstance(state, WorkingState) and state.conflict is not None:
@@ -491,14 +481,29 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     if not references and asset.get('work_result', {}).get('status') == 'identified':
         return state
     from library.asset_evidence import bind_evidence
-    from library.periodicals import periodical_result
+    from library.periodicals import adult_periodical_result, periodical_result
+    from library.printed_model import single_printed_isbn
+    from library.private_units import STATUS as PRIVATE, file_evidence_digest, private_result
+    from library.reading_adult import adult_origin
     evidence = bind_evidence(state, asset_id)
     periodical = periodical_result(evidence)
     if periodical is not None:
         asset['work_result'] = periodical
         return state
+    previous = asset.get('work_result', {})
+    adult = adult_origin({oid: state['origins'][oid] for oid in asset.get('origins', [])})
+    if not references and adult and previous.get('status') != 'series_identified':
+        if (previous.get('status') == PRIVATE and previous.get('private_evidence', {}).get('file_input')
+                == file_evidence_digest(asset, evidence)):
+            return state
+        exclusive = private_result(asset, evidence, lambda url, **kw: providers.get(url, **kw))
+        if exclusive is None:
+            exclusive = adult_periodical_result(asset, evidence)
+        if exclusive is not None:
+            asset['work_result'] = exclusive
+            return state
     from library.author_title import existing_title_anchor, title_queries
-    from library.bdnex import identity_for, inputs_for
+    from library.bdnex import identity_for, inputs_for, match_with_fallbacks
     from library.bdnex_protocol import digest
     from library.work_enrichment import apply_bdnex_decision, enrich_author_title, enrich_work, exact_bdnex_reference
     local_candidates = []
@@ -538,16 +543,16 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
         local_candidates = asset['work_result']['candidates']
     if client is not None and asset.get('work_result', {}).get('status') != 'identified':
         if inputs:
-            response = client.match(asset_id, inputs, identity=identity)
+            response = match_with_fallbacks(client, asset_id, asset, evidence, inputs, identity)
+            if 'decision' in response:
+                response = {**response, 'decision_input': decision_input}
+            asset['bdnex'] = response
             if titles:
                 unanchored = response['status'] == 'ok' and not existing_title_anchor(evidence, response['candidates'])
                 if label_titles and unanchored:
                     enrich_author_title(asset, evidence, providers, client, titles, cover_source)
                     return state
                 title_fallback = title_fallback and unanchored
-            if 'decision' in response:
-                response = {**response, 'decision_input': decision_input}
-            asset['bdnex'] = response
             if response['status'] == 'ok':
                 if not references and apply_bdnex_decision(state, asset_id, providers, response, cover_source=cover_source):
                     return state
@@ -596,7 +601,7 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
             if isinstance(hint, dict) and isinstance(hint.get('title'), str) and hint['title'].strip():
                 title, hint_source = hint['title'], source
                 break
-    printed_code = _printed_code(asset)
+    printed_code = single_printed_isbn(asset)
     hint = discovery_hint(title, embedded) if title and not printed_code else {}
     if hint.get('title'):
         asset['discovery_hint'] = {**hint, 'raw_title': title, 'source': hint_source, 'validation': 'discovery_only'}

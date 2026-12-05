@@ -69,6 +69,8 @@ def operator_reason(value: Any) -> str:
         'LibraryError: Nested container or unauthorized archive content': 'Archive imbriquée ou contenu non autorisé.',
         'LibraryError: Active PDF content or attachment': 'PDF avec contenu actif ou pièce jointe : traitement refusé.',
         'Metadata not attempted': 'Métadonnées à examiner lors d’un prochain cycle.',
+        'Private chapter': 'Chapitre conservé en privé.',
+        'Private extract': 'Extrait conservé en privé.',
     }
     return messages.get(reason, reason)
 
@@ -82,6 +84,8 @@ def terminal_transfer(status: Any) -> tuple[str, str] | None:
 
 
 def reader_publication(asset: dict[str, Any]) -> tuple[str, str]:
+    if asset.get('work_result', {}).get('status') == 'private':
+        return 'Privé', ''
     admission = asset.get('admission', {})
     selection = asset.get('reader_selection', {})
     publication = {'periodical': 'Périodiques', 'classified': 'classified', 'webtoon': 'webtoon',

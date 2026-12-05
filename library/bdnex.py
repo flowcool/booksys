@@ -90,6 +90,7 @@ class BDneXClient:
             return result
 
         fallback = self._match(asset, variants, identity)
+        fallback['query_paths'] = [item['path'] for item in variants]
         receipt = {'original_request': result['request']}
         if 'match_counts' in result:
             receipt['original_match_counts'] = result['match_counts']
@@ -196,6 +197,81 @@ def inputs_for(state: dict[str, Any], key: str) -> list[dict[str, Any]]:
             if item not in inputs:
                 inputs.append(item)
     return inputs[:3]
+
+
+def printed_series_queries(asset: dict[str, Any], key: str) -> list[str]:
+    from library.file_evidence import qualified_opening_readings
+
+    queries = [_series_query(page['fields'].get('series'), page['fields'].get('volume_number'))
+               for page in qualified_opening_readings(asset)]
+    if any(queries):
+        return list(dict.fromkeys(filter(None, queries)))
+    # Earlier methods may have kept a printed assertion but no structured page.
+    provenance = asset.get('work_result', {}).get('evidence', {}).get('provenance', {})
+    fields = {}
+    for field in ('series', 'number'):
+        values = {row['value'] for row in provenance.get(field, [])
+                  if row.get('source') == 'printed:' + key and row.get('scope') == 'asset'
+                  and isinstance(row.get('value'), str) and row['value'].strip()}
+        if len(values) > 1:
+            return []
+        if values:
+            fields[field] = values.pop()
+    query = _series_query(fields.get('series'), fields.get('number'))
+    return [query] if query else []
+
+
+def _series_query(series: Any, number: Any) -> str:
+    if not isinstance(series, str) or not series.strip():
+        return ''
+    if not number:
+        return series.strip()
+    if isinstance(number, str) and re.fullmatch(r'[0-9]{1,4}', number.strip()):
+        return f'{series.strip()} - T{int(number)}'
+    return ''
+
+
+def match_with_fallbacks(client: BDneXClient, key: str, asset: dict[str, Any],
+                         evidence: dict[str, Any], inputs: list[dict[str, Any]],
+                         identity: dict[str, list[str]]) -> dict[str, Any]:
+    """Keep the original identity hints and stop on the first candidate or provider failure."""
+    from library.file_evidence import stored_label_hint
+
+    def match(kind: str, names: list[dict[str, Any]]) -> dict[str, Any]:
+        result = client.match(key, names, identity=identity)
+        if result['status'] != 'ok' or not result['candidates']:
+            return result
+        # A scan-prefix retry can send a subset with a different spelling.
+        used = result.get('query_paths', [item['path'] for item in names])
+        receipt = {'query_kind': kind, 'query_paths': used}
+        candidates = [{**row, 'provenance': {**row.get('provenance', {}), **receipt}}
+                      for row in result['candidates']]
+        return {**result, **receipt, 'candidates': candidates}
+
+    response = match('label', inputs)
+    seen = {PurePosixPath(item['path']).name for item in inputs}
+    for kind in ('printed_series_number', 'stored_label_hint'):
+        if response['status'] != 'ok' or response['candidates']:
+            break
+        if kind == 'printed_series_number':
+            queries = printed_series_queries(asset, key)
+        else:
+            fields = stored_label_hint(asset, evidence['labels']).get('fields') or {}
+            title = fields.get('title')
+            queries = [_series_query(fields.get('series'), fields.get('number'))
+                       or (title if isinstance(title, str) else '')]
+        paths = []
+        for value in queries:
+            if not isinstance(value, str):
+                continue
+            name = ' '.join(re.sub(r'[/\\\x00-\x1f\x7f]', ' ', value).split())
+            path = name[:1000] + '.cbz'
+            if name not in ('', '.', '..') and path not in seen:
+                paths.append({'path': path, 'embedded': inputs[0]['embedded']})
+                seen.add(path)
+        if paths:
+            response = match(kind, paths[:3])
+    return response
 
 
 def bookys_heading_input(state: dict[str, Any], key: str, original: dict[str, Any]) -> dict[str, Any] | None:
