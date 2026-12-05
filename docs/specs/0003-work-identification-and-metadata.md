@@ -194,6 +194,11 @@ The running implementation is not evidence that this accepted change is delivere
     read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
     and Comics to Comics. Leave the family unknown for Autre or a missing value.
     Record the series URL as the source. Keep the accepted identity when adding the family later.
+21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved, ask Mistral
+    for one hint from up to three labels. Store the hint, model, input digest and usage.
+    Use method `label-hint-mistral-v1`. Reuse the hint when the method and input digest match.
+    Search for the series. Search for the series with its number if the hint has a number.
+    Apply the existing identity checks. Keep the existing page readings.
 
 ## Metadata and provenance
 

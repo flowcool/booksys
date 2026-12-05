@@ -268,36 +268,43 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 extra: list[dict[str, Any]] | None = None, *, discovery: bool = True,
                 hydrate: bool = False, exact_page_attempts: list[dict[str, str]] | None = None,
                 bdnex_decision: dict[str, Any] | None = None,
-                cover_source: CoverSource | None = None) -> None:
+                cover_source: CoverSource | None = None, fallback_queries: list[str] | None = None) -> None:
     asset = state['assets'][key]
     evidence = bind_evidence(state, key)
     lookup = family_lookup_for(providers)
     family_lookup = cache(lookup) if lookup is not None else None
+    prior = asset['work_result'] if fallback_queries is not None else {}
+    attempts = list(prior.get('attempts', []))
     queries: list[str] = []
-    # Structured fields are preferred. Unstructured labels only locate references.
-    for field in ('series', 'title'):
-        values = evidence.get('provenance', {}).get(field, [])
-        queries.extend(clean_discovery_label(str(value['value']))[0] for value in values)
-    # Labels without qualified structured identity cannot establish concordance.
-    # Avoid spending public requests until there is a usable anchor.
-    queries = list(dict.fromkeys(filter(None, queries)))[:2]
-    if not queries and (asset.get('printed') or {}).get('status') == 'ok':
-        from library.file_evidence import discovery_lines
+    if fallback_queries is None:
+        # Structured fields are preferred. Unstructured labels only locate references.
+        for field in ('series', 'title'):
+            values = evidence.get('provenance', {}).get(field, [])
+            queries.extend(clean_discovery_label(str(value['value']))[0] for value in values)
+        # Labels without qualified structured identity cannot establish concordance.
+        # Avoid spending public requests until there is a usable anchor.
+        queries = list(dict.fromkeys(filter(None, queries)))[:2]
+        if not queries and (asset.get('printed') or {}).get('status') == 'ok':
+            from library.file_evidence import discovery_lines
 
-        labels = (clean_discovery_label(label)[0] for label in evidence['labels'] + evidence['discovery_queries'])
-        queries = discovery_lines(asset) or list(dict.fromkeys(filter(None, labels)))[:2]
+            labels = (clean_discovery_label(label)[0] for label in evidence['labels'] + evidence['discovery_queries'])
+            queries = discovery_lines(asset) or list(dict.fromkeys(filter(None, labels)))[:2]
+    else:
+        tried = {attempt.get('query') for attempt in attempts}
+        queries = [line for line in fallback_queries if line not in tried]
+        if not queries:
+            return
     # The complete reference list is identical within a cycle for the same query.
     discovery_cache = getattr(providers, '_french_discovery', None)
     if discovery_cache is None:
         discovery_cache = {}
         providers._french_discovery = discovery_cache
-    candidates: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = list(prior.get('candidates', []))
     event_start = len(getattr(providers, 'events', []))
-    attempts = []
     if exact_page_attempts is None:
-        exact_page_attempts = []
+        exact_page_attempts = list(prior.get('exact_page_attempts', []))
     source = FrenchSource(providers)
-    truncated = False
+    truncated = prior.get('evidence', {}).get('discovery_truncated', False)
     # Local index rows carry identity only. Enrich the concordant exact pages
     # before returning, without another series search. An outage leaves fields
     # unknown and records the existing provider retry event.
@@ -393,12 +400,17 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
             attempts.append({'status': 'unexpected_response', 'reason': str(exc)})
             truncated = True
     candidates = list({(row.get('source'), row.get('edition_ref')): row for row in candidates}.values())
+    if prior and candidates == prior.get('candidates', []):
+        prior['attempts'] = attempts
+        return
     evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
     evidence['discovery_truncated'] = truncated
     result = evaluate_work(evidence, candidates, family_lookup=family_lookup)
     result['attempts'] = attempts
     result['exact_page_attempts'] = exact_page_attempts
     result['evidence'] = evidence
+    if bdnex_decision is None:
+        bdnex_decision = prior.get('bdnex_decision')
     if bdnex_decision is not None:
         result['bdnex_decision'] = bdnex_decision
     result['updated_at'] = now()

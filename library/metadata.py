@@ -15,13 +15,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from library.catalog import Catalog
 from library.french_metadata import clean_discovery_label
-from library.primitives import LibraryError, now, lock
+from library.primitives import LibraryError, WorkingState, now, lock
 
 from booksys_core.network_admission import RollingBudget
 from library.cover_transport import fetch_binary
 
 if TYPE_CHECKING:
     from library.bdnex import BDneXClient
+    from library.cover_confirmation import CoverSource
 
 PROVIDER_BUDGET: ContextVar[RollingBudget | None] = ContextVar('current_provider_budget', default=None)
 
@@ -427,13 +428,18 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     state = store.result_set('identify', {'assets': [asset_id]})
     asset = state['assets'][asset_id]
     previous = asset.get('work_result', {})
-    from library.evidence_stage import current_barcode
-    from library.file_evidence import printed_evidence
+    from library.asset_evidence import bind_evidence
+    from library.evidence_stage import accepted_identity, current_barcode
+    from library.file_evidence import label_hint_queries, printed_evidence
+    from library.origins import resolve_asset
+    from library.work_enrichment import enrich_work
 
+    accepted = accepted_identity(asset)
     barcode = current_barcode(asset, asset_id)
     if barcode.get('codes') and not asset.get('printed'):
         asset['printed'] = printed_evidence(asset_id, barcode, [])
-    _prepare_album(state, store, asset_id, providers, references, reception=reception)
+    cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
+    _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
         from library.work_enrichment import refresh_series_family
 
@@ -452,11 +458,22 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     from library.series_evidence import apply
 
     apply(state, asset_id, providers, previous=previous)
+    result = asset['work_result']
+    if (not accepted and result['status'] in ('review', 'no_match')
+            and result.get('reason_code') != 'series_proof_conflict'):
+        def verify_inputs() -> None:
+            if isinstance(state, WorkingState) and state.conflict is not None:
+                store.verify_result(state.conflict)
+
+        labels = bind_evidence(state, asset_id)['labels']
+        queries = label_hint_queries(asset, labels, store.directory, before_request=verify_inputs)
+        if queries:
+            enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
     return state
 
 
-def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, providers: Providers,
-                   references: list[tuple[str, str]], *, reception: Path | None) -> dict[str, Any]:
+def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
+                   references: list[tuple[str, str]], *, cover_source: CoverSource | None) -> dict[str, Any]:
     asset = state['assets'][asset_id]
     from library.webtoons import webtoon_result
     webtoon = webtoon_result(state, asset_id)
@@ -474,8 +491,6 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
     if periodical is not None:
         asset['work_result'] = periodical
         return state
-    from library.origins import resolve_asset
-    cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
     from library.author_title import existing_title_anchor, title_queries
     from library.bdnex import identity_for, inputs_for
     from library.bdnex_protocol import digest
