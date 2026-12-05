@@ -17,13 +17,14 @@ import yaml
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
-from library.french_metadata import has_one_shot_proof
+from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
-from library.operational_state import CopyOperations
+from library.operational_state import CopyOperations, ProviderCache
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.readers import sha256
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
+from library.work_enrichment import accepted_bedetheque_albums
 from library.work_identity import normalized
 
 
@@ -32,6 +33,8 @@ COMIC_FAMILIES = ('BD', 'Manga', 'Comics')
 COMIC_STATUSES = ('identified', 'series_identified')
 IDENTITY_CONFLICTS = frozenset(('family', 'series', 'number', 'integral'))
 UNCONFIRMED_FAMILY_OR_QUALIFIERS = 'Reading family or qualifiers are unconfirmed'
+UNCONFIRMED_SERIES = 'Reading series is unconfirmed'
+UNCONFIRMED_NUMBER = 'Reading issue number is missing or ambiguous'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
@@ -249,26 +252,20 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise LibraryError('Reading publication requires a classified issue without a conflict')
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise LibraryError('Current metadata does not match the committed admission')
+    if book.naming().kind == 'one-shot':
+        albums = set(accepted_bedetheque_albums(asset['work_result']))
+        if albums:
+            cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
+            for url in albums:
+                page = cache.get(url)
+                if page and page.get('status') == 'ok' and parse_album_special(page.get('body', '')):
+                    raise LibraryError('Special edition is not a reading one-shot')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
     source = admission_path(library, admission['target']) / 'book.cbz'
     artifact = admission['manifest'].get('book.cbz', '')
     if not HASH.fullmatch(artifact) or source.is_symlink() or not source.is_file():
         raise LibraryError('Committed reading CBZ is missing or invalid')
     return replace(book, sha256=artifact, source=source)
-
-
-def has_bedetheque_album(work: dict[str, Any]) -> bool:
-    from library.french_metadata import page_id
-
-    for row in work.get('provenance', []):
-        if not isinstance(row, dict) or row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
-            continue
-        try:
-            if page_id(row['url'], 'album'):
-                return True
-        except (LibraryError, ValueError):
-            continue
-    return False
 
 
 def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
@@ -308,18 +305,25 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                   and all(isinstance(row, dict) and not row.get('series') and not row.get('edition_number')
                           and normalized(row.get('title'), 'title') == normalized(title, 'title')
                           for row in supporting))
-    standalone_fields = (bool(title) and not integral and raw_number in ('', None)
-                         and (not series or normalized(series, 'series') == normalized(title, 'title'))
-                         and set(proof) <= {'reference', 'standalone'})
-    catalogue_one_shot = (allow_catalogue_one_shots and status == 'identified' and standalone_fields
-                          and has_one_shot_proof(work) and has_bedetheque_album(work))
+    unnumbered = not integral and raw_number in ('', None) and set(proof) <= {'reference', 'standalone'}
+    standalone_fields = (bool(title) and unnumbered
+                         and (not series or normalized(series, 'series') == normalized(title, 'title')))
+    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and unnumbered else ()
+    catalogue_title = (title or series) if 'title' not in conflicts else ''
+    catalogue_one_shot = allow_catalogue_one_shots and bool(albums and catalogue_title.strip())
     if proof.get('standalone') or standalone or catalogue_one_shot:
-        if not standalone_fields or (status != 'identified' and not standalone):
+        if not catalogue_one_shot and (not standalone_fields or (status != 'identified' and not standalone)):
             raise LibraryError('Standalone proof contradicts the accepted work')
+        if (any(special_album_url(url) for url in albums)
+                or any(row.get('source') == 'bedetheque' and row.get('special_edition') is True
+                       for row in work.get('concordant_candidates', []))):
+            raise LibraryError('Special edition is not a reading one-shot')
+        if catalogue_one_shot:
+            title = catalogue_title
         return Candidate(asset_id, '', Path(), family, series, '', title,
                          name=ReadingName(family, title=title, kind='one-shot'))
     if not normalized(series, 'series'):
-        raise LibraryError('Reading series is unconfirmed')
+        raise LibraryError(UNCONFIRMED_SERIES)
     if status != 'identified':
         title = ''
     issue = ''
@@ -333,7 +337,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
     else:
         if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
-            raise LibraryError('Reading issue number is missing or ambiguous')
+            raise LibraryError(UNCONFIRMED_NUMBER)
         issue = normalized(raw_number, 'number')
         if status == 'periodical':
             name = ReadingName(family, series, issue=issue, month=proof.get('month', ''), kind='periodical')

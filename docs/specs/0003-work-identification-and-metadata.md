@@ -199,13 +199,13 @@ The running implementation is not evidence that this accepted change is delivere
     Use method `label-hint-mistral-v1`. Reuse the hint when the method and input digest match.
     Search for the series. Search for the series with its number if the hint has a number.
     Apply the existing identity checks. Keep the existing page readings.
-22. Catalogue one-shot proof. For an identified work with no number and a series that is empty
-    or matches the title, check the accepted Bedetheque album page and its linked series page.
-    The album tome field must be empty. The series page must confirm one ordinary tome and
-    list the selected album as that tome. A special edition or Hors-série gives no proof.
-    Store the album and series references with method `bedetheque-one-shot-v1`.
-    On upgrade, check accepted candidates that lack proof. Continuous reading requires the
-    stored proof for catalogue one-shots.
+22. Catalogue one-shots (Florent, 5 December 2026). Continuous reading publishes an identified
+    work with an accepted Bedetheque album and no number as `<family>/_oneshots/<title>.cbz`.
+    Use the accepted series name when the title is absent and has no conflict.
+    The accepted album is sufficient. Series-page confirmation is optional.
+    A Hors-série or special edition marker on the album excludes it from this rule.
+    Read markers from saved album metadata, the accepted URL and the cached album heading.
+    Apply the existing integral rules.
 
 ## Metadata and provenance
 

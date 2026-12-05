@@ -77,63 +77,22 @@ def parse_series_family(body: str) -> str | None:
     return FAMILIES.get(text(soup.select_one('li[title="Origine de la série"]')) or '')
 
 
-def has_one_shot_proof(result: dict[str, Any]) -> bool:
-    proof = result.get('one_shot_proof')
-    return isinstance(proof, dict) and proof.get('method') == ONE_SHOT_PROOF_METHOD
+def special_album_url(url: str) -> bool:
+    """Recognize catalogue edition codes retained in an accepted album URL."""
+    return bool(re.search(r'-(?:HS(?:[0-9]+[a-z]?)?|Tome-[0-9]+(?:TT|TL))(?=-)', urlsplit(url).path, re.I))
 
 
-def album_has_empty_tome(body: str) -> bool:
-    soup = BeautifulSoup(body, 'html.parser')
-    fields = soup.select('meta[itemprop="alternativeheadline"]')
-    return bool(fields) and all(field.has_attr('content') and not str(field['content']).strip()
-                                for field in fields)
+def _special_album(soup: BeautifulSoup) -> bool:
+    labels = [str(node.get('content', '')) for node in soup.select('meta[itemprop="alternativeheadline"]')]
+    labels.extend(text(node) or '' for node in soup.select('.bdt-ah-main .bdt-badge, .bdt-ah-sub .bdt-numa'))
+    pattern = (r'(?:(?:tome|volume)\s+)?(?:[0-9]+\s*)?(?:HS|TT|TL)(?:[ -]?[0-9]+[a-z]?)?'
+               r'|hors[\s-]+s[ée]rie(?:\s+[0-9]+)?|[ée]dition sp[ée]ciale|tirage (?:de t[êe]te|limit[ée])')
+    return any(re.fullmatch(pattern, label.strip(), re.I) for label in labels)
 
 
-def parse_series_one_shot(body: str, album_url: str) -> bool:
-    """Verify the selected album against the series page's ordinary albums."""
-    soup = BeautifulSoup(body, 'html.parser')
-    selected = page_id(album_url, 'album')
-    if not selected:
-        return False
-    count = soup.select_one('li[title="Nombre de tomes de la série"]')
-    if count is not None:
-        if text(count) != '1 tome':
-            return False
-    elif text(soup.select_one('h1 .bdt-ah-type')) != 'One shot :':
-        return False
-
-    shelf = soup.select_one('ul.bdt-box-albums-liste')
-    if shelf is None:
-        # A series with a single album can omit the shelf and show only the album card.
-        if text(soup.select_one('section#albums > .bdt-section-head .bdt-sub')) != '1 album':
-            return False
-        cards = soup.select('section#albums > article.bdt-edition > .bdt-edition-head h3 a[href]')
-        try:
-            return len(cards) == 1 and page_id(str(cards[0]['href']), 'album') == selected
-        except (LibraryError, ValueError):
-            return False
-
-    ordinary = set()
-    in_group = False
-    for row in shelf.select(':scope > li'):
-        classes = row.get('class', [])
-        in_group = in_group or 'bdt-box-albums-grp' in classes
-        link = row.select_one(':scope > a[href]')
-        if link is None:
-            continue
-        try:
-            album = page_id(str(link['href']), 'album')
-        except (LibraryError, ValueError):
-            continue
-        if not album:
-            continue
-        number = link.select_one('.bdt-box-albums-num[title]')
-        if (not in_group and not classes and number is not None
-                and re.fullmatch(r'(?:\d+[a-z]?)?', str(number['title']), re.I)):
-            ordinary.add(album)
-        elif album == selected:
-            return False
-    return ordinary == {selected}
+def parse_album_special(body: str) -> bool:
+    """Read explicit special edition markers from the album heading."""
+    return _special_album(BeautifulSoup(body, 'html.parser'))
 
 
 def parse_album_series_url(body: str) -> str | None:
@@ -242,6 +201,8 @@ def parse_album_page(body: str, url: str, retrieved_at: str) -> ReferenceCandida
         'cover_url': value('img[itemprop="image"]', 'src'),
         'language': None, 'genres': [], 'adult': None, 'recommended_age': None,
         'family': None, 'integral': None}
+    if _special_album(soup) or special_album_url(url):
+        fields['special_edition'] = True
     series_link = soup.select_one('h1 a[href]')
     try:
         fields['series_reference'] = page_id(str(series_link['href']), 'series') if series_link else None

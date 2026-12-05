@@ -611,7 +611,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(continuous.work.counts('reading'), {'reading': {'done': 1}})
         self.assertTrue((reading / 'manga/Waiting series/Waiting series v04 - First title.cbz').is_file())
 
-    def test_publishes_proven_one_shots_and_integrals(self) -> None:
+    def test_publishes_catalogue_one_shots_and_integrals(self) -> None:
         from collections.abc import Callable
         from datetime import datetime, timedelta, timezone
         from typing import cast
@@ -619,6 +619,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
+        from library.operational_state import ProviderCache
         from library.reading_continuous import ReadingContinuous
         from library.reading_relocation import ReadingRelocation
         from test_library_publish import setup_library
@@ -628,10 +629,12 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('late-proof', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('upgrade', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('no-proof', {'series': 'Album seul'}, '', 'Reading issue number is missing or ambiguous'),
-            ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
+            ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
             ('review', {'series': 'Old series', 'integral': True}, '',
@@ -657,11 +660,17 @@ class ContinuousReadingTests(unittest.TestCase):
                 if fields.get('integral'):
                     source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
+                album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
+                             if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
+                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url}
                 state['assets'][asset_id]['work_result'] = {
                     'status': 'identified', 'work': {'family': 'BD', 'title': 'Album seul', **fields},
-                    'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
-                                    'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
+                    ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
                 }
+                if case == 'special-cached':
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body':
+                        '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>'})
                 proof = {'method': 'bedetheque-one-shot-v1',
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
@@ -670,7 +679,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
-                AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+                operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':
                     state = catalog.working_set('admit', refs)
                     state['assets'][asset_id]['reader_selection'] = {'review': 'distinct_edition'}
@@ -684,14 +693,12 @@ class ContinuousReadingTests(unittest.TestCase):
                 now = max(cutoff, datetime.now(timezone.utc))
                 continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=backfill)
                 self.addCleanup(continuous.close)
-                if case == 'late-proof':
-                    continuous.discover(now)
-                    claimed = continuous.claim(now)
+                if case == 'upgrade':
+                    method = f'reading-copy-v3:{cutoff.isoformat()}'
+                    continuous.work.add('reading', asset_id, input_rev=operation, method=method, now=now)
+                    claimed = continuous.work.claim('reading', 'reading', method=method, now=now)
                     assert claimed is not None
                     self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
-                    state = catalog.working_set('admit', refs)
-                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
-                    catalog.save(state, expected=state['revision'])
 
                 with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
                     continuous.discover(now)

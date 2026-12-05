@@ -75,12 +75,14 @@ class BusinessStages:
         """One domain policy for discovery and atomic completion successors."""
         asset = state['assets'][key]
         result: list[Obligation] = []
-        if not any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins']):
+        has_valid_origin = any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins'])
+        if not has_valid_origin and (asset.get('admission') or {}).get('status') != 'classified':
             return []
         from library.evidence_stage import obligation
 
-        if evidence_task := obligation(asset, key, now):
-            result.append(evidence_task)
+        if has_valid_origin:
+            if evidence_task := obligation(asset, key, now):
+                result.append(evidence_task)
         if not eligible(state, key):
             return result
         evidence = evidence_version(asset)
@@ -95,14 +97,15 @@ class BusinessStages:
         recorded = asset.get('work_result', {})
         webtoon = bool(webtoon_origins(state, key))
         webtoon_classified = recorded.get('collection') == 'webtoon'
-        metadata_due = (changed or not webtoon_classified) if webtoon else (
-            recorded.get('status') != 'identified' and (changed or due <= now or method_changed))
+        metadata_due = has_valid_origin and ((changed or not webtoon_classified) if webtoon else (
+            recorded.get('status') != 'identified' and (changed or due <= now or method_changed)))
         if not webtoon and recorded.get('status') == 'identified':
-            from library.work_enrichment import one_shot_album, series_family_album
+            from library.work_enrichment import series_family_album
 
+            # A classified copy can refresh catalogue fields even when its source file is unavailable.
             method_changed = prior.get('method') != METHODS['metadata']
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
-                                and (series_family_album(asset, recorded) or one_shot_album(asset, recorded)))
+                                and series_family_album(asset, recorded))
         if metadata_due:
             if method_changed and not changed:
                 # A completed work item ignores a new due date for the same revision.
@@ -114,7 +117,7 @@ class BusinessStages:
                 revision = digest({'evidence': evidence, 'evaluation': prior.get('next_at', '')})
             result.append(Obligation('metadata', key, revision, METHODS['metadata'],
                 due_at=now if changed or method_changed else due))
-        if webtoon and metadata_due:
+        if not has_valid_origin or (webtoon and metadata_due):
             return result
         desired = projection(state, key, references=references)
         if copies_signature(asset) != desired['signature']:

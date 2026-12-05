@@ -11,7 +11,8 @@ from library.catalog import Catalog
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
-                             UNCONFIRMED_FAMILY_OR_QUALIFIERS, Candidate, ReadingFamilyUnconfirmed,
+                             UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
+                             Candidate, ReadingFamilyUnconfirmed,
                              ReadingPilot, ReadingPublisher, configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_retirement import ReadingRetirement
@@ -159,7 +160,8 @@ class ReadingContinuous:
                              OR (w.method IS DISTINCT FROM (%(method)s || policy.suffix)
                                  AND (w.state<>'done' OR replay.cutoff)
                                  AND NOT (w.state='failed' AND w.method=(%(previous_method)s || policy.suffix)
-                                          AND w.last_error NOT LIKE %(family_error)s))
+                                          AND w.last_error NOT LIKE %(family_error)s
+                                          AND NOT (one_shot.unnumbered AND w.last_error LIKE ANY(%(one_shot_errors)s))))
                              OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
                              OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s)
                                  AND hold.reason<>w.wait_reason))
@@ -177,6 +179,10 @@ class ReadingContinuous:
                                     AS historical) scope
                 CROSS JOIN LATERAL (SELECT a.payload::json #> '{record,work_result}' AS result,
                                            a.payload::json #> '{record,overrides}' AS overrides) metadata
+                CROSS JOIN LATERAL (SELECT coalesce(metadata.result->>'status'='identified'
+                    AND coalesce(CASE WHEN metadata.overrides->'number' IS NOT NULL
+                                      THEN metadata.overrides->>'number'
+                                      ELSE metadata.result #>> '{work,number}' END, '')='', FALSE) AS unnumbered) one_shot
                 CROSS JOIN LATERAL (SELECT coalesce(metadata.result->>'status'=ANY(%(statuses)s)
                     AND json_typeof(metadata.result->'work')='object'
                     AND NOT coalesce((metadata.result->'field_conflicts')::jsonb ?| %(conflicts)s, FALSE)
@@ -201,6 +207,7 @@ class ReadingContinuous:
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
+                      'one_shot_errors': ['%' + error for error in (UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES)],
                       'previous_method': PREVIOUS_METHOD + ':' + self.cutoff.isoformat(),
                       'family_wait': FAMILY_WAIT, 'metadata_wait': METADATA_WAIT, 'statuses': list(COMIC_STATUSES),
                       'conflicts': sorted(IDENTITY_CONFLICTS), 'families': list(COMIC_FAMILIES),
