@@ -231,13 +231,18 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
         return []
     labels_digest = digest(labels)
     hint = asset.get('label_hint', {})
-    if hint.get('method') != LABEL_HINT_METHOD or hint.get('labels_digest') != labels_digest:
+    same_input = hint.get('method') == LABEL_HINT_METHOD and hint.get('labels_digest') == labels_digest
+    if not same_input or hint.get('fields') is None:
         reader = VisionReader(directory, key=key, transport=request, before_request=before_request)
         fields, calls = reader.read_labels(labels)
         if not calls:
             return []
+        # A failed call stays in usage history. The next metadata cycle can try again.
+        previous_calls = hint.get('calls', []) if same_input else []
         hint = {'method': LABEL_HINT_METHOD, 'labels_digest': labels_digest, 'model': reader.model,
-                'fields': fields, 'calls': calls}
+                'calls': [*previous_calls, *calls]}
+        if fields is not None:
+            hint['fields'] = fields
         asset['label_hint'] = hint
     fields = hint.get('fields') or {}
     series = catalogue_text(fields.get('series'))
