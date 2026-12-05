@@ -23,9 +23,9 @@ from xml.etree import ElementTree
 from PIL import Image
 
 from library.primitives import LibraryError
-from library.reader_inputs import sha256
-from library.readers import (GENERIC_ARCHIVE_SUFFIXES, MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES,
-                             MAX_EXPANDED, MAX_FILE, MAX_PAGES, READER_POLICY)
+from library.reader_inputs import sha256, signature_format
+from library.readers import (MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES, MAX_EXPANDED,
+                             MAX_FILE, MAX_PAGES, READER_POLICY)
 
 MAX_MEMBER = 64 * 1024 ** 2
 ZIP64_SENTINEL = 0xffff
@@ -53,10 +53,11 @@ def metadata(data: bytes) -> dict[str, str]:
     return {key: str(root.findtext(key)) for key in fields if root.findtext(key)}
 
 
-def member(name: str, data: bytes, output: dict[str, Any]) -> None:
-    path = PurePosixPath(name)
-    if path.is_absolute() or '..' in path.parts or '\\' in name or ':' in name:
-        raise LibraryError('Unsafe archive path')
+def is_macos_metadata(path: PurePosixPath) -> bool:
+    return '__MACOSX' in path.parts[:-1] or path.name.startswith('._')
+
+
+def member(name: str, path: PurePosixPath, data: bytes, output: dict[str, Any]) -> None:
     if path.name == '.picasa.ini':
         if len(data) > 64 * 1024:
             raise LibraryError('Oversized Picasa ancillary file')
@@ -118,6 +119,8 @@ def generic_image_folders(names: Iterable[str]) -> set[PurePosixPath]:
     folders = set()
     for name in names:
         path = PurePosixPath(name)
+        if is_macos_metadata(path):
+            continue
         if path.suffix.lower() in ('.pdf', '.cbz', '.cbr', '.zip', '.rar'):
             return set()
         if path.suffix.lower() in PAGE_SUFFIXES:
@@ -184,8 +187,13 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
         if name.casefold() in seen:
             raise LibraryError('Duplicate or case-ambiguous archive member')
         seen.add(name.casefold())
+        member_path = PurePosixPath(name)
+        if member_path.is_absolute() or '..' in member_path.parts or '\\' in name or ':' in name:
+            raise LibraryError('Unsafe archive path')
+        if not publication and is_macos_metadata(member_path):
+            return
         before = output['pages']
-        member(name, data, output)
+        member(name, member_path, data, output)
         if publication and name == 'ComicInfo.xml':
             from library.xmlmetadata import validate_xml
 
@@ -195,11 +203,11 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
             output['schema_sha256'] = sha256(schema)
         if output['pages'] > before:
             output['page_manifest'].append({'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)})
-        elif PurePosixPath(name).name == '.picasa.ini':
+        elif member_path.name == '.picasa.ini':
             output['omitted_ancillary_manifest'][name] = hashlib.sha256(data).hexdigest()
-        elif PurePosixPath(name).name != 'ComicInfo.xml':
+        elif member_path.name != 'ComicInfo.xml':
             output['ancillary_manifest'][name] = hashlib.sha256(data).hexdigest()
-        if sink and PurePosixPath(name).name not in ('ComicInfo.xml', '.picasa.ini'):
+        if sink and member_path.name not in ('ComicInfo.xml', '.picasa.ini'):
             sink(name, data)
     if suffix == '.cbz':
         with path.open('rb') as handle:
@@ -315,7 +323,7 @@ from library.pdf_pages import inspect_pdf, render_pdf_page
 
 
 def main() -> None:
-    path, suffix = Path(sys.argv[1]), sys.argv[2]
+    path, original_suffix = Path(sys.argv[1]), sys.argv[2]
     operation = sys.argv[3]
     work = Path(sys.argv[4])
     if operation in ('barcode_pages', 'printed_pages'):
@@ -368,32 +376,30 @@ def main() -> None:
         worker()
         return
     transform = operation == 'transform'
-    cpu_limit = 1800 if transform and suffix == '.pdf' else 240
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     output: dict[str, Any]
     file_hash = hashlib.sha256()
     try:
-        suffix = GENERIC_ARCHIVE_SUFFIXES.get(suffix, suffix)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as handle:
             magic = handle.read(8)
-            real = '.pdf' if magic.startswith(b'%PDF-') else '.cbz' if magic.startswith(b'PK\x03\x04') else '.cbr' if magic.startswith(b'Rar!\x1a\x07') else None
+            real = signature_format(magic)
+            cpu_limit = 1800 if transform and real == '.pdf' else 240
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
             if operation == 'validate_generic':
-                folders = generic_image_archive(path, real)
-                if not folders:
-                    print(json.dumps({'status': 'bundle', 'reader_policy': READER_POLICY}))
-                    return
-                if suffix != real:
-                    raise PendingFile('Suffix and actual format differ')
-                if chapter_order(folders) is None:
-                    raise PendingFile(MULTIPLE_IMAGE_GROUPS)
+                if real != '.pdf':
+                    folders = generic_image_archive(path, real)
+                    if not folders:
+                        print(json.dumps({'status': 'bundle', 'reader_policy': READER_POLICY}))
+                        return
+                    if chapter_order(folders) is None:
+                        raise PendingFile(MULTIPLE_IMAGE_GROUPS)
                 if path.stat().st_size > MAX_FILE:
                     raise LibraryError('File size limit or empty file')
             file_hash.update(magic)
             while chunk := handle.read(1024 * 1024):
                 file_hash.update(chunk)
-        if suffix != real:
+        if real is None or (operation == 'validate_publication' and real != original_suffix.lower()):
             output = {'status': 'pending', 'reason': 'Suffix and actual format differ'}
         else:
             if operation == 'first_page':
@@ -402,7 +408,7 @@ def main() -> None:
                 if request['asset_sha256'] != file_hash.hexdigest():
                     raise PendingFile('Cover source hash drift')
                 destination = work / 'first-page.img'
-                if suffix == '.pdf':
+                if real == '.pdf':
                     if expected is not None:
                         raise PendingFile('Unexpected archive member for PDF cover')
                     inspect_pdf(path)
@@ -421,7 +427,7 @@ def main() -> None:
                                 raise PendingFile('Cover member hash drift')
                             destination.write_bytes(data)
 
-                    inspected = inspect_archive(path, suffix, sink=first_member)
+                    inspected = inspect_archive(path, real, sink=first_member)
                     if (inspected['status'] != 'validated' or not destination.is_file()
                             or inspected['page_manifest'][0] != expected):
                         raise PendingFile('Cover first-page manifest drift')
@@ -439,26 +445,26 @@ def main() -> None:
                         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                         info.external_attr = 0o100600 << 16
                         archive.writestr(info, data)
-                    if suffix == '.pdf':
+                    if real == '.pdf':
                         from library.pdf_pages import convert_pdf_pages
                         output = convert_pdf_pages(path, write_member)
                     else:
-                        output = inspect_archive(path, suffix, sink=write_member)
+                        output = inspect_archive(path, real, sink=write_member)
                     write_member('ComicInfo.xml', xml)
                 if output['status'] != 'validated':
                     raise PendingFile(output['reason'])
                 output['artifact_sha256'] = sha256(destination)
                 output['tool_versions'] = {**output.get('tool_versions', {}), 'python': platform.python_version(), 'archive_writer': 'stdlib.zipfile',
                     'xml_schema': schema.stem, 'schema_sha256': sha256(schema)}
-                if suffix == '.cbr':
+                if real == '.cbr':
                     import rarfile
                     version = subprocess.run([rarfile.UNRAR_TOOL, '-?'], capture_output=True, timeout=3, check=False)
                     output['tool_versions']['rarfile'] = rarfile.__version__
                     output['tool_versions']['unrar'] = version.stdout.decode(errors='replace').splitlines()[1:3]
                 os.chmod(destination, 0o600)
             else:
-                output = (inspect_pdf(path) if suffix == '.pdf' else
-                          inspect_archive(path, suffix, publication=operation == 'validate_publication'))
+                output = (inspect_pdf(path) if real == '.pdf' else
+                          inspect_archive(path, real, publication=operation == 'validate_publication'))
     except PendingFile as exc:
         output = {'status': 'pending', 'reason': str(exc)}
     except Exception as exc:
@@ -469,6 +475,7 @@ def main() -> None:
         output = {'status': 'pending' if unavailable else 'rejected',
                   'reason': f'{type(exc).__name__}: {exc}'}
     output['input_sha256'] = file_hash.hexdigest()
+    output['original_suffix'] = original_suffix
     output['reader_policy'] = READER_POLICY
     print(json.dumps(output))
 

@@ -13,7 +13,7 @@ import tempfile
 from typing import Any
 
 from library.primitives import LibraryError, sync_dir
-from library.reader_inputs import fingerprint
+from library.reader_inputs import fingerprint, signature_format
 from library.readers import MAX_CBZ_FILE
 
 WORK_ROOT = '/data/booksys/work'
@@ -46,11 +46,15 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
     timeout = {'validate': 45, 'validate_generic': 45, 'validate_publication': 45,
                'first_page': 45, 'barcode_pages': 45, 'printed_pages': 45,
                'cover_compare': 15, 'bundle': 180,
-               'transform': 1800 if source.suffix.lower() == '.pdf' else 60}[operation]
+               'transform': 60}[operation]
+    if operation == 'transform':
+        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as handle:
+            if signature_format(handle.read(8)) == '.pdf':
+                timeout = 1800
     limits = _evidence_limits if evidence else _transform_limits if operation == 'transform' else _limits
     work = Path(tempfile.mkdtemp(dir=WORK_ROOT))
     try:
-        process = subprocess.Popen([sys.executable, '-m', 'library.reader_worker', str(source), source.suffix.lower(), operation, str(work)],
+        process = subprocess.Popen([sys.executable, '-m', 'library.reader_worker', str(source), source.suffix, operation, str(work)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
             preexec_fn=limits,
             env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(work), 'TMPDIR': str(work),
