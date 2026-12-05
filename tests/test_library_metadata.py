@@ -287,6 +287,18 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(request.call_count, 8)
             self.assertEqual(len(asset['label_hint']['calls']), 5)
 
+    def test_label_hint_non_retryable_status_is_final(self) -> None:
+        from library.file_evidence import label_hint_queries
+        for status, calls in ((403, 1), (400, 1), (401, 1), (503, 2)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                asset: dict[str, Any] = {}
+                with (patch('library.file_evidence.configured_key', return_value='fixture'),
+                      patch('library.file_evidence.time.sleep'),
+                      patch('library.file_evidence.request', return_value=(status, {})) as request):
+                    for _ in range(2):
+                        label_hint_queries(asset, ['Label'], Path(folder))
+                self.assertEqual(request.call_count, calls)
+
     def test_failed_isbn_scan_degrades_and_is_not_retried_at_once(self) -> None:
         with (tempfile.TemporaryDirectory() as folder,
               patch('library.operational_state.monotonic', return_value=0) as clock):

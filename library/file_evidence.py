@@ -221,6 +221,10 @@ class VisionReader:
         return None, calls
 
 
+def _retryable(status: int) -> bool:
+    return status in (0, 429) or 500 <= status <= 599
+
+
 def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path, *,
                        before_request: Callable[[], None] | None = None) -> list[str]:
     key = configured_key()
@@ -244,7 +248,7 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
                 'calls': [*previous_calls, *calls][-5:]}
         if fields is not None:
             hint['fields'] = fields
-        elif calls[-1].get('status') == 200:
+        elif not _retryable(calls[-1].get('status', 0)):
             hint['fields'], hint['final'] = None, True
         asset['label_hint'] = hint
     fields = hint.get('fields') or {}
