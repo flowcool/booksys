@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit, urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from library.catalog import Catalog
+from library.french_metadata import clean_discovery_label
 from library.primitives import LibraryError, now, lock
 
 from booksys_core.network_admission import RollingBudget
@@ -34,12 +35,14 @@ from library.bibliographic import equivalent_isbn, normalized, isbn13
 
 def discovery_hint(title: str, embedded: dict[str, Any]) -> dict[str, str]:
     """Normalize captured captions for search only, never for identity proof."""
-    title = re.sub(r'\[[^]]*\]|\([^)]*\b(?:pdf|cbr|cbz|epub|scan)\b[^)]*\)', ' ', title, flags=re.I)
-    title = re.sub(r'\b(?:PDF|CBR|CBZ|EPUB|HD|FRENCH|MULTI)\b', ' ', title, flags=re.I)
+    title = re.sub(r'\[\s*(?:pdf|cbr|cbz|epub|hd|multi)\s*\]|\([^)]*\b(?:pdf|cbr|cbz|epub|scan)\b[^)]*\)',
+                   ' ', title, flags=re.I)
+    title, author, number = clean_discovery_label(title)
+    title = re.sub(r'\[[^]]*\]|\b(?:PDF|CBR|CBZ|EPUB|HD|FRENCH|MULTI)\b', ' ', title, flags=re.I)
     title = re.sub(r'\s*[-–|]\s*$', '', title)
     volume = re.search(r'\b(?:tome|vol(?:ume)?|t)\.?\s*(\d+)\b', title, re.I)
-    return {'title': ' '.join(title.split())[:200], 'author': str(embedded.get('Writer', ''))[:120],
-            'number': str(embedded.get('Number', '')) or (volume.group(1) if volume else '')}
+    return {'title': ' '.join(title.split())[:200], 'author': (str(embedded.get('Writer', '')) or author)[:120],
+            'number': str(embedded.get('Number', '')) or number or (volume.group(1) if volume else '')}
 
 
 class QualifiedRedirect(HTTPRedirectHandler):
@@ -570,8 +573,8 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
                 title, hint_source = hint['title'], source
                 break
     printed_code = _printed_code(asset)
-    if title and not printed_code:
-        hint = discovery_hint(title, embedded)
+    hint = discovery_hint(title, embedded) if title and not printed_code else {}
+    if hint.get('title'):
         asset['discovery_hint'] = {**hint, 'raw_title': title, 'source': hint_source, 'validation': 'discovery_only'}
         asset['discovery'] = providers.discover(hint['title'], author=hint['author'], number=hint['number'])
         attempts = providers.resolve_discovery(asset['discovery'])

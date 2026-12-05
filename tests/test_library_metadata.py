@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 from postgres_fixture import create_store
+from library.asset_evidence import file_years
 from library.primitives import empty
 
 from library.metadata import enrich, prepare_enrichment, Providers
@@ -25,6 +26,45 @@ CANDIDATE = {'isbn': '9781569319017', 'title': 'One Piece, Vol. 1', 'author': 'E
 
 
 class ProviderTests(unittest.TestCase):
+    def test_discovery_cleans_release_labels_without_changing_asset_evidence(self) -> None:
+        key = 'a' * 64
+        cases = (
+            ('016 - Kiss Comix (fr)(68)@BD_fr', 'Kiss Comix', '', '016', ['Kiss Comix']),
+            ('Georges_Pichard_Les_sorcières_de_Thessalie_French@BD_fr',
+             'Georges Pichard Les sorcières de Thessalie', '', '', ['Georges Pichard Les sorcières de Thessalie']),
+            ('[Seto Yuuki] Allargando Ch. 1-4 [French] [HHH]@BD_fr',
+             'Allargando Ch. 1-4', 'Seto Yuuki', '', ['Allargando Ch. 1-4']),
+            ('Selen_BDX_29_Fernando_Caretta_Sur_le_bout_de_la_langue',
+             'Selen BDX 29 Fernando Caretta Sur le bout de la langue', '', '', ['Selen BDX']),
+            ("Lorna - T03 - L'arche - [AZPIRI]", 'Lorna', 'AZPIRI', '03', ['Lorna', "L'arche"]),
+            ('Les Étoiles (Jane Writer) {Team} full (2024)', 'Les Étoiles', 'Jane Writer', '', ['Les Étoiles']),
+            ('Les Étoiles (INTÉGRALE) [Traduction IA]', 'Les Étoiles (INTÉGRALE)', '', '',
+             ['Les Étoiles (INTÉGRALE)']),
+            ('Les Étoiles (Édition 2024) vf', 'Les Étoiles (Édition 2024)', '', '',
+             ['Les Étoiles (Édition 2024)']),
+        )
+        for label, title, author, number, queries in cases:
+            with self.subTest(label=label), patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'}):
+                asset = {'sha256': key, 'origins': ['o'], 'captured_hints': {'caption': {'title': label}},
+                         'printed': {'status': 'ok', 'asset': key, 'pages': [
+                             {'page': 1, 'fields': {'confidence': .9}}]}}
+                store = Mock()
+                store.result_set.return_value = {'assets': {key: asset}, 'origins': {'o': {
+                    'sha256': key, 'path': label + '.cbz', 'source': 'fixture'}}}
+                providers = Mock(spec=Providers)
+                providers.get.return_value = {'status': 'unavailable'}
+                providers.discover.return_value = {'status': 'unavailable'}
+                providers.resolve_discovery.return_value = []
+
+                result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']
+
+                providers.discover.assert_called_once_with(title, author=author, number=number)
+                self.assertEqual(list(dict.fromkeys(attempt['query'] for attempt in result['attempts'])), queries)
+                self.assertEqual(list(result['evidence']['series_queries']), queries)
+                self.assertEqual(result['evidence']['labels'], [label])
+                self.assertEqual(file_years(result['evidence']), {'2024'} if '(2024)' in label else set())
+                self.assertEqual(result['work'], {})
+
     def test_printed_isbn_requires_one_cached_album_with_its_own_isbn(self) -> None:
         code = '9782800159454'
         key = 'a' * 64

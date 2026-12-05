@@ -207,6 +207,42 @@ class DiscoveryResult:
     truncated: bool = False
 
 
+def clean_discovery_label(label: str) -> tuple[str, str, str]:
+    """Return a search label, possible author and issue from a release label."""
+    noise = r'(?:fr|french|vf|vostfr|full)'
+    text = re.sub(r'@[\w-]+$', '', label.strip()).replace('_', ' ').strip()
+    author = ''
+    leading = re.match(r'^\[([^\[\]]+)\]\s*', text)
+    if leading and not re.fullmatch(noise + r'|traduction ia', leading[1].strip(), re.I):
+        author = leading[1].strip()
+        text = text[leading.end():]
+
+    text = re.sub(r'\[\s*(?:' + noise + r'|traduction ia)\s*\]|\(\s*(?:' + noise + r'|\d+)\s*\)',
+                  ' ', text, flags=re.I)
+    trailing_noise = r'\s*\{[^{}]*\}|\s+' + noise + r'\b'
+    text = re.sub(r'(?:' + trailing_noise + r')+\s*$', '', text, flags=re.I).strip()
+    if credit := re.fullmatch(r'(.+?)(?:\s+[-–—]\s+\[([^\[\]]+)\]|\s+\(([^()]+)\))', text):
+        name = (credit[2] or credit[3]).strip()
+        key = ''.join(char for char in unicodedata.normalize('NFKD', name.casefold().replace('’', "'"))
+                      if not unicodedata.combining(char))
+        qualifiers = {'integrale', 'couleur', 'couleurs', 'n&b', 'nb', 'noir et blanc',
+                      'edition', 'ed.', 'reedition', 'tome unique', 'one shot', 'one-shot',
+                      'artbook', 'hs', 'hors-serie', 'hors serie', 'coffret'}
+        articles = {'le', 'la', 'les', 'un', 'une', 'des', "l'"}
+        if (re.fullmatch(r"[^\W\d_]+(?:[ .’'-]+[^\W\d_]+)*", name) and key not in articles
+                and (credit[2] or ' '.join(key.split()) not in qualifiers)):
+            author = author or name
+            text = credit[1]
+
+    text = re.sub(r'(?:\s*\[[^\[\]]*\]|' + trailing_noise + r')+\s*$', '', text, flags=re.I)
+    text = ' '.join(text.split()).strip(' -–—')
+    if volume := re.fullmatch(r'(.+?)\s+[-–—]\s+T\s*(\d{1,3})(?:\s+[-–—]\s+.+)?', text, re.I):
+        return volume[1], author, volume[2]
+    if leading_number := re.fullmatch(r'(\d{1,3})\s+[-–—]\s+(.+)', text):
+        return leading_number[2], author, leading_number[1]
+    return text, author, ''
+
+
 def normalized_work_label(value: str) -> str:
     """cbzforge article inversion represented as a neutral comparison key."""
     value = value.casefold().replace('’', "'")

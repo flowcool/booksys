@@ -11,7 +11,7 @@ from library.bdnex import BDneXClient, family_lookup_for
 from library.bdnex_protocol import FamilyLookup
 from library.cover_confirmation import CoverSource, finalize
 from library.primitives import LibraryError, now
-from library.french_metadata import BASE, discover, parse_album_editions
+from library.french_metadata import BASE, clean_discovery_label, discover, parse_album_editions
 from library.french_source import ProviderPage, robots_allowed
 from library.names import METHOD as NAME_METHOD
 from library.work_identity import (
@@ -274,14 +274,15 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     # Structured fields are preferred. Unstructured labels only locate references.
     for field in ('series', 'title'):
         values = evidence.get('provenance', {}).get(field, [])
-        queries.extend(str(value['value']) for value in values)
+        queries.extend(clean_discovery_label(str(value['value']))[0] for value in values)
     # Labels without qualified structured identity cannot establish concordance.
     # Avoid spending public requests until there is a usable anchor.
-    queries = list(dict.fromkeys(queries))[:2]
+    queries = list(dict.fromkeys(filter(None, queries)))[:2]
     if not queries and (asset.get('printed') or {}).get('status') == 'ok':
         from library.file_evidence import discovery_lines
 
-        queries = discovery_lines(asset) or list(dict.fromkeys(evidence['labels'] + evidence['discovery_queries']))[:2]
+        labels = (clean_discovery_label(label)[0] for label in evidence['labels'] + evidence['discovery_queries'])
+        queries = discovery_lines(asset) or list(dict.fromkeys(filter(None, labels)))[:2]
     # The complete reference list is identical within a cycle for the same query.
     discovery_cache = getattr(providers, '_french_discovery', None)
     if discovery_cache is None:
