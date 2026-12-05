@@ -136,6 +136,53 @@ class ReaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(LibraryError, 'Archive expansion limit'):
                     inspect_archive(source, '.cbz', publication=True)
 
+    def test_zip_disk_fields_distinguish_single_disk_zip64_from_multipart(self) -> None:
+        from library.reader_worker import PendingFile, inspect_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', image_bytes())
+                archive.comment = b'c' * 65535
+            classic = source.read_bytes()
+            end = classic.index(b'PK\x05\x06')
+            directory = classic.index(b'PK\x01\x02')
+            zip64_end = struct.pack('<4sQHHIIQQQQ', b'PK\x06\x06', 44, 45, 45, 0, 0,
+                                    1, 1, end - directory, directory)
+            locator = struct.pack('<4sIQI', b'PK\x06\x07', 0, end, 1)
+            zip64 = bytearray(classic[:end] + zip64_end + locator + classic[end:])
+            locator_offset = end + len(zip64_end)
+            classic_end = locator_offset + len(locator)
+            struct.pack_into('<HH', zip64, classic_end + 4, 0xffff, 0xffff)
+            struct.pack_into('<H', zip64, directory + 34, 0xffff)
+
+            with self.subTest(case='single-disk ZIP64'):
+                source.write_bytes(zip64)
+                result = inspect_archive(source, '.cbz')
+                self.assertEqual((result['status'], result['pages']), ('validated', 1))
+
+            for name, archive_bytes, field, offset, value in (
+                ('classic disk', classic, '<H', end + 4, 1),
+                ('classic directory disk', classic, '<H', end + 6, 1),
+                ('classic entry counts differ', classic, '<H', end + 8, 0),
+                ('classic disk without ZIP64 locator', classic, '<H', end + 4, 0xffff),
+                ('classic member without ZIP64 locator', classic, '<H', directory + 34, 0xffff),
+                ('classic disk with ZIP64 locator', zip64, '<H', classic_end + 4, 1),
+                ('ZIP64 member disk', zip64, '<H', directory + 34, 1),
+                ('ZIP64 disk', zip64, '<I', end + 16, 1),
+                ('ZIP64 directory disk', zip64, '<I', end + 20, 1),
+                ('ZIP64 entry counts differ', zip64, '<Q', end + 24, 0),
+                ('ZIP64 locator disk', zip64, '<I', locator_offset + 4, 1),
+                ('ZIP64 locator with zero disks', zip64, '<I', locator_offset + 16, 0),
+                ('ZIP64 locator with two disks', zip64, '<I', locator_offset + 16, 2),
+            ):
+                with self.subTest(case=name):
+                    multipart = bytearray(archive_bytes)
+                    struct.pack_into(field, multipart, offset, value)
+                    source.write_bytes(multipart)
+                    with self.assertRaisesRegex(PendingFile, '^Multipart ZIP$'):
+                        inspect_archive(source, '.cbz')
+
     def test_strict_gtin_cbz_round_trip_records_both_hashes(self):
         from library.admission import projection, publication_comicinfo
         from library.readers import sha256

@@ -17,7 +17,7 @@ import subprocess
 import platform
 from collections.abc import Callable, Iterable
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 from xml.etree import ElementTree
 
 from PIL import Image
@@ -28,6 +28,7 @@ from library.readers import (GENERIC_ARCHIVE_SUFFIXES, MAX_ARCHIVE_MEMBERS, MAX_
                              MAX_EXPANDED, MAX_FILE, MAX_PAGES, READER_POLICY)
 
 MAX_MEMBER = 64 * 1024 ** 2
+ZIP64_SENTINEL = 0xffff
 PAGE_SUFFIXES = frozenset(('.jpg', '.jpeg', '.png', '.webp', '.gif'))
 MULTIPLE_IMAGE_GROUPS = 'Multiple image groups: possible multi-work archive'
 # rarfile 4.5 decodes comments (at most 256 KiB) through a temporary RAR.
@@ -141,6 +142,35 @@ def generic_image_archive(path: Path, real: str | None) -> set[PurePosixPath]:
     return set()
 
 
+def _single_disk_zip64(handle: BinaryIO, end: int) -> bool:
+    locator_offset = end - 20
+    if locator_offset < 0:
+        return False
+    handle.seek(locator_offset)
+    locator = handle.read(20)
+    if not locator.startswith(b'PK\x06\x07'):
+        return False
+    disk, record_offset, disks = struct.unpack_from('<IQI', locator, 4)
+    if disk or disks != 1:
+        raise PendingFile('Multipart ZIP')
+
+    fixed_offset = locator_offset - 56
+    if record_offset > fixed_offset:
+        raise LibraryError('Invalid ZIP64 end record offset')
+    handle.seek(record_offset)
+    record = handle.read(56)
+    if not record.startswith(b'PK\x06\x06') and record_offset != fixed_offset:
+        # A prepended stub can make offsets relative to the start of the ZIP.
+        handle.seek(fixed_offset)
+        record = handle.read(56)
+    if not record.startswith(b'PK\x06\x06'):
+        raise LibraryError('Missing ZIP64 end record')
+    disk, directory_disk, on_disk, total = struct.unpack_from('<IIQQ', record, 16)
+    if disk or directory_disk or on_disk != total:
+        raise PendingFile('Multipart ZIP')
+    return True
+
+
 def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], None] | None = None,
                     publication: bool = False) -> dict[str, Any]:
     output: dict[str, Any] = {'embedded': {}, 'pages': 0, 'folders': set()}
@@ -173,21 +203,27 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
             sink(name, data)
     if suffix == '.cbz':
         with path.open('rb') as handle:
-            handle.seek(max(0, path.stat().st_size - 65557))
+            tail_offset = max(0, path.stat().st_size - 65557)
+            handle.seek(tail_offset)
             tail = handle.read(65557)
-        end = tail.rfind(b'PK\x05\x06')
-        if end < 0 or end + 22 > len(tail):
-            raise LibraryError('Missing ZIP end record')
-        disk, directory_disk, on_disk, total = struct.unpack_from('<HHHH', tail, end + 4)
-        if disk or directory_disk or on_disk != total:
-            raise PendingFile('Multipart ZIP')
+            end = tail.rfind(b'PK\x05\x06')
+            if end < 0 or end + 22 > len(tail):
+                raise LibraryError('Missing ZIP end record')
+            disk, directory_disk, on_disk, total = struct.unpack_from('<HHHH', tail, end + 4)
+            if disk not in (0, ZIP64_SENTINEL) or directory_disk not in (0, ZIP64_SENTINEL):
+                raise PendingFile('Multipart ZIP')
+            single_disk_zip64 = _single_disk_zip64(handle, tail_offset + end)
+            if not single_disk_zip64 and (disk or directory_disk):
+                raise PendingFile('Multipart ZIP')
+            if on_disk != total and (not single_disk_zip64 or ZIP64_SENTINEL not in (on_disk, total)):
+                raise PendingFile('Multipart ZIP')
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
             member_limit = MAX_ARCHIVE_MEMBERS + (1 if publication else 0)
             if len(entries) > member_limit:
                 raise LibraryError('Archive member count limit')
             for entry in entries:
-                if entry.volume:
+                if entry.volume and not (single_disk_zip64 and entry.volume == ZIP64_SENTINEL):
                     raise PendingFile('Multipart ZIP')
                 mode = entry.external_attr >> 16
                 if stat.S_ISLNK(mode) or entry.flag_bits & 1:
