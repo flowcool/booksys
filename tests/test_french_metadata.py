@@ -20,6 +20,44 @@ class FrenchMetadataTests(unittest.TestCase):
                 self.assertEqual(parse_series_family(body), family)
         self.assertIsNone(parse_series_family('<li>Manga</li>'))
 
+    def test_one_shot_series_requires_the_selected_ordinary_album(self) -> None:
+        from library.french_metadata import parse_series_one_shot
+
+        selected = '/BD-Album-123.html'
+        other = '/BD-Album-Tome-2-456.html'
+        heading = '<h1><span class="bdt-ah-type">One shot :</span><a>Album</a></h1>'
+        count = '<li title="Nombre de tomes de la série">1 tome</li>'
+        card = ('<section id="albums"><div class="bdt-section-head"><span class="bdt-sub">1 album</span></div>'
+                '<article class="bdt-edition"><div class="bdt-edition-head">'
+                f'<h3><a href="{selected}">Album</a></h3></div></article></section>')
+        regular = f'<li><a href="{other}"><span class="bdt-box-albums-num" title="2">2</span>Album 2</a></li>'
+        chosen = f'<a href="{selected}"><span class="bdt-box-albums-num" title=""></span>Album</a>'
+        shelf = '<ul class="bdt-box-albums-liste">{}</ul>'
+        special = ('<li class="bdt-box-albums-grp"><button data-groupe="hs">1 hors-série</button></li>'
+                   f'<li class="is-hs">{chosen}</li>')
+        integral = (f'<li><a href="{other}"><span class="bdt-box-albums-num" title="INT">INT</span>'
+                    'Intégrale</a></li>')
+        for case, body, expected in (
+            ('single-card', heading + count + card, True),
+            ('ordinary-next-to-integral', count + shelf.format(f'<li>{chosen}</li>' + integral), True),
+            ('hors-serie', heading + count + card + shelf.format(regular + special), False),
+            ('multi-tome', count.replace('1 tome', '2 tomes') + shelf.format(f'<li>{chosen}</li>' + regular), False),
+            ('other-section', heading + shelf.format('<li class="bdt-box-albums-grp">Special</li>'
+                                                     f'<li>{chosen}</li>'), False),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(parse_series_one_shot(body, BASE + selected), expected)
+
+    def test_empty_album_tome_requires_an_explicit_empty_field(self) -> None:
+        from library.french_metadata import album_has_empty_tome
+
+        self.assertTrue(album_has_empty_tome('<meta itemprop="alternativeheadline" content="">'))
+        for body in ('<h1>Album</h1>', '<meta itemprop="alternativeheadline">',
+                     '<meta itemprop="alternativeheadline" content="HS">',
+                     '<meta itemprop="alternativeheadline" content="Tome 2">'):
+            with self.subTest(body=body):
+                self.assertFalse(album_has_empty_tome(body))
+
     def test_album_keeps_roles_and_unknown_language_age_without_first_contributor_loss(self):
         body='''<html><h1><a href="/serie/index/s/7">Geeks</a></h1>
         <meta itemprop="name" content="Geeks - Album"><meta itemprop="alternativeheadline" content="Tome 4">

@@ -458,6 +458,7 @@ class ContinuousReadingTests(unittest.TestCase):
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('no-proof', {'series': 'Album seul'}, '', 'Reading issue number is missing or ambiguous'),
             ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
@@ -489,6 +490,13 @@ class ContinuousReadingTests(unittest.TestCase):
                     'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
                                     'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
                 }
+                if case in ('one-shot', 'backfill', 'different-series'):
+                    state['assets'][asset_id]['work_result']['one_shot_proof'] = {
+                        'method': 'bedetheque-one-shot-v1',
+                        'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
+                        'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
+                        'ordinary_albums': 1,
+                    }
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
                 AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)

@@ -394,6 +394,56 @@ class CoverRouteTests(unittest.TestCase):
         self.assertEqual(prepared['assets'][key]['work_result'], previous)
         self.assertNotIn('metadata', [item.stage for item in completed.successors])
 
+    def test_metadata_rechecks_one_shot_candidates_without_proof(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from library.automatic import evidence_version
+        from library.business_stages import BusinessStages
+        from library.stage_model import StepResult, Task
+
+        state, row, providers = self.setup_route()  # type: ignore[no-untyped-call]
+        key = 'a' * 64
+        asset = state['assets'][key]
+        album_url = row['url']
+        series_url = 'https://www.bedetheque.com/serie-42-BD-Album.html'
+        work_result = {
+            'status': 'identified', 'work': {'title': 'Album', 'series': 'Album', 'family': 'BD'},
+            'provenance': [{k: row[k] for k in ('source', 'url', 'edition_ref')}],
+        }
+        asset.update(status='validated', origins=['o'], work_result=work_result)
+        state['origins']['o'] = {'availability': 'validated'}
+        at = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        asset['stage_metadata'] = {'method': 'metadata-step-v13-series-family', 'outcome': 'done',
+                                  'evidence': evidence_version(asset), 'evaluation': 'previous',
+                                  'next_at': (at + timedelta(days=7)).isoformat()}
+        pages = {
+            'https://www.bedetheque.com/robots.txt': 'User-agent: *\nAllow: /',
+            album_url: (f'<h1><a href="{series_url}">Album</a></h1>'
+                        '<meta itemprop="alternativeheadline" content="">'),
+            series_url: ('<li title="Nombre de tomes de la série">1 tome</li>'
+                         '<ul class="bdt-box-albums-liste">'
+                         f'<li><a href="{album_url}"><span class="bdt-box-albums-num" title=""></span>Album</a></li>'
+                         '</ul>'),
+        }
+        providers.get = lambda url: {'status': 'ok', 'body': pages[url], 'retrieved_at': at.isoformat()}
+        providers.bdnex = SimpleNamespace(match=lambda *a, **kw: self.fail('Must not query BDneX'))
+        snapshot = Mock()
+        snapshot.result_set.side_effect = lambda *a: deepcopy(state)
+        snapshot.prepare.side_effect = lambda s: s
+        stages = BusinessStages(snapshot, Path('/unused'), Path('/unused'), providers)
+
+        obligation, = [item for item in stages.obligations(state, key, now=at) if item.stage == 'metadata']
+        self.assertEqual(obligation.due_at, at)
+        self.assertNotEqual(obligation.input_revision, 'previous')
+        task = Task(obligation.key, 'metadata', key, obligation.input_revision, obligation.method, None, at.isoformat())
+        completed = stages.execute(task, now=at)
+        assert isinstance(completed, StepResult)
+        prepared: Any = completed.prepared
+        self.assertEqual(completed.outcome, 'done')
+        self.assertEqual(prepared['assets'][key]['work_result'], {**work_result, 'one_shot_proof': {
+            'method': 'bedetheque-one-shot-v1', 'album': album_url, 'series': series_url, 'ordinary_albums': 1,
+        }})
+        self.assertNotIn('metadata', [item.stage for item in completed.successors])
+
     def test_candidate_only_hydration_and_plain_series_number(self):
         for hydrate in (True, False):
             with self.subTest(hydrate=hydrate):

@@ -17,6 +17,7 @@ import yaml
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
+from library.french_metadata import has_one_shot_proof
 from library.locking import check_effect
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
@@ -302,7 +303,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                          and (not series or normalized(series, 'series') == normalized(title, 'title'))
                          and set(proof) <= {'reference', 'standalone'})
     catalogue_one_shot = (allow_catalogue_one_shots and status == 'identified' and standalone_fields
-                          and has_bedetheque_album(work))
+                          and has_one_shot_proof(work) and has_bedetheque_album(work))
     if proof.get('standalone') or standalone or catalogue_one_shot:
         if not standalone_fields or (status != 'identified' and not standalone):
             raise LibraryError('Standalone proof contradicts the accepted work')

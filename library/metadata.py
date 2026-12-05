@@ -441,9 +441,9 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
     _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
-        from library.work_enrichment import refresh_series_family
+        from library.work_enrichment import refresh_series_metadata
 
-        refresh_series_family(asset, previous, providers)
+        refresh_series_metadata(asset, previous, providers)
         return state
     if asset['work_result']['status'] in ('review', 'no_match') and (code := _printed_code(asset)):
         from library.work_enrichment import enrich_printed_isbn_album
