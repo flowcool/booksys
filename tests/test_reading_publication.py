@@ -441,6 +441,56 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_waits_for_pending_metadata_without_a_reading_claim(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library, reading = base / 'library', base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        reading_service = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(reading_service.close)
+        work = reading_service.work
+        reading_service.discover(cutoff)
+        self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
+
+        work.add('metadata', asset_id, input_rev='metadata-input', method='metadata-v14', now=cutoff)
+        # Metadata became ready after discovery. Claim must still skip the asset.
+        self.assertIsNone(reading_service.claim(cutoff))
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        metadata = work.claim('metadata', 'metadata', now=cutoff)
+        assert metadata is not None
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertTrue(work.wait(metadata, 'provider_wait', cutoff + timedelta(seconds=1), now=cutoff))
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertFalse(publisher.records())
+        self.assertEqual([event[2] for event in work.events('reading', asset_id)], ['blocked', 'ready'])
+
+        metadata = work.claim('metadata', 'metadata', now=cutoff + timedelta(seconds=1))
+        assert metadata is not None
+        self.assertTrue(work.done(metadata, now=cutoff + timedelta(seconds=1)))
+        self.assertEqual(reading_service.step(), 'done')
+        self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (1,))
+        self.assertTrue((reading / 'bd/Waiting series/Waiting series v04 - First title.cbz').is_file())
+
     def test_waits_for_family_and_publishes_after_updated_admission(self) -> None:
         from collections.abc import Callable
         from datetime import datetime, timedelta, timezone

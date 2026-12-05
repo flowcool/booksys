@@ -98,18 +98,26 @@ Set `BOOKSYS_READING_BACKFILL=1` to also publish committed admissions from
 before the cutoff, including journals without `committed_at` (historical
 backfill, Florent 2026-12-05). All other rules stay the same: source scope,
 family, accepted number, duplicate and review holds, issue identity, the
-publish-once journal, the pause and one reading job per turn. The normal sweep
+publish-once journal and the pause. The normal sweep
 finds these admissions. A job that fails after the retry limit stays failed
 until a method change. The external historical collection stays out. Unset the
 setting or set `0` and restart to stop. Published files and the journal stay.
 Any other value stops reading publication at startup.
 
-Every 30 seconds the worker checks up to 64 recent ordinary copy completions
-from the last five minutes and sweeps up to 64 admission keys for missed
-completions. Each turn processes at most one reading job before returning to
-ordinary copy admission. The current committed admission operation ID fences
-the reading work in PostgreSQL. A restart restarts the bounded sweep and
-reuses queued work and the filesystem journal.
+Each reading step checks up to 64 ordinary copy completions from the last
+five minutes and sweeps up to 64 admission keys for missed completions.
+Discovery holds reading work while metadata for the asset is ready, claimed
+or waiting. It rechecks the hold on the next visit to that asset. A hold
+does not consume an attempt.
+
+The worker starts new reading steps for up to 120 seconds per pass.
+Set `BOOKSYS_READING_PASS_SECONDS` on `copies` to a positive integer in seconds
+to change the budget. The current step keeps its own deadline. Copy admission
+and retirement get a turn between passes. If reading is idle or deferred,
+the worker waits 30 seconds before trying reading again.
+The current committed admission operation ID fences the reading work in
+PostgreSQL. A restart restarts the bounded sweep and reuses queued work and
+the filesystem journal.
 
 The first publication of a validated Bookys or Telegram acquisition can qualify.
 Original-only external files from the historical collection need an approved

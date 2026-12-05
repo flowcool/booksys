@@ -204,21 +204,38 @@ def main() -> None:
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
             reading: ReadingPilot | ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
+            reading_pass_seconds = 120
+            if reading_enabled:
+                try:
+                    reading_pass_seconds = int(os.environ.get('BOOKSYS_READING_PASS_SECONDS', '120'))
+                except ValueError as exc:
+                    raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer') from exc
+                if reading_pass_seconds <= 0:
+                    raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer')
             reading_at = retirement_at = 0.0
             while not stop.is_set():
                 if reading_enabled and time.monotonic() >= reading_at:
+                    reading_until = time.monotonic() + reading_pass_seconds
                     try:
-                        with deadline(STEP_SECONDS):
-                            if reading is None:
-                                reading = reading_service(runtime.catalog, args.root/'library', args.reception)
-                            published = reading.step()
-                        if published:
-                            emit(service=service, stage='diagnostics', queue='copies', code='completed',
-                                 detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': published}])
+                        while not stop.is_set() and time.monotonic() < reading_until:
+                            with deadline(STEP_SECONDS):
+                                if reading is None:
+                                    reading = reading_service(runtime.catalog, args.root/'library', args.reception)
+                                result = reading.step()
+                            if isinstance(reading, ReadingContinuous):
+                                processed = result in ('done', 'retry')
+                            else:
+                                processed = bool(result)
+                                if result:
+                                    emit(service=service, stage='diagnostics', queue='copies', code='completed',
+                                         detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
+                            if not processed:
+                                reading_at = time.monotonic() + POLL_SECONDS
+                                break
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
-                    reading_at = time.monotonic() + POLL_SECONDS
+                        reading_at = time.monotonic() + POLL_SECONDS
                 for actor in actors:
                     if next_check.get(actor.queue, 0) > time.monotonic():
                         continue

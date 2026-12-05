@@ -23,6 +23,7 @@ from library.work_items import Item, WorkItems
 METHOD = 'reading-copy-v4'
 PREVIOUS_METHOD = 'reading-copy-v3'
 FAMILY_WAIT = 'reading_family_unconfirmed'
+METADATA_WAIT = 'reading_metadata_pending'
 OUTSIDE_CUTOFF = 'Admission precedes the continuous reading cutoff'
 PAGE = 64
 RECENT = timedelta(minutes=5)
@@ -136,7 +137,7 @@ class ReadingContinuous:
 
     def discover(self, now: datetime) -> None:
         # Page small, indexed admission pointers before joining detailed operation journals.
-        # Revisit the family on the same pages even when the admission operation has not changed.
+        # Revisit metadata and family holds even when the admission operation has not changed.
         # A v3 failure with the same admission and policy is replayed only for the old family diagnostic.
         reserved_assets = {record['asset'] for record in self.publisher.records().values()}
         with self.store._database.connection(write=True) as db:
@@ -159,15 +160,18 @@ class ReadingContinuous:
                                  AND (w.state<>'done' OR replay.cutoff)
                                  AND NOT (w.state='failed' AND w.method=(%(previous_method)s || policy.suffix)
                                           AND w.last_error NOT LIKE %(family_error)s))
-                             OR (family.missing AND w.state IN ('ready','waiting'))
-                             OR (NOT family.missing AND w.state='blocked' AND w.wait_reason=%(family_wait)s))
+                             OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
+                             OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s)
+                                 AND hold.reason<>w.wait_reason))
                     THEN o.id
-                    END AS operation, %(method)s || policy.suffix, replay.cutoff, family.missing, w.state
+                    END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason, w.state, w.wait_reason
                 FROM inputs i
                 LEFT JOIN page ON page.asset=i.asset
                 LEFT JOIN asset_admission p ON p.asset=i.asset
                 LEFT JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                 LEFT JOIN work_items w ON w.stage='reading' AND w.item=i.asset
+                LEFT JOIN work_items m ON m.stage='metadata' AND m.item=i.asset
+                    AND m.state IN ('ready','claimed','waiting')
                 LEFT JOIN assets a ON a.id=i.asset
                 CROSS JOIN LATERAL (SELECT coalesce((o.payload::json->>'committed_at')::timestamptz < %(cutoff)s, TRUE)
                                     AS historical) scope
@@ -181,6 +185,8 @@ class ReadingContinuous:
                                           THEN metadata.overrides->>'family'
                                           ELSE metadata.result #>> '{work,family}' END)=ANY(%(families)s), FALSE),
                     FALSE) AS missing) family
+                CROSS JOIN LATERAL (SELECT CASE WHEN m.item IS NOT NULL THEN %(metadata_wait)s
+                    WHEN family.missing THEN %(family_wait)s ELSE '' END AS reason) hold
                 CROSS JOIN LATERAL (SELECT CASE WHEN scope.historical THEN ':backfill' ELSE '' END
                     || CASE WHEN metadata.result #>> '{one_shot_proof,method}' = %(proof)s
                             THEN ':one-shot' ELSE '' END AS suffix) policy
@@ -196,18 +202,19 @@ class ReadingContinuous:
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
                       'previous_method': PREVIOUS_METHOD + ':' + self.cutoff.isoformat(),
-                      'family_wait': FAMILY_WAIT, 'statuses': list(COMIC_STATUSES),
+                      'family_wait': FAMILY_WAIT, 'metadata_wait': METADATA_WAIT, 'statuses': list(COMIC_STATUSES),
                       'conflicts': sorted(IDENTITY_CONFLICTS), 'families': list(COMIC_FAMILIES),
                       'cutoff_detail': '%' + OUTSIDE_CUTOFF,
                       # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
                       'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
-            for asset, _, operation, method, replay, family_missing, state in rows:
+            for asset, _, operation, method, replay, reason, state, wait_reason in rows:
                 reserved = asset in reserved_assets
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
-                if operation and (not reserved or state in ('ready', 'waiting')):
+                if operation and (not reserved or state in ('ready', 'waiting')
+                                  or (state == 'blocked' and wait_reason == METADATA_WAIT)):
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
-                                     replay=bool(replay), blocked=FAMILY_WAIT if family_missing and not reserved else '')
+                                     replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
         page = [asset for asset, in_page, *_ in rows if in_page]
         self.after = page[-1] if len(page) == PAGE else ''
 
@@ -225,7 +232,8 @@ class ReadingContinuous:
         # Ready and waiting v3 items must pass discovery before running under v4. Recover only expired claims here.
         previous += tuple(f'{PREVIOUS_METHOD}:{self.cutoff.isoformat()}{scope}{proof}'
                           for scope in scopes for proof in ('', ':one-shot'))
-        return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous)
+        return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous,
+                               wait_for_stage='metadata')
 
     def publication_gate(self, now: datetime) -> str:
         if self.publisher.paused:
@@ -284,11 +292,11 @@ class ReadingContinuous:
                               diagnostic={'reason': 'nas_unavailable'})
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
-    def step(self) -> None:
+    def step(self) -> str:
         now = datetime.now(timezone.utc)
         try:
             if not self.publication_gate(now):
                 self.discover(now)
-            self.actor.step(now=now)
+            return self.actor.step(now=now)
         except psycopg.Error as exc:
             raise LibraryError('Reading queue storage unavailable') from exc
