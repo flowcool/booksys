@@ -441,6 +441,50 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
+        from datetime import datetime, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
+
+        work = WorkItems(catalog.backend()._database)
+        self.addCleanup(work.close)
+        now = datetime.now(timezone.utc)
+        work.add('reading', asset_id, input_rev=operation, method=f'reading-copy-v1:{cutoff.isoformat()}', now=now)
+        old = work.claim('reading', 'reading', now=now)
+        assert old is not None
+        self.assertTrue(work.fail(old, 'Reading publication requires a confirmed family, series and issue', now=now))
+
+        current = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(current.close)
+        current.discover(now)
+        retry = current.claim(now)
+        self.assertIsNotNone(retry)
+        assert retry is not None
+        self.assertEqual((retry.item, retry.input_rev, retry.attempts), (asset_id, operation, 1))
+
+        self.assertTrue(work.fail(retry, 'Still ineligible under current rules', now=now))
+        current.discover(now)
+        self.assertIsNone(current.claim(now))
+
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
         import json
         from unittest.mock import patch

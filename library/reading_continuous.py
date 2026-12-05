@@ -16,7 +16,8 @@ from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
 
-METHOD = 'reading-copy-v1'
+# Bump when reading eligibility changes so unfinished work can run again.
+METHOD = 'reading-copy-v2'
 PAGE = 64
 RECENT = timedelta(minutes=5)
 POLL_SECONDS = 30
