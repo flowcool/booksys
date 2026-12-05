@@ -145,6 +145,16 @@ class WorkActor:
             return 'defer'
         except Exception as exc:
             details = exception_details(exc)
+            if item.stage == 'copies':
+                if isinstance(exc, LibraryError) and exc.args == ('processing_lock_busy',):
+                    details['reason'] = 'processing_lock_busy'
+                reason = details['reason']
+                if reason in ('processing_lock_busy', 'storage_busy'):
+                    stamp = self._now(now)
+                    self.work.wait(item, reason, stamp + timedelta(seconds=30), now=stamp,
+                                   error=diagnostic_text(work_diagnostic(details, deferred=True)))
+                    self._report_result(item, 'defer', details)
+                    return 'defer'
             # Persist the same filtered cause that reaches stderr, never raw exception text.
             self.work.retry(item, diagnostic_text(work_diagnostic(details)), retry_delay(item.attempts), now=self._now(now))
             self._report_result(item, 'retry', details)

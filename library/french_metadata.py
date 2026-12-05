@@ -16,6 +16,8 @@ from library.primitives import LibraryError
 
 BASE = 'https://www.bedetheque.com'
 PARSER_VERSION = 'cbzforge-67823315-booksys-adapter-1'
+ONE_SHOT_PROOF_METHOD = 'bedetheque-one-shot-v1'
+FAMILIES = {'Franco-Belge': 'BD', 'Manga': 'Manga', 'Comics': 'Comics'}
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,82 @@ def page_id(url: str, kind: str) -> str | None:
 
 def text(node: Any) -> str | None:
     return ' '.join(node.get_text(' ', strip=True).split()) or None if node else None
+
+
+def parse_series_family(body: str) -> str | None:
+    soup = BeautifulSoup(body, 'html.parser')
+    return FAMILIES.get(text(soup.select_one('li[title="Origine de la série"]')) or '')
+
+
+def has_one_shot_proof(result: dict[str, Any]) -> bool:
+    proof = result.get('one_shot_proof')
+    return isinstance(proof, dict) and proof.get('method') == ONE_SHOT_PROOF_METHOD
+
+
+def album_has_empty_tome(body: str) -> bool:
+    soup = BeautifulSoup(body, 'html.parser')
+    fields = soup.select('meta[itemprop="alternativeheadline"]')
+    return bool(fields) and all(field.has_attr('content') and not str(field['content']).strip()
+                                for field in fields)
+
+
+def parse_series_one_shot(body: str, album_url: str) -> bool:
+    """Verify the selected album against the series page's ordinary albums."""
+    soup = BeautifulSoup(body, 'html.parser')
+    selected = page_id(album_url, 'album')
+    if not selected:
+        return False
+    count = soup.select_one('li[title="Nombre de tomes de la série"]')
+    if count is not None:
+        if text(count) != '1 tome':
+            return False
+    elif text(soup.select_one('h1 .bdt-ah-type')) != 'One shot :':
+        return False
+
+    shelf = soup.select_one('ul.bdt-box-albums-liste')
+    if shelf is None:
+        # A series with a single album can omit the shelf and show only the album card.
+        if text(soup.select_one('section#albums > .bdt-section-head .bdt-sub')) != '1 album':
+            return False
+        cards = soup.select('section#albums > article.bdt-edition > .bdt-edition-head h3 a[href]')
+        try:
+            return len(cards) == 1 and page_id(str(cards[0]['href']), 'album') == selected
+        except (LibraryError, ValueError):
+            return False
+
+    ordinary = set()
+    in_group = False
+    for row in shelf.select(':scope > li'):
+        classes = row.get('class', [])
+        in_group = in_group or 'bdt-box-albums-grp' in classes
+        link = row.select_one(':scope > a[href]')
+        if link is None:
+            continue
+        try:
+            album = page_id(str(link['href']), 'album')
+        except (LibraryError, ValueError):
+            continue
+        if not album:
+            continue
+        number = link.select_one('.bdt-box-albums-num[title]')
+        if (not in_group and not classes and number is not None
+                and re.fullmatch(r'(?:\d+[a-z]?)?', str(number['title']), re.I)):
+            ordinary.add(album)
+        elif album == selected:
+            return False
+    return ordinary == {selected}
+
+
+def parse_album_series_url(body: str) -> str | None:
+    soup = BeautifulSoup(body, 'html.parser')
+    link = soup.select_one('h1 a[href]')
+    if link is None:
+        return None
+    try:
+        url = reference_url(str(link['href']))
+        return url if page_id(url, 'series') else None
+    except (LibraryError, ValueError):
+        return None
 
 
 def parse_series_search(body: str) -> list[SeriesReference]:
@@ -173,8 +251,7 @@ def parse_album_page(body: str, url: str, retrieved_at: str) -> ReferenceCandida
     genre = value('meta[itemprop="genre"]', 'content')
     if genre:
         labels = [part.strip() for part in genre.split(' - ') if part.strip()]
-        families = {'Franco-Belge': 'BD', 'Manga': 'Manga', 'Comics': 'Comics'}
-        fields['family'] = families.get(labels[0]) if labels else None
+        fields['family'] = FAMILIES.get(labels[0]) if labels else None
         fields['genres'] = [part.strip() for label in (labels[1:] if fields['family'] else labels)
                             for part in label.split(',') if part.strip()]
         words = ''.join(char for char in unicodedata.normalize('NFKD', genre.casefold())
@@ -205,6 +282,42 @@ class DiscoveryResult:
     candidates: list[ReferenceCandidate] = field(default_factory=list)
     reason: str = ''
     truncated: bool = False
+
+
+def clean_discovery_label(label: str) -> tuple[str, str, str]:
+    """Return a search label, possible author and issue from a release label."""
+    noise = r'(?:fr|french|vf|vostfr|full)'
+    text = re.sub(r'@[\w-]+$', '', label.strip()).replace('_', ' ').strip()
+    author = ''
+    leading = re.match(r'^\[([^\[\]]+)\]\s*', text)
+    if leading and not re.fullmatch(noise + r'|traduction ia', leading[1].strip(), re.I):
+        author = leading[1].strip()
+        text = text[leading.end():]
+
+    text = re.sub(r'\[\s*(?:' + noise + r'|traduction ia)\s*\]|\(\s*(?:' + noise + r'|\d+)\s*\)',
+                  ' ', text, flags=re.I)
+    trailing_noise = r'\s*\{[^{}]*\}|\s+' + noise + r'\b'
+    text = re.sub(r'(?:' + trailing_noise + r')+\s*$', '', text, flags=re.I).strip()
+    if credit := re.fullmatch(r'(.+?)(?:\s+[-–—]\s+\[([^\[\]]+)\]|\s+\(([^()]+)\))', text):
+        name = (credit[2] or credit[3]).strip()
+        key = ''.join(char for char in unicodedata.normalize('NFKD', name.casefold().replace('’', "'"))
+                      if not unicodedata.combining(char))
+        qualifiers = {'integrale', 'couleur', 'couleurs', 'n&b', 'nb', 'noir et blanc',
+                      'edition', 'ed.', 'reedition', 'tome unique', 'one shot', 'one-shot',
+                      'artbook', 'hs', 'hors-serie', 'hors serie', 'coffret'}
+        articles = {'le', 'la', 'les', 'un', 'une', 'des', "l'"}
+        if (re.fullmatch(r"[^\W\d_]+(?:[ .’'-]+[^\W\d_]+)*", name) and key not in articles
+                and (credit[2] or ' '.join(key.split()) not in qualifiers)):
+            author = author or name
+            text = credit[1]
+
+    text = re.sub(r'(?:\s*\[[^\[\]]*\]|' + trailing_noise + r')+\s*$', '', text, flags=re.I)
+    text = ' '.join(text.split()).strip(' -–—')
+    if volume := re.fullmatch(r'(.+?)\s+[-–—]\s+T\s*(\d{1,3})(?:\s+[-–—]\s+.+)?', text, re.I):
+        return volume[1], author, volume[2]
+    if leading_number := re.fullmatch(r'(\d{1,3})\s+[-–—]\s+(.+)', text):
+        return leading_number[2], author, leading_number[1]
+    return text, author, ''
 
 
 def normalized_work_label(value: str) -> str:

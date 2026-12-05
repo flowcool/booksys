@@ -43,6 +43,7 @@ class BusinessStages:
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
                 if (obligation.stage == 'metadata' and prior.get('outcome') == 'retry' and failures
+                        and prior.get('method') == obligation.method
                         and prior.get('evidence') == evidence_version(state['assets'][key])):
                     from library.dependency_recovery import DependencyRecovery
                     proof = DependencyRecovery(self.catalog.directory/'dependency-readiness.yaml',
@@ -96,6 +97,12 @@ class BusinessStages:
         webtoon_classified = recorded.get('collection') == 'webtoon'
         metadata_due = (changed or not webtoon_classified) if webtoon else (
             recorded.get('status') != 'identified' and (changed or due <= now or method_changed))
+        if not webtoon and recorded.get('status') == 'identified':
+            from library.work_enrichment import one_shot_album, series_family_album
+
+            method_changed = prior.get('method') != METHODS['metadata']
+            metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
+                                and (series_family_album(asset, recorded) or one_shot_album(asset, recorded)))
         if metadata_due:
             if method_changed and not changed:
                 # A completed work item ignores a new due date for the same revision.

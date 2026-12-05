@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 
 from library.catalog import Catalog
+from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (PUBLICATION_DETAILS, Candidate, ReadingPilot, ReadingPublisher,
                              configured, reservation, reservation_status, select_candidate)
@@ -16,7 +17,9 @@ from library.stage_model import StepResult, Task
 from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
 
-METHOD = 'reading-copy-v1'
+# Bump when reading eligibility changes so unfinished work can run again.
+METHOD = 'reading-copy-v3'
+OUTSIDE_CUTOFF = 'Admission precedes the continuous reading cutoff'
 PAGE = 64
 RECENT = timedelta(minutes=5)
 POLL_SECONDS = 30
@@ -34,7 +37,11 @@ def service(catalog: Catalog, library: Path, reception: Path | None = None) -> R
     publisher = configured(catalog.directory)
     if publisher is None:
         raise LibraryError('Reading cutoff requires a reading root')
-    return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception)
+    backfill = os.environ.get('BOOKSYS_READING_BACKFILL', '0')
+    if backfill not in ('0', '1'):
+        raise LibraryError('BOOKSYS_READING_BACKFILL must be 0 or 1')
+    return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception,
+                             backfill=backfill == '1')
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -49,8 +56,10 @@ def cutoff_at(setting: str) -> datetime:
 
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
-                 cutoff: datetime, *, reception: Path | None = None):
+                 cutoff: datetime, *, reception: Path | None = None, backfill: bool = False):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
+        # Backfill admits committed admissions from before the cutoff, including journals without committed_at.
+        self.backfill = backfill
         self.store = catalog.backend()
         self.method = METHOD + ':' + cutoff.isoformat()
         self.work = WorkItems(self.store._database, max_attempts={'reading': 3},
@@ -129,32 +138,53 @@ class ReadingContinuous:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
                     SELECT asset FROM asset_admission
-                    WHERE asset > %s ORDER BY asset LIMIT %s
+                    WHERE asset > %(after)s ORDER BY asset LIMIT %(page)s
                 ), recent AS MATERIALIZED (
-                    SELECT item FROM work_items WHERE stage='copies' AND completed_at >= %s
-                    ORDER BY completed_at DESC, item LIMIT %s
+                    SELECT item FROM work_items WHERE stage='copies' AND completed_at >= %(recent)s
+                    ORDER BY completed_at DESC, item LIMIT %(page)s
                 ), inputs AS (
                     SELECT asset FROM page UNION SELECT item FROM recent
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN o.phase='committed' AND o.ownership_valid IS TRUE
                         AND p.status IN ('classified','periodical')
+                        AND (%(backfill)s OR NOT scope.historical)
                         AND (w.input_rev IS DISTINCT FROM o.id
-                             OR (w.method IS DISTINCT FROM %s AND w.state<>'done'))
-                    THEN CASE WHEN (o.payload::json->>'committed_at')::timestamptz >= %s
-                         THEN o.id END
-                    END AS operation
+                             OR (w.method IS DISTINCT FROM policy.method AND (w.state<>'done' OR replay.cutoff)))
+                    THEN o.id
+                    END AS operation, policy.method, replay.cutoff
                 FROM inputs i
                 LEFT JOIN page ON page.asset=i.asset
                 LEFT JOIN asset_admission p ON p.asset=i.asset
                 LEFT JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                 LEFT JOIN work_items w ON w.stage='reading' AND w.item=i.asset
+                LEFT JOIN assets a ON a.id=i.asset
+                CROSS JOIN LATERAL (SELECT coalesce((o.payload::json->>'committed_at')::timestamptz < %(cutoff)s, TRUE)
+                                    AS historical) scope
+                CROSS JOIN LATERAL (SELECT %(method)s
+                    || CASE WHEN scope.historical THEN ':backfill' ELSE '' END
+                    || CASE WHEN a.payload::json #>> '{record,work_result,one_shot_proof,method}' = %(proof)s
+                            THEN ':one-shot' ELSE '' END AS method) policy
+                CROSS JOIN LATERAL (SELECT CASE WHEN %(backfill)s AND scope.historical AND w.state='done'
+                    THEN (SELECT e.detail LIKE %(cutoff_detail)s
+                                 OR (w.method LIKE ANY(%(legacy_methods)s) AND e.detail LIKE %(legacy_detail)s)
+                          FROM work_events e
+                          WHERE e.stage='reading' AND e.item=i.asset AND e.to_state='done'
+                          ORDER BY e.id DESC LIMIT 1)
+                    ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
-                """, (self.after, PAGE, max(self.cutoff, now - RECENT), PAGE, self.method, self.cutoff)).fetchall()
-            for asset, _, operation in rows:
+                """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
+                      'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
+                      'proof': ONE_SHOT_PROOF_METHOD,
+                      'cutoff_detail': '%' + OUTSIDE_CUTOFF,
+                      # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
+                      'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],
+                      'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
+            for asset, _, operation, method, replay in rows:
                 if operation and asset not in reserved_assets:
-                    self.work.add_in(db, 'reading', asset, input_rev=operation, method=self.method, now=now)
-        page = [asset for asset, in_page, _ in rows if in_page]
+                    self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
+                                     replay=bool(replay))
+        page = [asset for asset, in_page, *_ in rows if in_page]
         self.after = page[-1] if len(page) == PAGE else ''
 
     def gate(self, now: datetime) -> str:
@@ -165,7 +195,10 @@ class ReadingContinuous:
         return ''
 
     def claim(self, now: datetime) -> Item | None:
-        return self.work.claim('reading', 'reading', now=now, method=self.method)
+        scopes = ('', ':backfill') if self.backfill else ('',)
+        methods = tuple(self.method + scope + proof for scope in scopes for proof in ('', ':one-shot'))
+        previous = tuple(f'reading-copy-v{version}:{self.cutoff.isoformat()}' for version in (1, 2))
+        return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous)
 
     def publication_gate(self, now: datetime) -> str:
         if self.publisher.paused:
@@ -189,7 +222,7 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
             with self.store._database.connection() as db:
                 row = db.execute("""
-                    SELECT (o.payload::json->>'committed_at')::timestamptz >= %s, EXISTS (
+                    SELECT %s OR coalesce((o.payload::json->>'committed_at')::timestamptz >= %s, FALSE), EXISTS (
                         SELECT 1 FROM origins src
                         WHERE src.asset_id=p.asset AND src.availability='validated'
                             AND (NOT starts_with(src.source_ref, 'external:')
@@ -198,14 +231,17 @@ class ReadingContinuous:
                     FROM asset_admission p
                     JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                     WHERE p.asset=%s AND o.id=%s AND o.phase='committed' AND o.ownership_valid IS TRUE
-                    """, (self.cutoff, task.entity, task.input_revision)).fetchone()
+                    """, (self.backfill, self.cutoff, task.entity, task.input_revision)).fetchone()
             if row is None:
                 # The next discovery page will queue the newer committed admission.
                 return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
-            if not row[0] or not row[1]:
+            if not row[0]:
+                return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
+            if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
-                                        operation=task.input_revision, require_selection=True, locations=locations,
+                                        operation=task.input_revision, require_selection=True,
+                                        allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
                                         legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))

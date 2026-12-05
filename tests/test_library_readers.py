@@ -136,6 +136,53 @@ class ReaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(LibraryError, 'Archive expansion limit'):
                     inspect_archive(source, '.cbz', publication=True)
 
+    def test_zip_disk_fields_distinguish_single_disk_zip64_from_multipart(self) -> None:
+        from library.reader_worker import PendingFile, inspect_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', image_bytes())
+                archive.comment = b'c' * 65535
+            classic = source.read_bytes()
+            end = classic.index(b'PK\x05\x06')
+            directory = classic.index(b'PK\x01\x02')
+            zip64_end = struct.pack('<4sQHHIIQQQQ', b'PK\x06\x06', 44, 45, 45, 0, 0,
+                                    1, 1, end - directory, directory)
+            locator = struct.pack('<4sIQI', b'PK\x06\x07', 0, end, 1)
+            zip64 = bytearray(classic[:end] + zip64_end + locator + classic[end:])
+            locator_offset = end + len(zip64_end)
+            classic_end = locator_offset + len(locator)
+            struct.pack_into('<HH', zip64, classic_end + 4, 0xffff, 0xffff)
+            struct.pack_into('<H', zip64, directory + 34, 0xffff)
+
+            with self.subTest(case='single-disk ZIP64'):
+                source.write_bytes(zip64)
+                result = inspect_archive(source, '.cbz')
+                self.assertEqual((result['status'], result['pages']), ('validated', 1))
+
+            for name, archive_bytes, field, offset, value in (
+                ('classic disk', classic, '<H', end + 4, 1),
+                ('classic directory disk', classic, '<H', end + 6, 1),
+                ('classic entry counts differ', classic, '<H', end + 8, 0),
+                ('classic disk without ZIP64 locator', classic, '<H', end + 4, 0xffff),
+                ('classic member without ZIP64 locator', classic, '<H', directory + 34, 0xffff),
+                ('classic disk with ZIP64 locator', zip64, '<H', classic_end + 4, 1),
+                ('ZIP64 member disk', zip64, '<H', directory + 34, 1),
+                ('ZIP64 disk', zip64, '<I', end + 16, 1),
+                ('ZIP64 directory disk', zip64, '<I', end + 20, 1),
+                ('ZIP64 entry counts differ', zip64, '<Q', end + 24, 0),
+                ('ZIP64 locator disk', zip64, '<I', locator_offset + 4, 1),
+                ('ZIP64 locator with zero disks', zip64, '<I', locator_offset + 16, 0),
+                ('ZIP64 locator with two disks', zip64, '<I', locator_offset + 16, 2),
+            ):
+                with self.subTest(case=name):
+                    multipart = bytearray(archive_bytes)
+                    struct.pack_into(field, multipart, offset, value)
+                    source.write_bytes(multipart)
+                    with self.assertRaisesRegex(PendingFile, '^Multipart ZIP$'):
+                        inspect_archive(source, '.cbz')
+
     def test_strict_gtin_cbz_round_trip_records_both_hashes(self):
         from library.admission import projection, publication_comicinfo
         from library.readers import sha256
@@ -313,7 +360,8 @@ print(json.dumps({'limit': limit}))
         with patch('library.decode.WORK_ROOT', str(work)):
             result = inspect_file(source, stable_seconds=0)
             self.assertEqual(result['status'], 'validated', result)
-            self.assertEqual(result, inspect_file(comic, stable_seconds=0))
+            self.assertEqual(result['original_suffix'], source.suffix)
+            self.assertEqual({**result, 'original_suffix': comic_suffix}, inspect_file(comic, stable_seconds=0))
             manifest = result['page_manifest']
             cover = root / 'cover'
             cover.mkdir()
@@ -328,7 +376,48 @@ print(json.dumps({'limit': limit}))
         self.assertEqual(source.read_bytes(), original)
         return manifest
 
-    def test_generic_multi_volume_and_mismatched_suffix_stay_pending(self):
+    def test_intake_uses_actual_format_and_omits_macos_metadata(self) -> None:
+        from library.decode import run
+        from library.transform import transform_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            work = root / 'work'
+            work.mkdir()
+            page = image_bytes()
+            name = 'pages/01.png'
+            with patch('library.decode.WORK_ROOT', str(work)):
+                for suffix, macos_metadata in (('.cbr', False), ('.CBZ', True), ('.rar', True)):
+                    with self.subTest(suffix=suffix):
+                        source = root / ('volume' + suffix)
+                        with zipfile.ZipFile(source, 'w') as archive:
+                            archive.writestr(name, page)
+                            if macos_metadata:
+                                archive.writestr('__MACOSX/._x', b'sidecar')
+                                archive.writestr('._page.jpg', b'sidecar')
+                                archive.writestr('pages/__MACOSX/preview.zip', b'metadata')
+                        result = inspect_file(source, stable_seconds=0)
+                        self.assertEqual(result['status'], 'validated', result)
+                        self.assertEqual(result['format'], 'cbz')
+                        self.assertEqual(result['original_suffix'], suffix)
+                        self.assertEqual(result['pages'], 1)
+                        self.assertEqual(result['ancillary_manifest'], {})
+                        cover = root / ('cover' + suffix)
+                        cover.mkdir()
+                        first_page = run('first_page', source, {'asset_sha256': result['sha256'],
+                            'reader_policy': result['reader_policy'], 'member': result['page_manifest'][0]},
+                            destination=cover)
+                        self.assertEqual(first_page['status'], 'extracted', first_page)
+                        self.assertEqual((cover / 'first-page.img').read_bytes(), page)
+                        output = root / ('copy' + suffix)
+                        output.mkdir()
+                        transformed = transform_archive(source, output, b'<ComicInfo/>', result['sha256'])
+                        self.assertEqual(transformed['original_suffix'], suffix)
+                        with zipfile.ZipFile(output / 'book.cbz') as archive:
+                            self.assertCountEqual(archive.namelist(), [name, 'ComicInfo.xml'])
+                            self.assertEqual(archive.read(name), page)
+
+    def test_generic_multi_volume_and_unknown_signature_stay_pending(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             page = image_bytes()
@@ -344,19 +433,24 @@ print(json.dumps({'limit': limit}))
                 result = inspect_file(source, stable_seconds=0)
                 self.assertEqual(result['status'], 'pending', result)
                 self.assertIn('possible multi-work archive', result['reason'])
-                with zipfile.ZipFile(source, 'w') as archive:
+                unknown = root / 'unknown.cbr'
+                unknown.write_bytes(b'unknown signature')
+                result = inspect_file(unknown, stable_seconds=0)
+                self.assertEqual(result['status'], 'pending', result)
+                self.assertEqual(result['reason'], 'Suffix and actual format differ')
+
+                nested = root / 'nested.cbz'
+                with zipfile.ZipFile(nested, 'w') as archive:
                     archive.writestr('01.png', page)
-                for suffix in ('.rar', '.cbr'):
-                    wrong_suffix = source.with_suffix(suffix)
-                    wrong_suffix.write_bytes(source.read_bytes())
-                    result = inspect_file(wrong_suffix, stable_seconds=0)
-                    self.assertEqual(result['status'], 'pending', result)
-                    self.assertEqual(result['reason'], 'Suffix and actual format differ')
+                    archive.writestr('volumes.cbz', source.read_bytes())
+                result = inspect_file(nested, stable_seconds=0)
+                self.assertEqual(result['status'], 'pending', result)
+                self.assertEqual(result['reason'], 'Nested container or multi-work batch')
 
 
 
     def test_symlinks_encryption_corruption_and_limits_fail_closed(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch('library.decode.WORK_ROOT', folder):
             root = Path(folder)
             path = root / 'album.cbz'
             with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:

@@ -9,6 +9,7 @@ from typing import Any
 from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
 from library.file_evidence import catalogue_text, clean, opening_readings, qualified_opening_readings
+from library.french_metadata import clean_discovery_label
 from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
@@ -58,7 +59,13 @@ def _series_queries(asset: dict[str, Any], originals: list[str]) -> dict[str, li
     for original in originals:
         parsed = parse_name(original)
         for field in ('series', 'title'):
-            add(catalogue_text(parsed.get(field)), 'label', 3)
+            if value := parsed.get(field):
+                add(catalogue_text(clean_discovery_label(value)[0]), 'label', 3)
+        if not parsed:
+            stem = re.sub(r'\.(?:pdf|cbr|cbz)$', '', original, flags=re.I).strip()
+            label, _, _ = clean_discovery_label(stem)
+            if label != stem:
+                add(catalogue_text(label), 'label', 3)
     for page in pages:
         fields = page['fields']
         series = catalogue_text(fields.get('series'))

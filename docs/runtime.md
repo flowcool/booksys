@@ -94,6 +94,16 @@ admission transaction time. An operation that started before the cutoff and
 committed after it can qualify. Journals that predate this timestamp are
 excluded. Keep the same cutoff on restart.
 
+Set `BOOKSYS_READING_BACKFILL=1` to also publish committed admissions from
+before the cutoff, including journals without `committed_at` (historical
+backfill, Florent 2026-12-05). All other rules stay the same: source scope,
+family, accepted number, duplicate and review holds, issue identity, the
+publish-once journal, the pause and one reading job per turn. The normal sweep
+finds these admissions. A job that fails after the retry limit stays failed
+until a method change. The external historical collection stays out. Unset the
+setting or set `0` and restart to stop. Published files and the journal stay.
+Any other value stops reading publication at startup.
+
 Every 30 seconds the worker checks up to 64 recent ordinary copy completions
 from the last five minutes and sweeps up to 64 admission keys for missed
 completions. Each turn processes at most one reading job before returning to

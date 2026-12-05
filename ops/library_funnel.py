@@ -77,7 +77,8 @@ def render(report: dict[str, Any]) -> str:
     out += ['## Assets (distinct files by content)', '',
             table(report['assets'] + [{'source': 'TOTAL', 'channel': '', **report['asset_totals']}],
                   ['source', 'channel', 'assets', 'classified', 'holding', 'periodical', 'webtoon',
-                   'no_admission', 'reading_done']), '']
+                   'no_admission', 'reading_published', 'reading_already_published', 'reading_out_of_scope',
+                   'reading_done_unclassified']), '']
     out += ['## Unresolved assets (holding or no admission)', '',
             table(report['unresolved'], ['source', 'assets', 'no_bdnex_candidate', 'isbn', 'printed_ok',
                                          'printed_unavailable', 'printed_not_read', 'no_evidence']), '']

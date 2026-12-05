@@ -5,6 +5,11 @@ from pathlib import Path
 from typing import Any, Callable
 from dataclasses import dataclass
 import copy
+import logging
+import re
+from threading import Lock
+from time import monotonic
+from library.bibliographic import equivalent_isbn, isbn13
 from library.codec import encode, decode
 from library.operational_fields import sync, values, FIELDS, records as operational_records
 from library.postgres import guards
@@ -413,10 +418,81 @@ class RuntimeObservation:
             db.execute('INSERT INTO runtime_activation VALUES (%s,%s) ON CONFLICT(role) DO UPDATE SET payload=excluded.payload',(role,encode(value)))
 
 
+_SEPARATOR = '[[:space:].–−-]*'
+_ISBN_13 = f'9{_SEPARATOR}7{_SEPARATOR}[89](?:{_SEPARATOR}[0-9]){{10}}'
+_ISBN_10 = f'[0-9](?:{_SEPARATOR}[0-9]){{8}}{_SEPARATOR}[0-9Xx]'
+_ISBN_SQL_PATTERN = f'(?<![0-9])({_ISBN_13}|{_ISBN_10})(?![0-9Xx])'
+# Python equivalent of the SQL pattern, used to index a page retained after the index was built.
+_ISBN_PATTERN = re.compile(_ISBN_SQL_PATTERN.replace('[[:space:]', r'[\s'))
+
+
+_ALBUM_PREFIXES = ('https://www.bedetheque.com/BD-%', 'https://www.bedetheque.com/album/index/i/%')
+_ALBUM_URLS_SQL = 'SELECT url FROM provider_cache WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)'
+
+
 class ProviderCache:
     def __init__(self, directory: Path, namespace: str):
         self._database=Database.configured(directory)
         self.namespace=namespace
+        self._album_isbns: dict[str, set[str]] = {}
+        self._album_isbns_expires = float('-inf')
+        self._album_isbns_lock = Lock()
+        self._album_urls: set[str] = set()     # album pages already read into the index
+        self._album_built = False
+
+    def bedetheque_album_urls(self, isbn: str) -> set[str]:
+        """Return possible matches. Only the album parser can verify the ISBN."""
+        if isbn13(isbn) != isbn:
+            return set()
+        with self._album_isbns_lock:
+            if monotonic() >= self._album_isbns_expires:
+                pattern = _ISBN_SQL_PATTERN
+                index: dict[str, set[str]] = {}
+                try:
+                    with self._database.connection(seconds=120) as db:
+                        urls = {row[0] for row in db.execute(_ALBUM_URLS_SQL, (self.namespace, *_ALBUM_PREFIXES))}
+                        rows = db.execute('''
+                            SELECT url, matches[1] FROM provider_cache
+                            CROSS JOIN LATERAL regexp_matches((payload::json->>'body') COLLATE "C", %s, 'g') AS matches
+                            WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
+                        ''', (pattern, self.namespace, *_ALBUM_PREFIXES))
+                        for url, raw in rows:
+                            if code := equivalent_isbn(raw):
+                                index.setdefault(code, set()).add(url)
+                except Exception as error:
+                    # Degrade to no ISBN match and retry later; never raise out of enrichment.
+                    logging.getLogger(__name__).warning('Bedetheque ISBN index scan failed: %s', error)
+                    self._album_isbns_expires = monotonic() + 900
+                    return self._album_isbns.get(isbn, set()).copy()
+                self._album_isbns, self._album_urls, self._album_built = index, urls, True
+                self._album_isbns_expires = monotonic() + 86400
+            elif self._album_built:
+                self._index_new_pages()
+            return self._album_isbns.get(isbn, set()).copy()
+
+    def _index_new_pages(self) -> None:
+        """Index album pages that another process retained after the build. The URL list is cheap: the bodies
+        are not read, and only the pages not yet indexed are fetched. A failure keeps the current index."""
+        try:
+            with self._database.connection() as db:
+                new = [row[0] for row in db.execute(_ALBUM_URLS_SQL, (self.namespace, *_ALBUM_PREFIXES))
+                       if row[0] not in self._album_urls]
+                if not new:
+                    return
+                pages = db.execute("SELECT url, payload::json->>'status', payload::json->>'body' FROM provider_cache "
+                                   'WHERE namespace = %s AND url = ANY(%s)', (self.namespace, new)).fetchall()
+        except Exception as error:
+            logging.getLogger(__name__).warning('Bedetheque ISBN index refresh failed: %s', error)
+            return
+        for url, status, body in pages:
+            if status == 'ok' and body:
+                self._add_page(url, body)
+
+    def _add_page(self, url: str, body: str) -> None:
+        self._album_urls.add(url)
+        for match in _ISBN_PATTERN.finditer(body):
+            if code := equivalent_isbn(match.group(1)):
+                self._album_isbns.setdefault(code, set()).add(url)
 
     def get(self, url: str) -> dict[str,Any] | None:
         with self._database.connection() as db:
@@ -428,6 +504,12 @@ class ProviderCache:
         with self._database.connection(write=True) as db:
             db.execute('INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload',(self.namespace,url,encode(value)))
             sync(db,'provider_cache',(self.namespace,url),value)
+        body = value.get('body')
+        if (value.get('status') == 'ok' and isinstance(body, str)
+                and url.startswith(tuple(prefix[:-1] for prefix in _ALBUM_PREFIXES))):
+            with self._album_isbns_lock:
+                if self._album_isbns_expires != float('-inf'):  # never built: the first lookup builds it
+                    self._add_page(url, body)
 
 
 class NativeHistory:

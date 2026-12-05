@@ -1,7 +1,7 @@
 """Work items: one row per piece of work, state in real columns (state-column design).
 
 No payload, no receipt, no guard, no generation. A worker takes one item with one statement
-(FOR UPDATE SKIP LOCKED) and finishes it with a fencing check: the claim is (claimed_by, attempts).
+(FOR UPDATE SKIP LOCKED) and finishes it with a fencing check: the claim is (claimed_by, attempts); claimed_by carries a fresh suffix per claim, so a reset of attempts cannot revive a stale claim.
 A worker that lost its claim cannot finish the item. One event row per state change.
 """
 from __future__ import annotations
@@ -191,12 +191,14 @@ class WorkItems:
 
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
               batch_phase: str = '', batch_members: list[str] | None = None,
-              item: str | None = None, method: str | None = None) -> Item | None:
+              item: str | None = None, method: str | tuple[str, ...] | None = None,
+              expired_methods: tuple[str, ...] = ()) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
-                    " OR (state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s))")
+                    f" OR ({expired})")
         if stage == 'evidence' and batch_phase:
             # Held backfill stays unclaimed. A saved result is fresh proof for a terminal member.
             if batch_phase == 'finished':
@@ -212,8 +214,12 @@ class WorkItems:
             parameters['item'] = item
             eligible = f"({eligible}) AND item=%(item)s"
         if method is not None:
-            parameters['method'] = method
-            eligible = f"({eligible}) AND method=%(method)s"
+            parameters['methods'] = [method] if isinstance(method, str) else list(method)
+            eligible = f"({eligible}) AND (method=ANY(%(methods)s)"
+            if expired_methods:
+                parameters['expired_methods'] = list(expired_methods)
+                eligible += f" OR ({expired} AND method=ANY(%(expired_methods)s))"
+            eligible += ')'
         if stage == 'evidence' and batch_phase:
             parameters['members'] = batch_members or []
             if batch_phase == 'finished':
@@ -227,7 +233,7 @@ class WorkItems:
                 f"WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "
-                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s END, "
+                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s || ':' || gen_random_uuid()::text END, "
                 f"  attempts=CASE WHEN {terminal} THEN 1 ELSE w.attempts+1 END "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, pick.state AS before), "
@@ -295,7 +301,7 @@ class WorkItems:
         stage, at = self._stage(stage), _instant(now)
         with self._tx() as db:
             row = db.execute(
-                "WITH upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
+                "WITH upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s || ':' || gen_random_uuid()::text, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
                 "  WHERE w.stage=%(s)s AND w.item=%(i)s AND w.state IN ('ready','waiting') "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at), "
                 "ev AS (INSERT INTO work_events(stage,item,at,from_state,to_state,detail) SELECT stage, item, %(n)s, 'ready', 'claimed', %(w)s FROM upd) "

@@ -354,7 +354,7 @@ class EvidenceStageTests(unittest.TestCase):
             self.assertEqual(self.catalog.get('assets', key)['printed']['pages'][0]['text'], f'Asterix\n{key}')
         self.assertEqual(self.work.counts('metadata'), {'metadata': {'ready': 3}})
 
-    def test_metadata_method_reopens_task_with_stored_reading_only(self):
+    def test_metadata_method_reopens_task_without_rereading_pages(self):
         from library.automatic import evidence_version
         from library.business_stages import BusinessStages
         from library.metadata import Providers
@@ -376,6 +376,16 @@ class EvidenceStageTests(unittest.TestCase):
         }
         self.catalog.save(state, expected=state['revision'])
 
+        def read_label(path: str, api_key: str, *, data: bytes) -> tuple[int, bytes]:
+            self.assertEqual((path, api_key), ('/v1/chat/completions', 'fixture'))
+            messages = json.loads(data)['messages']
+            self.assertEqual([message['role'] for message in messages], ['system', 'user'])
+            self.assertEqual(json.loads(messages[1]['content']), {'labels': ['origin-1']})
+            fields = {'series': None, 'number': None, 'title': None, 'author': None, 'content_type': 'unknown'}
+            return 200, json.dumps({'choices': [{'finish_reason': 'stop',
+                                                'message': {'content': json.dumps(fields)}}]}).encode()
+
+        self.sync.side_effect = read_label
         providers = Providers(self.root / 'cache', fetch=lambda url: (200, ''), interval=0)
         with patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'}):
             stages = BusinessStages(self.catalog, self.root, self.root, providers)
@@ -389,8 +399,9 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(record['printed'], asset['printed'])
         self.assertEqual(record['work_result']['evidence']['series_queries'],
                          {'Asterix': ['printed'], 'Le devin': ['printed']})
+        self.assertEqual(record['label_hint']['method'], 'label-hint-mistral-v1')
         self.assertFalse(self.work.counts('evidence').get('evidence'))
-        self.sync.assert_not_called()
+        self.sync.assert_called_once()
         self.batch.assert_not_called()
 
     def test_retained_assets_share_one_job_and_cache_results_by_asset(self):
