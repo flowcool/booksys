@@ -11,6 +11,16 @@ from library.primitives import LibraryError
 SOURCE_UNAVAILABLE_ERRNOS = frozenset((errno.ENOENT, errno.EACCES, errno.ESTALE, errno.ENOTDIR, errno.EIO))
 
 
+def signature_format(header: bytes) -> str | None:
+    if header.startswith(b'%PDF-'):
+        return '.pdf'
+    if header.startswith(b'PK\x03\x04'):
+        return '.cbz'
+    if header.startswith(b'Rar!\x1a\x07'):
+        return '.cbr'
+    return None
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)

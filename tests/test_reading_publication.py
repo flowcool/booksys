@@ -441,6 +441,257 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_publishes_proven_one_shots_and_integrals(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timedelta, timezone
+        from typing import cast
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from library.reading_relocation import ReadingRelocation
+        from test_library_publish import setup_library
+
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
+            ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('late-proof', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('no-proof', {'series': 'Album seul'}, '', 'Reading issue number is missing or ambiguous'),
+            ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
+            ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
+             'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
+            ('review', {'series': 'Old series', 'integral': True}, '',
+             'Reading publication requires a confirmed integral'),
+            ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
+             'Reading publication contains multiple integrals for a series'),
+        )
+        for case, fields, target, error in cases:
+            with self.subTest(case=case):
+                base = Path(directory.name) / case
+                base.mkdir()
+                catalog, reception, original, asset_id = setup(base, self)
+                library = base / 'library'
+                reading = base / 'reading'
+                reading.mkdir(mode=0o755)
+                publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+                asset = catalog.get('assets', asset_id)
+                assert asset is not None
+                origin_id = asset['origins'][0]
+                refs = {'assets': [asset_id], 'origins': [origin_id]}
+                state = catalog.working_set('admit', refs)
+                source = original
+                if fields.get('integral'):
+                    source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
+                    state['origins'][origin_id]['path'] = str(source.relative_to(reception))
+                state['assets'][asset_id]['work_result'] = {
+                    'status': 'identified', 'work': {'family': 'BD', 'title': 'Album seul', **fields},
+                    'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
+                                    'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
+                }
+                proof = {'method': 'bedetheque-one-shot-v1',
+                         'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
+                         'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
+                         'ordinary_albums': 1}
+                if case in ('one-shot', 'backfill', 'different-series'):
+                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
+                catalog.save(state, expected=state['revision'])
+                cutoff = datetime.now(timezone.utc)
+                AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+                if case == 'review':
+                    state = catalog.working_set('admit', refs)
+                    state['assets'][asset_id]['reader_selection'] = {'review': 'distinct_edition'}
+                    catalog.save(state, expected=state['revision'])
+                if case == 'existing-integral':
+                    previous = Candidate('f' * 64, asset_id, source, 'BD', 'Club', '4', '', integral=True)
+                    publisher.publish(previous, 'bd/Club/Club Intégrale 04.cbz')
+                backfill = case == 'backfill'
+                if backfill:
+                    cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+                now = max(cutoff, datetime.now(timezone.utc))
+                continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=backfill)
+                self.addCleanup(continuous.close)
+                if case == 'late-proof':
+                    continuous.discover(now)
+                    claimed = continuous.claim(now)
+                    assert claimed is not None
+                    self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
+                    state = catalog.working_set('admit', refs)
+                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
+                    catalog.save(state, expected=state['revision'])
+
+                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
+                    continuous.discover(now)
+                    outcome = continuous.actor.step(now=now)
+                if target:
+                    self.assertEqual(outcome, 'done')
+                    self.assertTrue((reading / target).is_file())
+                    if case == 'one-shot':
+                        self.assertEqual(ReadingRelocation(publisher).inventory(catalog)['unchanged'], [target])
+                else:
+                    self.assertEqual(outcome, 'retry')
+                    self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
+                    self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
+
+    def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
+
+        work = WorkItems(catalog.backend()._database)
+        self.addCleanup(work.close)
+        now = datetime.now(timezone.utc)
+        work.add('reading', asset_id, input_rev=operation, method=f'reading-copy-v1:{cutoff.isoformat()}', now=now)
+        old = work.claim('reading', 'reading', now=now)
+        assert old is not None
+
+        current = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(current.close)
+        current.discover(now)
+        self.assertIsNone(current.claim(now))
+        now += timedelta(seconds=current.work.lease_seconds + 1)
+        expired = current.claim(now)
+        assert expired is not None
+        self.assertEqual((expired.item, expired.method, expired.attempts), (asset_id, old.method, 2))
+        self.assertFalse(work.done(old, now=now))
+        self.assertTrue(work.fail(expired, 'Reading publication requires a confirmed family, series and issue', now=now))
+        current.discover(now)
+        retry = current.claim(now)
+        self.assertIsNotNone(retry)
+        assert retry is not None
+        self.assertEqual((retry.item, retry.input_rev, retry.attempts), (asset_id, operation, 1))
+
+        self.assertTrue(work.fail(retry, 'Still ineligible under current rules', now=now))
+        current.discover(now)
+        self.assertIsNone(current.claim(now))
+
+    def test_stale_claim_cannot_finish_after_a_method_reset(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        catalog, _, _, asset_id = setup_library(Path(directory.name), self)
+        work = WorkItems(catalog.backend()._database, max_attempts={'reading': 3}, lease_seconds=10)
+        self.addCleanup(work.close)
+        now = datetime.now(timezone.utc)
+        work.add('reading', asset_id, input_rev='rev', method='m1', now=now)
+        stale = work.claim('reading', 'reading', now=now)
+        assert stale is not None
+        now += timedelta(seconds=11)
+        second = work.claim('reading', 'reading', now=now)
+        assert second is not None and second.attempts == 2
+        self.assertTrue(work.retry(second, 'again', timedelta(0), now=now))
+        with work._tx() as db:
+            self.assertEqual(work.add_in(db, 'reading', asset_id, input_rev='rev', method='m2', now=now), 'superseded')
+        fresh = work.claim('reading', 'reading', now=now)
+        assert fresh is not None
+        self.assertEqual((fresh.attempts, fresh.method), (stale.attempts, 'm2'))
+        self.assertFalse(work.done(stale, now=now))
+        self.assertTrue(work.done(fresh, now=now))
+
+    def test_backfill_publishes_admission_committed_before_cutoff(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
+        cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+        now = cutoff + timedelta(minutes=10)
+
+        normal = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(normal.close)
+        normal.discover(now)
+        self.assertIsNone(normal.claim(now))
+        # A previously queued job from before the backfill method was marked separately.
+        normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
+        self.assertEqual(normal.actor.step(now=now), 'done')
+        self.assertFalse(list(reading.rglob('*.cbz')))
+
+        backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+        self.addCleanup(backfill.close)
+        backfill.discover(now)
+        self.assertIsNone(normal.claim(now))
+        self.assertEqual(backfill.actor.step(now=now), 'done')
+        self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
+
+    def test_backfill_replays_legacy_out_of_scope_only_for_legacy_methods(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.stage_model import StepResult
+        from library.work_actor import WorkActor
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
+        cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+        now = cutoff + timedelta(minutes=10)
+        backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+        self.addCleanup(backfill.close)
+        detail = 'Admission is outside continuous reading scope'
+        actor = WorkActor(backfill.store, backfill.work, 'reading',
+                          lambda task, at: StepResult('done', diagnostic={'detail': detail}))
+        for method, replayed in ((f'reading-copy-v2:{cutoff.isoformat()}', True),
+                                 (f'{backfill.method}:backfill', False)):
+            with self.subTest(method=method):
+                backfill.work.add('reading', asset_id, input_rev=operation, method=method, now=now)
+                self.assertEqual(actor.step(now=now), 'done')
+                backfill.discover(now)
+                self.assertEqual(backfill.claim(now) is not None, replayed)
+                with backfill.store._database.connection(write=True) as db:
+                    db.execute("DELETE FROM work_items WHERE stage='reading'")
+
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
         import json
         from unittest.mock import patch

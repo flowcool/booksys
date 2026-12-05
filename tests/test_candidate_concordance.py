@@ -271,7 +271,6 @@ class CandidateConcordanceTests(unittest.TestCase):
         self.assertEqual(result['reason_code'], 'cover_strong_cover_disagreement')
 
     def test_metadata_accepts_r3_before_service_insufficient_or_conflicting_fields(self):
-        from copy import deepcopy
         from library.metadata import prepare_enrichment
         key = 'a'*64
         class Snapshot:
@@ -286,7 +285,7 @@ class CandidateConcordanceTests(unittest.TestCase):
                 self.reason = reason
             def match(self, *_, **kw):
                 return {'status': 'ok', 'decision': {'status': 'review', 'reason': self.reason},
-                        'candidates': [deepcopy(candidate())]}
+                        'candidates': [candidate(family='BD')]}
             def get(self, *_):
                 raise AssertionError('Direct R3 must not require a page request')
         for reason in ('insufficient', 'conflicting_file_evidence'):

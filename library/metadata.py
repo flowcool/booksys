@@ -14,13 +14,15 @@ from urllib.parse import urlencode, urlsplit, urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from library.catalog import Catalog
-from library.primitives import LibraryError, now, lock
+from library.french_metadata import clean_discovery_label
+from library.primitives import LibraryError, WorkingState, now, lock
 
 from booksys_core.network_admission import RollingBudget
 from library.cover_transport import fetch_binary
 
 if TYPE_CHECKING:
     from library.bdnex import BDneXClient
+    from library.cover_confirmation import CoverSource
 
 PROVIDER_BUDGET: ContextVar[RollingBudget | None] = ContextVar('current_provider_budget', default=None)
 
@@ -29,17 +31,19 @@ REDIRECT_CHARGE: ContextVar[Callable[[], None] | None] = ContextVar('provider_re
 Fetch = Callable[[str], tuple[int, str]]
 
 
-from library.bibliographic import normalized, isbn13
+from library.bibliographic import equivalent_isbn, normalized, isbn13
 
 
 def discovery_hint(title: str, embedded: dict[str, Any]) -> dict[str, str]:
     """Normalize captured captions for search only, never for identity proof."""
-    title = re.sub(r'\[[^]]*\]|\([^)]*\b(?:pdf|cbr|cbz|epub|scan)\b[^)]*\)', ' ', title, flags=re.I)
-    title = re.sub(r'\b(?:PDF|CBR|CBZ|EPUB|HD|FRENCH|MULTI)\b', ' ', title, flags=re.I)
+    title = re.sub(r'\[\s*(?:pdf|cbr|cbz|epub|hd|multi)\s*\]|\([^)]*\b(?:pdf|cbr|cbz|epub|scan)\b[^)]*\)',
+                   ' ', title, flags=re.I)
+    title, author, number = clean_discovery_label(title)
+    title = re.sub(r'\[[^]]*\]|\b(?:PDF|CBR|CBZ|EPUB|HD|FRENCH|MULTI)\b', ' ', title, flags=re.I)
     title = re.sub(r'\s*[-–|]\s*$', '', title)
     volume = re.search(r'\b(?:tome|vol(?:ume)?|t)\.?\s*(\d+)\b', title, re.I)
-    return {'title': ' '.join(title.split())[:200], 'author': str(embedded.get('Writer', ''))[:120],
-            'number': str(embedded.get('Number', '')) or (volume.group(1) if volume else '')}
+    return {'title': ' '.join(title.split())[:200], 'author': (str(embedded.get('Writer', '')) or author)[:120],
+            'number': str(embedded.get('Number', '')) or number or (volume.group(1) if volume else '')}
 
 
 class QualifiedRedirect(HTTPRedirectHandler):
@@ -110,12 +114,12 @@ class Providers:
         from library.bdnex import configured_client
         self.bdnex = configured_client()
 
-    def get(self, url: str, *, binary: bool = False) -> dict[str, Any]:
+    def get(self, url: str, *, binary: bool = False, cached_only: bool = False) -> dict[str, Any]:
         if self.shared is None:
-            result = self._get(url, binary=binary)
+            result = self._get(url, binary=binary, cached_only=cached_only)
         else:
             with lock(self.shared / 'library-network.lock'):
-                result = self._get(url, binary=binary)
+                result = self._get(url, binary=binary, cached_only=cached_only)
         result = {**result, 'dependency': urlsplit(url).hostname}
         self.events.append({key: result[key] for key in ('status', 'http_status', 'reason', 'dependency', 'retrieved_at', 'expires', 'exception_type', 'failure_reason') if key in result})
         return result
@@ -131,7 +135,7 @@ class Providers:
             return {'status': 'robots_disallowed', 'reason': 'Robots policy disallows cover'}
         return self.get(url, binary=True)
 
-    def _get(self, url: str, *, binary: bool = False) -> dict[str, Any]:
+    def _get(self, url: str, *, binary: bool = False, cached_only: bool = False) -> dict[str, Any]:
         parts = urlsplit(url)
         if (parts.scheme != 'https' or parts.hostname not in
                 ('openlibrary.org', 'catalogue.bnf.fr', 'www.bedetheque.com', 'www.googleapis.com')
@@ -140,8 +144,10 @@ class Providers:
             raise LibraryError('Unqualified provider URL')
         cache_key = 'cover-binary-v1:' + url if binary else url
         cached=self._cache.get(cache_key)
-        if cached is not None and cached['expires']>time.time():
+        if cached is not None and (cached_only or cached['expires'] > time.time()):
             return cached
+        if cached_only:
+            return {'status': 'no_match', 'url': url}
         if parts.hostname == 'www.googleapis.com' and time.monotonic() < self.google_retry_at:
             return {'status': 'unavailable', 'http_status': 429, 'url': url, 'retrieved_at': now()}
         if self.admission is None and self.budget <= 0:
@@ -340,10 +346,44 @@ class Providers:
             return self.edition(reference)
         raise LibraryError('Invalid provider or reference')
 
+    def cached_bedetheque_isbn(self, isbn: str) -> dict[str, Any]:
+        from library.french_metadata import parse_album_page
+
+        attempt: dict[str, Any] = {'source': 'bedetheque', 'isbn': isbn, 'status': 'no_match',
+                                   'retrieved_at': now()}
+        for url in sorted(self._cache.bedetheque_album_urls(isbn)):
+            page = self.get(url, cached_only=True)
+            if page['status'] != 'ok':
+                continue
+            try:
+                album = parse_album_page(page['body'], url, page['retrieved_at'])
+            except LibraryError:
+                continue
+            if equivalent_isbn(album.fields['isbn'] or '') != isbn:
+                continue
+            if 'candidate' in attempt:
+                if attempt['candidate']['edition_ref'] == album.reference_id:
+                    continue  # Both URL forms can name the same album page.
+                attempt.pop('candidate')
+                attempt['status'] = 'ambiguous'
+                break
+            attempt.update(status='ok', candidate=album.to_match_candidate())
+        return attempt
+
 
 def add_assertions(asset: dict[str, Any], response: dict[str, Any]) -> None:
     asset.setdefault('source_attempts', []).append({k: v for k, v in response.items() if k not in ('body', 'fields')})
     asset['source_attempts'] = asset['source_attempts'][-50:]
+
+
+def _printed_code(asset: dict[str, Any]) -> str | None:
+    from library.printed_model import printed_isbns
+
+    printed = asset.get('printed')
+    if not printed or printed.get('status') != 'ok':
+        return None
+    codes, invalid = printed_isbns(printed)
+    return next(iter(codes)) if len(codes) == 1 and not invalid else None
 
 
 def _corroborated_heading_candidates(state: dict[str, Any], asset_id: str,
@@ -390,23 +430,56 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     state = store.result_set('identify', {'assets': [asset_id]})
     asset = state['assets'][asset_id]
     previous = asset.get('work_result', {})
-    from library.evidence_stage import current_barcode
-    from library.file_evidence import printed_evidence
+    from library.asset_evidence import bind_evidence
+    from library.evidence_stage import accepted_identity, current_barcode
+    from library.file_evidence import label_hint_queries, printed_evidence
+    from library.origins import resolve_asset
+    from library.work_enrichment import enrich_work
 
+    accepted = accepted_identity(asset)
     barcode = current_barcode(asset, asset_id)
     if barcode.get('codes') and not asset.get('printed'):
         asset['printed'] = printed_evidence(asset_id, barcode, [])
-    _prepare_album(state, store, asset_id, providers, references, reception=reception)
+    cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
+    _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
+        from library.work_enrichment import refresh_series_metadata
+
+        refresh_series_metadata(asset, previous, providers)
         return state
+    if (asset['work_result']['status'] in ('review', 'no_match')
+            and asset['work_result'].get('reason_code') != 'periodical_issue_uncertain'
+            and (code := _printed_code(asset))):
+        from library.work_enrichment import enrich_printed_isbn_album
+
+        if asset['printed'].get('asset') != asset_id:
+            raise LibraryError('Printed assertions are not bound to this asset')
+        response = providers.cached_bedetheque_isbn(code)
+        add_assertions(asset, response)
+        if response['status'] == 'ok' and not enrich_printed_isbn_album(
+                state, asset_id, code, response['candidate'], providers):
+            return state  # Keep the asset in review when its own labels conflict.
     from library.series_evidence import apply
 
     apply(state, asset_id, providers, previous=previous)
+    result = asset['work_result']
+    if (not accepted and result['status'] in ('review', 'no_match')
+            and result.get('collection') != 'webtoon'
+            and result.get('reason_code') not in ('periodical_issue_uncertain', 'series_proof_conflict')
+            and isinstance(directory := getattr(store, 'directory', None), Path)):
+        def verify_inputs() -> None:
+            if isinstance(state, WorkingState) and state.conflict is not None:
+                store.verify_result(state.conflict)
+
+        labels = bind_evidence(state, asset_id)['labels']
+        queries = label_hint_queries(asset, labels, directory, before_request=verify_inputs)
+        if queries:
+            enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
     return state
 
 
-def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, providers: Providers,
-                   references: list[tuple[str, str]], *, reception: Path | None) -> dict[str, Any]:
+def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
+                   references: list[tuple[str, str]], *, cover_source: CoverSource | None) -> dict[str, Any]:
     asset = state['assets'][asset_id]
     from library.webtoons import webtoon_result
     webtoon = webtoon_result(state, asset_id)
@@ -424,8 +497,6 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
     if periodical is not None:
         asset['work_result'] = periodical
         return state
-    from library.origins import resolve_asset
-    cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
     from library.author_title import existing_title_anchor, title_queries
     from library.bdnex import identity_for, inputs_for
     from library.bdnex_protocol import digest
@@ -525,15 +596,9 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
             if isinstance(hint, dict) and isinstance(hint.get('title'), str) and hint['title'].strip():
                 title, hint_source = hint['title'], source
                 break
-    printed = asset.get('printed')
-    printed_code = None
-    if printed:
-        from library.printed_model import printed_isbns
-        codes, invalid = printed_isbns(printed)
-        if printed.get('status') == 'ok' and len(codes) == 1 and not invalid:
-            printed_code = next(iter(codes))
-    if title and not printed_code:
-        hint = discovery_hint(title, embedded)
+    printed_code = _printed_code(asset)
+    hint = discovery_hint(title, embedded) if title and not printed_code else {}
+    if hint.get('title'):
         asset['discovery_hint'] = {**hint, 'raw_title': title, 'source': hint_source, 'validation': 'discovery_only'}
         asset['discovery'] = providers.discover(hint['title'], author=hint['author'], number=hint['number'])
         attempts = providers.resolve_discovery(asset['discovery'])
@@ -555,13 +620,11 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
                        for candidate in candidates}.values())
     printed = asset.get('printed')
     if printed:
-        from library.printed_model import printed_isbns
         if printed.get('asset') != asset_id:
             raise LibraryError('Printed assertions are not bound to this asset')
-        codes, invalid = printed_isbns(printed)
-        if printed.get('status') == 'ok' and len(codes) == 1 and not invalid:
+        if printed_code:
             for provider in ('bnf', 'openlibrary'):
-                response = providers.source(provider, next(iter(codes)))
+                response = providers.source(provider, printed_code)
                 add_assertions(asset, response)
                 if response['status'] == 'ok':
                     candidates.append(response['candidate'])

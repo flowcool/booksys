@@ -33,7 +33,20 @@ asset_fact AS MATERIALIZED (
     coalesce(ar.r -> 'printed' ->> 'status', '(not read)') AS printed,
     jsonb_array_length(CASE WHEN jsonb_typeof(ar.r -> 'bdnex' -> 'candidates') = 'array'
       THEN ar.r -> 'bdnex' -> 'candidates' ELSE '[]'::jsonb END) AS bdnex_candidates,
-    EXISTS (SELECT 1 FROM work_items w WHERE w.stage = 'reading' AND w.item = ar.id AND w.state = 'done') AS reading_done
+    (SELECT CASE e.detail
+        WHEN 'unknown Reading CBZ published' THEN 'published'
+        WHEN 'unknown Reading copy already published' THEN 'already_published'
+        WHEN 'unknown Admission is outside continuous reading scope' THEN 'out_of_scope'
+        WHEN 'unknown Admission precedes the continuous reading cutoff' THEN 'out_of_scope'
+        ELSE 'unclassified' END
+      FROM work_items w
+      -- WorkActor stores the serialized completion proof in work_events.detail.
+      LEFT JOIN LATERAL (
+        SELECT e.at, e.from_state, e.to_state, e.detail
+        FROM work_events e WHERE e.stage = w.stage AND e.item = w.item
+        ORDER BY e.id DESC LIMIT 1
+      ) e ON e.at = w.completed_at AND e.from_state = 'claimed' AND e.to_state = 'done'
+      WHERE w.stage = 'reading' AND w.item = ar.id AND w.state = 'done') AS reading_outcome
   FROM asset_record ar LEFT JOIN asset_admission ad ON ad.asset = ar.id
 ),
 asset_source AS MATERIALIZED (
@@ -56,7 +69,10 @@ asset_rows AS (
     count(*) FILTER (WHERE f.admission = 'periodical') AS periodical,
     count(*) FILTER (WHERE f.admission = 'webtoon') AS webtoon,
     count(*) FILTER (WHERE f.admission = 'none') AS no_admission,
-    count(*) FILTER (WHERE f.reading_done) AS reading_done
+    count(*) FILTER (WHERE f.reading_outcome = 'published') AS reading_published,
+    count(*) FILTER (WHERE f.reading_outcome = 'already_published') AS reading_already_published,
+    count(*) FILTER (WHERE f.reading_outcome = 'out_of_scope') AS reading_out_of_scope,
+    count(*) FILTER (WHERE f.reading_outcome = 'unclassified') AS reading_done_unclassified
   FROM asset_source s JOIN asset_fact f USING (asset)
   GROUP BY 1, 2
 ),
@@ -93,7 +109,10 @@ totals AS (
     count(*) FILTER (WHERE admission = 'periodical') AS periodical,
     count(*) FILTER (WHERE admission = 'webtoon') AS webtoon,
     count(*) FILTER (WHERE admission = 'none') AS no_admission,
-    count(*) FILTER (WHERE reading_done) AS reading_done
+    count(*) FILTER (WHERE reading_outcome = 'published') AS reading_published,
+    count(*) FILTER (WHERE reading_outcome = 'already_published') AS reading_already_published,
+    count(*) FILTER (WHERE reading_outcome = 'out_of_scope') AS reading_out_of_scope,
+    count(*) FILTER (WHERE reading_outcome = 'unclassified') AS reading_done_unclassified
   FROM asset_fact
 )
 SELECT jsonb_build_object(

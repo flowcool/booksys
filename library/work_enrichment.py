@@ -1,6 +1,7 @@
 """Reference discovery, exact asset binding and work-level metadata orchestration."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import cache
 import re
 from typing import Any
@@ -9,19 +10,24 @@ from library.asset_evidence import bind_evidence
 from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
 from library.bdnex import BDneXClient, family_lookup_for
 from library.bdnex_protocol import FamilyLookup
-from library.cover_confirmation import CoverSource, finalize
+from library.cover_confirmation import CoverSource, finalize, work_slug
 from library.primitives import LibraryError, now
-from library.french_metadata import BASE, discover, parse_album_editions
+from library.french_metadata import (
+    BASE, ONE_SHOT_PROOF_METHOD, album_has_empty_tome, clean_discovery_label, discover,
+    has_one_shot_proof, page_id, parse_album_editions, parse_album_series_url,
+    parse_series_family, parse_series_one_shot, reference_url,
+)
 from library.french_source import ProviderPage, robots_allowed
 from library.names import METHOD as NAME_METHOD
 from library.work_identity import (
-    NUMBERED_SERIES_ALIASES, WORK_FIELDS, asset_assertions, evaluate_work, classify_work,
+    IDENTITY_FIELDS, NUMBERED_SERIES_ALIASES, WORK_FIELDS, asset_assertions, evaluate_work, classify_work,
     informative, known_work_value, normalized, present, uses_candidate_concordance,
 )
 
 COMPETING_NUMBERED_SERIES = {'garry': frozenset({
     'garry sergent imperia 1re serie grand format', 'garry soleil', 'garry pacifique imperia', 'garry special',
 })}
+PRINTED_ISBN_METHOD = 'printed-isbn-bedetheque-v1'
 
 
 # These wrappers have same-number plain series in the retained catalogue.
@@ -257,42 +263,51 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
     result.update(status='identified', reason=f'Exact title, {creator_source} creator and cover agree', work=work,
                   identification_method=AUTHOR_TITLE_METHOD, concordant_candidates=[canonical],
                   provenance=[{**entry, 'method': AUTHOR_TITLE_METHOD} for entry in provenance])
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages={canonical['url']: page})
 
 
 def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 extra: list[dict[str, Any]] | None = None, *, discovery: bool = True,
                 hydrate: bool = False, exact_page_attempts: list[dict[str, str]] | None = None,
                 bdnex_decision: dict[str, Any] | None = None,
-                cover_source: CoverSource | None = None) -> None:
+                cover_source: CoverSource | None = None, fallback_queries: list[str] | None = None) -> None:
     asset = state['assets'][key]
     evidence = bind_evidence(state, key)
     lookup = family_lookup_for(providers)
     family_lookup = cache(lookup) if lookup is not None else None
+    prior = asset['work_result'] if fallback_queries is not None else {}
+    attempts = list(prior.get('attempts', []))
     queries: list[str] = []
-    # Structured fields are preferred. Unstructured labels only locate references.
-    for field in ('series', 'title'):
-        values = evidence.get('provenance', {}).get(field, [])
-        queries.extend(str(value['value']) for value in values)
-    # Labels without qualified structured identity cannot establish concordance.
-    # Avoid spending public requests until there is a usable anchor.
-    queries = list(dict.fromkeys(queries))[:2]
-    if not queries and (asset.get('printed') or {}).get('status') == 'ok':
-        from library.file_evidence import discovery_lines
+    if fallback_queries is None:
+        # Structured fields are preferred. Unstructured labels only locate references.
+        for field in ('series', 'title'):
+            values = evidence.get('provenance', {}).get(field, [])
+            queries.extend(clean_discovery_label(str(value['value']))[0] for value in values)
+        # Labels without qualified structured identity cannot establish concordance.
+        # Avoid spending public requests until there is a usable anchor.
+        queries = list(dict.fromkeys(filter(None, queries)))[:2]
+        if not queries and (asset.get('printed') or {}).get('status') == 'ok':
+            from library.file_evidence import discovery_lines
 
-        queries = discovery_lines(asset) or list(dict.fromkeys(evidence['labels'] + evidence['discovery_queries']))[:2]
+            labels = (clean_discovery_label(label)[0] for label in evidence['labels'] + evidence['discovery_queries'])
+            queries = discovery_lines(asset) or list(dict.fromkeys(filter(None, labels)))[:2]
+    else:
+        tried = {attempt.get('query') for attempt in attempts}
+        queries = [line for line in fallback_queries if line not in tried]
+        if not queries:
+            return
     # The complete reference list is identical within a cycle for the same query.
     discovery_cache = getattr(providers, '_french_discovery', None)
     if discovery_cache is None:
         discovery_cache = {}
         providers._french_discovery = discovery_cache
-    candidates: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = list(prior.get('candidates', []))
     event_start = len(getattr(providers, 'events', []))
-    attempts = []
     if exact_page_attempts is None:
-        exact_page_attempts = []
+        exact_page_attempts = list(prior.get('exact_page_attempts', []))
     source = FrenchSource(providers)
-    truncated = False
+    album_pages: dict[str, ProviderPage] = {}
+    truncated = prior.get('evidence', {}).get('discovery_truncated', False)
     # Local index rows carry identity only. Enrich the concordant exact pages
     # before returning, without another series search. An outage leaves fields
     # unknown and records the existing provider retry event.
@@ -350,6 +365,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                         }
                 else:
                     qualify_filename_titles(evidence, canonical)
+            album_pages[canonical['url']] = response
             candidates.extend(page_candidates)
     for query in queries if discovery else []:
         try:
@@ -382,18 +398,24 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 editions = parse_album_editions(response.body, row['url'], response.retrieved_at)
                 page_rows = [item.to_match_candidate() for item in editions]
                 bind_cover(page_rows, row)
+                album_pages[page_rows[0]['url']] = response
                 candidates.extend(page_rows)
             truncated = truncated or found.truncated
         except LibraryError as exc:
             attempts.append({'status': 'unexpected_response', 'reason': str(exc)})
             truncated = True
     candidates = list({(row.get('source'), row.get('edition_ref')): row for row in candidates}.values())
+    if prior and candidates == prior.get('candidates', []):
+        prior['attempts'] = attempts
+        return
     evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
     evidence['discovery_truncated'] = truncated
     result = evaluate_work(evidence, candidates, family_lookup=family_lookup)
     result['attempts'] = attempts
     result['exact_page_attempts'] = exact_page_attempts
     result['evidence'] = evidence
+    if bdnex_decision is None:
+        bdnex_decision = prior.get('bdnex_decision')
     if bdnex_decision is not None:
         result['bdnex_decision'] = bdnex_decision
     result['updated_at'] = now()
@@ -403,12 +425,131 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     if any(event.get('reason') == 'Request budget exhausted'
            for event in getattr(providers, 'events', [])[event_start:]):
         result['source_status'] = 'budget_exhausted'
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages=album_pages)
+
+
+def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
+                              candidate: dict[str, Any], providers: Any) -> bool:
+    """Apply the cached ISBN fallback after the existing album decisions."""
+    asset = state['assets'][key]
+    result = asset['work_result']
+    result['candidates'] = list({(row['source'], row['edition_ref']): row
+                                 for row in [*result['candidates'], candidate]}.values())
+    evidence = bind_evidence(state, key)
+    series = normalized(candidate.get('series') or '', 'series')
+    number = candidate.get('number')
+    assertions = asset_assertions(evidence)
+    title = candidate.get('title')
+    if (result['evidence'].get('identity_conflicts') or evidence.get('identity_conflicts')
+            or set(IDENTITY_FIELDS).intersection(result.get('field_conflicts', {}))
+            or any(normalized(label['value'], 'series') != series
+                   for label in assertions if label['field'] == 'series' and informative(label['value']))
+            or (present(number) and any(normalized(label['value'], 'number') != normalized(number, 'number')
+                                        for label in assertions if label['field'] == 'number'))
+            or (informative(title) and any(
+                normalized(title, 'title') not in {normalized(label['value'], 'title'),
+                                                   normalized(label.get('title_without_suffix') or '', 'title')}
+                for label in assertions if label['field'] == 'title'))):
+        result.update(status='review', reason='Printed ISBN album contradicts asset labels',
+                      reason_code='printed_isbn_label_conflict', work={}, concordant_candidates=[], provenance=[])
+        return False
+    result['evidence']['printed_isbn_bedetheque'] = {
+        'method': PRINTED_ISBN_METHOD, 'isbn': isbn, 'url': candidate['url'],
+        'edition_ref': candidate['edition_ref'],
+    }
+    work = {field: candidate[field] for field in WORK_FIELDS
+            if known_work_value(field, candidate.get(field))}
+    provenance = {name: candidate[name] for name in ('source', 'upstream', 'work_ref', 'edition_ref',
+                  'url', 'retrieved_at', 'field_provenance')}
+    result.update(status='identified', reason='Printed ISBN matches one cached Bedetheque album',
+                  reason_code='printed_isbn_match', identification_method=PRINTED_ISBN_METHOD, work=work,
+                  field_conflicts={}, concordant_candidates=[candidate],
+                  provenance=[{**provenance, 'method': PRINTED_ISBN_METHOD}])
+    result.pop('source_status', None)
+    save_work_result(asset, result, providers)
+    return True
+
+
+def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
+    """Find an accepted album reference when no family has been asserted."""
+    work = result.get('work')
+    rows = result.get('concordant_candidates', [])
+    classification = result.get('classification', {})
+    if (result.get('status') != 'identified' or work is None or present(work.get('family'))
+            or 'family' in asset.get('overrides', {}) or classification.get('family')
+            or 'family' in result.get('field_conflicts', {})
+            or 'family' in classification.get('field_conflicts', {})
+            or any(present(row.get('family')) for row in rows)):
+        return None
+    return next(accepted_bedetheque_albums(result), None)
+
+
+def accepted_bedetheque_albums(result: dict[str, Any]) -> Iterator[str]:
+    for row in result.get('concordant_candidates') or result.get('provenance', []):
+        if row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
+            continue
+        url = work_slug(row) if row.get('edition_record') else row['url']
+        try:
+            if url and page_id(url, 'album'):
+                yield reference_url(url)
+        except (LibraryError, ValueError):
+            continue
+
+
+def one_shot_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
+    if (result.get('status') != 'identified' or has_one_shot_proof(result)
+            or set(result.get('field_conflicts', {})) & {'family', 'series', 'title', 'number', 'integral'}):
+        return None
+    work = {**(result.get('work') or {}), **asset.get('overrides', {})}
+    series, title = work.get('series'), work.get('title')
+    if (not isinstance(title, str) or not title or work.get('number') not in ('', None)
+            or work.get('integral') or (series and normalized(series, 'series') != normalized(title, 'title'))):
+        return None
+    albums = {page_id(url, 'album'): url for url in accepted_bedetheque_albums(result)}
+    return next(iter(albums.values())) if len(albums) == 1 else None
+
+
+def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
+                       providers: Any, *, album_pages: dict[str, ProviderPage] | None = None) -> dict[str, Any] | None:
+    family_album = series_family_album(asset, result)
+    standalone_album = one_shot_album(asset, result)
+    album_url = family_album or standalone_album
+    if not album_url or not callable(getattr(providers, 'get', None)):
+        return None
+    source = FrenchSource(providers)
+    album = (album_pages or {}).get(album_url) or source.get(album_url)
+    if album.status != 'ok' or not (series_url := parse_album_series_url(album.body)):
+        return None
+    check_one_shot = (standalone_album is not None and page_id(standalone_album, 'album') == page_id(album_url, 'album')
+                      and album_has_empty_tome(album.body))
+    if not family_album and not check_one_shot:
+        return None
+    series = source.get(series_url)
+    if series.status != 'ok':
+        return None
+    if check_one_shot and parse_series_one_shot(series.body, album_url):
+        result['one_shot_proof'] = {'method': ONE_SHOT_PROOF_METHOD, 'album': album_url,
+                                    'series': series_url, 'ordinary_albums': 1}
+    if not family_album or not (family := parse_series_family(series.body)):
+        return None
+    return {'field': 'family', 'value': family, 'source': 'bedetheque',
+            'url': series_url, 'retrieved_at': series.retrieved_at}
+
+
+def refresh_series_metadata(asset: dict[str, Any], result: dict[str, Any], providers: Any) -> None:
+    if assertion := enrich_series_page(asset, result, providers):
+        family = classify_work(result['work'], [assertion])
+        result['work']['family'] = family['family']
+        classification = result.setdefault('classification', {})
+        classification['family'] = family['family']
+        classification.setdefault('provenance', []).extend(family['provenance'])
 
 
 def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: Any = None,
-                     cover_source: CoverSource | None = None) -> None:
-    finalize(asset, result, providers, cover_source)
+                     cover_source: CoverSource | None = None, *,
+                     album_pages: dict[str, ProviderPage] | None = None) -> None:
+    if result.get('identification_method') != PRINTED_ISBN_METHOD:
+        finalize(asset, result, providers, cover_source)
     if result.get('identification_method') == AUTHOR_TITLE_METHOD:
         evidence = result['evidence']
         proof = evidence['author_title']
@@ -445,6 +586,8 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
                 if row.get(field) is not None:
                     assertions.append({'field': field, 'value': row[field], 'source': row['source'],
                         'url': row['url'], 'retrieved_at': row.get('retrieved_at') or row.get('provenance', {}).get('retrieved_at')})
+        if assertion := enrich_series_page(asset, result, providers, album_pages=album_pages):
+            assertions.append(assertion)
         classification = classify_work(result['work'], assertions)
         result['classification'] = classification
         result['work'].update({k: classification[k] for k in ('family', 'genres', 'adult', 'recommended_age')})
@@ -484,6 +627,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
         'evidence': evidence, 'attempts': [], 'exact_page_attempts': [], 'updated_at': now(),
         'bdnex_decision': decision, 'candidate_concordance': receipt,
     }
+    album_pages: dict[str, ProviderPage] = {}
     if decision_status in ('selected', 'proposed'):
         selected = next(row for row in candidates if row['edition_ref'] == decision['edition_ref'])
         previous = asset.get('work_result', {})
@@ -503,6 +647,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
                     status = 'reference_mismatch'
                 else:
                     status = 'parsed'
+                    album_pages[canonical['url']] = page
                     bind_cover(editions, selected)
                     qualify_filename_titles(evidence, canonical, allow_bare_creator=False)
                     row = dict(selected)
@@ -535,5 +680,5 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
                          'url': selected['url'], 'score': selected['score'],
                          'decision': decision['reason'], **selected.get('provenance', {})}],
         )
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages=album_pages)
     return True

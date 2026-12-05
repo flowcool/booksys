@@ -184,6 +184,28 @@ The running implementation is not evidence that this accepted change is delivere
     Record the method name with the decision. Use it to requeue only the
     affected assets for review and to return their copies to the holding area
     with the existing tracked, recoverable move.
+19. Printed ISBN (Florent, 2026-12-05). If the existing decision leaves the
+    album unresolved, check its single valid printed ISBN against cached
+    Bedetheque album pages. Identify the album if exactly one page has that
+    edition ISBN. Record the ISBN, album URL and edition ID in `printed-isbn-bedetheque-v1`.
+    Keep the asset in review if identity evidence conflicts or its series label
+    differs from the album series. This rule uses no cover check or network request.
+20. Series origin (Florent, 2026-12-05). If an accepted Bedetheque album has no family assertion,
+    read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
+    and Comics to Comics. Leave the family unknown for Autre or a missing value.
+    Record the series URL as the source. Keep the accepted identity when adding the family later.
+21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved, ask Mistral
+    for one hint from up to three labels. Store the hint, model, input digest and usage.
+    Use method `label-hint-mistral-v1`. Reuse the hint when the method and input digest match.
+    Search for the series. Search for the series with its number if the hint has a number.
+    Apply the existing identity checks. Keep the existing page readings.
+22. Catalogue one-shot proof. For an identified work with no number and a series that is empty
+    or matches the title, check the accepted Bedetheque album page and its linked series page.
+    The album tome field must be empty. The series page must confirm one ordinary tome and
+    list the selected album as that tome. A special edition or Hors-série gives no proof.
+    Store the album and series references with method `bedetheque-one-shot-v1`.
+    On upgrade, check accepted candidates that lack proof. Continuous reading requires the
+    stored proof for catalogue one-shots.
 
 ## Metadata and provenance
 

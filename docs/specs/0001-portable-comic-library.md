@@ -38,6 +38,8 @@ Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
 reader-facing file after publication. Keep the original and the private Booksys
 admission. Infra owns Komga deployment.
+Bookys and Telegram admissions committed before the continuous cutoff use the same rules
+through the historical backfill setting in [runtime](../runtime.md#continuous-reading-publication).
 
 ## Relocate existing reading copies once
 
