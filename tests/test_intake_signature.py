@@ -43,6 +43,29 @@ def memory_catalog(root: Path) -> tuple[Any, dict[str, Any]]:
 
 
 class IntakeSignatureTests(unittest.TestCase):
+    def test_external_intake_records_the_reader_inputs_used_for_a_refusal(self) -> None:
+        from library.intake import external_origins, receive_external
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'Album.cbz').write_bytes(b'archive')
+            (oid, origin), = external_origins(root)
+            catalog, records = memory_catalog(root)
+            records['origins'][oid] = origin
+            catalog.get.return_value = origin
+            with patch('library.intake.EXTERNAL_ROOT', root), \
+                 patch('library.intake.READER_POLICY', 'new-reader'), \
+                 patch('library.intake.decoder_readiness', return_value='tools-ready'), \
+                 patch('library.intake.inspect_file', return_value={
+                     'status': 'pending', 'reason': 'Unsupported or ambiguous suffix',
+                     'reader_policy': 'new-reader'}):
+                receive_external(catalog, oid)
+
+            saved = catalog.prepare.call_args.args[0]['origins'][oid]
+            self.assertEqual(saved['availability'], 'pending')
+            self.assertEqual(saved['validation_policy'], 'new-reader')
+            self.assertEqual(saved['decoder_readiness'], 'tools-ready')
+
     def test_remount_preserves_the_revision_and_replacement_changes_it(self) -> None:
         from library.intake import intake_signature
         with tempfile.TemporaryDirectory() as folder:

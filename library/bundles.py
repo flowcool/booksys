@@ -284,8 +284,9 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
             raise LibraryError('Validated bundle child references missing asset')
         due = retry_at(old)
         retry = due is not None and due <= time.time()
-        policy_changed = (old.get('validation_policy') != READER_POLICY or
-                          old.get('decoder_readiness', readiness) != readiness)
+        policy_changed = (old.get('availability') in ('rejected', 'pending')
+                          and (old.get('validation_policy') != READER_POLICY or
+                               old.get('decoder_readiness', readiness) != readiness))
         needs_validation = not old or old.get('availability') == 'package_missing' or retry or policy_changed
         if needs_validation:
             result = inspect_file(directory / member['file'], stable_seconds=stable_seconds, barcode=True)

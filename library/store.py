@@ -339,20 +339,21 @@ class Store:
                              ('external-' + oid, oid)).fetchone()
         return self.restore(row[0], media=False) if row else None
 
-    def telegram_size_refusals(self, *, reader_policy: str, max_file: int) -> list[tuple[str, str]]:
-        """Find finished Telegram intake rejected under an older file ceiling."""
+    def external_intake_reopens(self, *, reader_policy: str, decoder_readiness: str,
+                                input_revision: str, limit: int) -> list[str]:
+        """Find direct external refusals that still need work for this reader setup."""
         with self._database.connection() as db:
             self.verify(db)
             rows = db.execute("""
-                SELECT o.id, o.payload::jsonb #>> '{record,telegram,sha256}' AS checksum
-                FROM origins o
-                JOIN work_items w ON w.stage='intake' AND w.item='external-' || o.id AND w.state='done'
-                WHERE o.state='rejected' AND o.source_ref LIKE 'external:%%'
-                  AND o.reason='File size limit or empty file' AND o.size BETWEEN 1 AND %s
-                  AND o.reader_policy <> %s
-                  AND o.payload::jsonb #>> '{record,telegram,sha256}' IS NOT NULL
-                """, (max_file, reader_policy)).fetchall()
-            return [(oid, checksum) for oid, checksum in rows]
+                SELECT o.id FROM origins o
+                WHERE o.availability IN ('pending', 'rejected') AND o.source_ref LIKE 'external:%%'
+                  AND o.parent_origin IS NULL
+                  AND (COALESCE(o.validation_policy, o.reader_policy) <> %s OR o.decoder_readiness <> %s)
+                  AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.stage='intake'
+                                  AND w.item='external-' || o.id AND w.input_rev=%s)
+                ORDER BY o.id LIMIT %s
+                """, (reader_policy, decoder_readiness, input_revision, limit)).fetchall()
+            return [row[0] for row in rows]
 
     def page(self, kind: str, *, filters: dict[str, Any] | None = None,
              cursor: str | None = None, limit: int = 50, media: bool = False) -> dict[str, Any]:
