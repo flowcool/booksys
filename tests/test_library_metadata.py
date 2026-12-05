@@ -197,6 +197,8 @@ class ProviderTests(unittest.TestCase):
                 ({first: own}, 'Étoiles - T02.cbz', {}, 'ok', 'review'),
                 ({first: own}, 'Étoiles - T01.cbz', {'Number': '2'}, 'ok', 'review'),
                 ({first: own}, 'Autre série - T01.cbz', {}, 'ok', 'review'),
+                ({first: own}, None, {'Title': 'Autre histoire'}, 'ok', 'review'),
+                ({first: own}, None, {'Title': 'LE  DÉPART !'}, 'ok', 'identified'),
                 ({first: own}, None, {'Series': 'Fluide Glacial'}, None, 'review')):
             with self.subTest(pages=list(pages), filename=filename, attempt=attempt, status=status):
                 cache = Mock()

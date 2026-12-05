@@ -439,12 +439,15 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
     series = normalized(candidate.get('series') or '', 'series')
     number = candidate.get('number')
     assertions = asset_assertions(evidence)
+    title = candidate.get('title')
     if (result['evidence'].get('identity_conflicts') or evidence.get('identity_conflicts')
             or set(IDENTITY_FIELDS).intersection(result.get('field_conflicts', {}))
             or any(normalized(label['value'], 'series') != series
                    for label in assertions if label['field'] == 'series' and informative(label['value']))
             or (present(number) and any(normalized(label['value'], 'number') != normalized(number, 'number')
-                                        for label in assertions if label['field'] == 'number'))):
+                                        for label in assertions if label['field'] == 'number'))
+            or (informative(title) and any(normalized(label['value'], 'title') != normalized(title, 'title')
+                                           for label in assertions if label['field'] == 'title'))):
         result.update(status='review', reason='Printed ISBN album contradicts asset labels',
                       reason_code='printed_isbn_label_conflict', work={}, concordant_candidates=[], provenance=[])
         return False
