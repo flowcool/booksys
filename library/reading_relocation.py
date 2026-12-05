@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import os
@@ -18,7 +18,8 @@ from library.locking import check_effect
 from library.catalog import Catalog
 from library.primitives import LibraryError, atomic_yaml, lock, sync_dir, yaml_bytes
 from library.readers import sha256
-from library.reading_names import FAMILY_ROOTS, path_key
+from library.reading_adult import copy_adult, has_adult_rating
+from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, ONE_SHOTS, adult_relocation_target, path_key
 
 if TYPE_CHECKING:
     from library.reading import ReadingPublisher, Record
@@ -43,12 +44,16 @@ class Move:
     device: int
     inode: int
     mtime_ns: int
+    tag_adult: bool = False
 
     @classmethod
-    def parse(cls, raw: dict[str, Any]) -> Move:
+    def parse(cls, raw: dict[str, Any], *, adult: bool = False) -> Move:
         from library.reading import HASH
 
-        if (set(raw) != set(cls.__dataclass_fields__)
+        fields = set(cls.__dataclass_fields__) - (set() if adult else {'tag_adult'})
+        if (set(raw) not in (fields, set(cls.__dataclass_fields__))
+                or type(raw.get('tag_adult', False)) is not bool
+                or (not adult and raw.get('tag_adult'))
                 or any(type(raw[k]) is not int or raw[k] <= 0 for k in ('bytes', 'device', 'inode', 'mtime_ns'))):
             raise LibraryError('Invalid reading relocation entry')
         for field in ('asset', 'receipt_sha256', 'file_sha256'):
@@ -70,19 +75,24 @@ class Move:
                 raise LibraryError('Invalid reading relocation path')
         if path_key(raw['source']) == path_key(raw['target']):
             raise LibraryError('Relocation paths must be distinct')
-        if Path(raw['source']).parts[0] != Path(raw['target']).parts[0] or raw['alias'] == raw['issue']:
+        source_root, target_root = (Path(raw[field]).parts[0] for field in ('source', 'target'))
+        valid_roots = (source_root != ADULT_ROOT and target_root == ADULT_ROOT if adult
+                       else source_root == target_root)
+        if not valid_roots or raw['alias'] == raw['issue']:
             raise LibraryError('Relocation cannot change the approved library root or repeat its reservation')
+        if adult and raw['target'] != adult_relocation_target(raw['source']):
+            raise LibraryError('Adult relocation target differs from the approved reading name')
         return cls(**raw)
 
 
-def moves_from(data: Any) -> list[Move]:
+def moves_from(data: Any, *, adult: bool = False) -> list[Move]:
     if (not isinstance(data, dict) or set(data) != {'schema', 'moves', 'receipts_sha256'}
-            or data['schema'] != 1 or not isinstance(data['receipts_sha256'], str)
+            or data['schema'] != (2 if adult else 1) or not isinstance(data['receipts_sha256'], str)
             or not re.fullmatch('[0-9a-f]{64}', data['receipts_sha256'])):
         raise LibraryError('Invalid reading relocation plan')
     if not isinstance(data['moves'], list) or not data['moves'] or any(not isinstance(x, dict) for x in data['moves']):
         raise LibraryError('Reading relocation requires exact entries')
-    moves = [Move.parse(raw) for raw in data['moves']]
+    moves = [Move.parse(raw, adult=adult) for raw in data['moves']]
     names = {path_key(name) for move in moves for name in (move.source, move.target)}
     aliases = [move.alias for move in moves if move.alias]
     if (len(names) != 2 * len(moves) or len({move.asset for move in moves}) != len(moves)
@@ -92,9 +102,10 @@ def moves_from(data: Any) -> list[Move]:
 
 
 class ReadingRelocation:
-    def __init__(self, publisher: ReadingPublisher) -> None:
+    def __init__(self, publisher: ReadingPublisher, *, adult: bool = False) -> None:
         self.publisher = publisher
-        self.journal = publisher.private / 'reading-relocation.yaml'
+        self.adult = adult
+        self.journal = publisher.private / ('reading-adult-relocation.yaml' if adult else 'reading-relocation.yaml')
 
     def state(self) -> dict[str, Any] | None:
         if not self.journal.exists() and not self.journal.is_symlink():
@@ -123,15 +134,23 @@ class ReadingRelocation:
         return {move.issue: (move.target, move.alias) for move in self.verify_plan(state['plan'], records)}
 
     def verify_plan(self, plan: dict[str, Any], records: dict[str, Record]) -> list[Move]:
-        moves = moves_from(plan)
+        moves = moves_from(plan, adult=self.adult)
+        previous = self.previous_locations(records)
         folders: dict[str, str] = {}
         series: dict[str, str] = {}
+        if self.adult:
+            for key, receipt in records.items():
+                path, alias = previous.get(key, (receipt['target'], ''))
+                parent = Path(path).parent
+                if parent.parts[0] == ADULT_ROOT and parent.name != ONE_SHOTS:
+                    folders[path_key(str(parent))] = (alias or key).partition(':')[0]
         for move in moves:
             row = records.get(move.issue)
-            if (row is None or row['asset'] != move.asset or row['pending'] or row['target'] != move.source
+            if (row is None or row['asset'] != move.asset or row['pending']
+                    or previous.get(move.issue, (row['target'], ''))[0] != move.source
                     or row['sha256'] != move.receipt_sha256):
                 raise LibraryError('Relocation does not match the finalized publication receipt')
-            if move.alias in records:
+            if move.alias in records or (self.adult and move.alias != previous.get(move.issue, ('', ''))[1]):
                 raise LibraryError('Relocation alias is already reserved')
             series_key = (move.alias or move.issue).partition(':')[0]
             folder = path_key(Path(move.target).parent.as_posix())
@@ -140,20 +159,27 @@ class ReadingRelocation:
             if series.setdefault(series_key, folder) != folder:
                 raise LibraryError('Relocation series has conflicting folders')
         old_targets = {path_key(row['target']) for row in records.values()}
+        old_targets.update(path_key(target) for target, _ in previous.values())
         if any(path_key(move.target) in old_targets for move in moves):
             raise LibraryError('Relocation target is reserved by a publication')
         return moves
 
+    def previous_locations(self, records: dict[str, Record]) -> dict[str, tuple[str, str]]:
+        return ReadingRelocation(self.publisher).locations(records) if self.adult else {}
+
     def inventory(self, catalogue: Catalog) -> dict[str, Any]:
-        from library.reading import describe_asset
+        from library.reading import describe_asset, is_adult_asset
         from library.reading_names import qualified_names
 
         self.publisher.guard()
         if self.state() is not None:
             raise LibraryError('An exact relocation is already recorded')
         records = self.publisher.records()
-        proofs = qualified_names()
-        managed = {row['target'] for row in records.values()}
+        previous = self.previous_locations(records)
+        proofs = {} if self.adult else qualified_names()
+        managed = {previous.get(key, (row['target'], ''))[0] for key, row in records.items()}
+        adult_folders = {path_key(str(Path(path).parent)): (previous.get(key, ('', ''))[1] or key).partition(':')[0]
+                         for key, row in records.items() if (path := row['target']).startswith(ADULT_ROOT + '/')}
         physical: set[str] = set()
         for name in FAMILY_ROOTS.values():
             root = self.publisher.root / name
@@ -171,18 +197,38 @@ class ReadingRelocation:
         held: list[dict[str, str]] = []
         unchanged: list[str] = []
         for key, row in records.items():
-            source = self.publisher.root / row['target']
+            current, prior_alias = previous.get(key, (row['target'], ''))
+            source = self.publisher.root / current
             try:
-                if row['pending']:
+                if row['pending'] and not self.adult:
                     raise LibraryError('Publication receipt is pending')
                 asset = catalogue.backend().get('assets', row['asset'], media=False)
                 if asset is None:
                     raise LibraryError('Accepted catalogue evidence is missing')
-                book = describe_asset(catalogue, row['asset'], asset, allow_integrals=True,
-                                      allow_catalogue_one_shots=True, proofs=proofs)
-                if key not in (book.issue_key, book.legacy_issue_key):
-                    raise LibraryError('Current work does not match the immutable issue reservation')
-                target = book.naming().target()
+                if self.adult and not is_adult_asset(catalogue, asset):
+                    continue
+                if row['pending']:
+                    raise LibraryError('Publication receipt is pending')
+                if self.adult:
+                    if Path(current).parts[0] == ADULT_ROOT:
+                        if not has_adult_rating(source):
+                            raise LibraryError('Adult reading CBZ has no exact adult rating')
+                        unchanged.append(current)
+                        continue
+                    target = adult_relocation_target(current)
+                    alias = prior_alias
+                else:
+                    book = describe_asset(catalogue, row['asset'], asset, allow_integrals=True,
+                                          allow_catalogue_one_shots=True, proofs=proofs)
+                    if key not in (book.issue_key, book.legacy_issue_key):
+                        raise LibraryError('Current work does not match the immutable issue reservation')
+                    reading_name = book.naming()
+                    if Path(current).parts[0] != ADULT_ROOT:
+                        reading_name = replace(reading_name, adult=False)
+                    target = reading_name.target()
+                    if Path(current).parts[0] != Path(target).parts[0]:
+                        raise LibraryError('Use the adult relocation for a root change')
+                    alias = book.issue_key if key != book.issue_key else ''
                 self.collision(source)
                 self.collision(self.publisher.root / target)
                 for directory in (source.parent.parent, source.parent):
@@ -190,20 +236,25 @@ class ReadingRelocation:
                 info = source.lstat()
                 if not stat.S_ISREG(info.st_mode):
                     raise LibraryError('Reading source is not a regular file')
-                if row['target'] == target:
-                    if book.issue_key != key:
+                if current == target:
+                    if alias:
                         raise LibraryError('An alias without a move requires separate review')
-                    unchanged.append(row['target'])
+                    unchanged.append(current)
                     continue
                 if path_key(target) in occupied or self.exists(self.publisher.root / target):
                     raise LibraryError('Destination is already occupied or reserved')
-                move = Move(row['asset'], key, book.issue_key if key != book.issue_key else '',
-                            row['sha256'], row['target'], target, sha256(source), info.st_size,
-                            info.st_dev, info.st_ino, info.st_mtime_ns)
+                folder = Path(target).parent
+                run = (alias or key).partition(':')[0]
+                if self.adult and folder.name != ONE_SHOTS:
+                    if adult_folders.get(path_key(str(folder)), run) != run:
+                        raise LibraryError('Relocation series would share one folder')
+                move = Move(row['asset'], key, alias, row['sha256'], current, target,
+                            sha256(source), info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns,
+                            self.adult and not has_adult_rating(source))
                 self.file(source, move)
                 moves.append(move)
             except (LibraryError, OSError) as exc:
-                held.append({'asset': row['asset'], 'source': row['target'], 'reason': str(exc)})
+                held.append({'asset': row['asset'], 'source': current, 'reason': str(exc)})
         by_target = Counter(path_key(move.target) for move in moves)
         aliases = Counter(move.alias for move in moves if move.alias)
         folders: dict[str, set[str]] = defaultdict(set)
@@ -245,14 +296,18 @@ class ReadingRelocation:
             if held_reason := blocked.get(move.issue):
                 held.append({'asset': move.asset, 'source': move.source, 'reason': held_reason})
             else:
-                unique.append(asdict(move))
-        plan = {'schema': 1, 'moves': unique, 'receipts_sha256': snapshot_hash(records)}
+                entry = asdict(move)
+                if not self.adult:
+                    del entry['tag_adult']
+                unique.append(entry)
+        plan = {'schema': 2 if self.adult else 1, 'moves': unique, 'receipts_sha256': snapshot_hash(records)}
         if unique:
             self.verify_plan(plan, records)
-        if self.state() is not None or self.publisher.records() != records:
+        if (self.state() is not None or self.publisher.records() != records
+                or self.previous_locations(records) != previous):
             raise LibraryError('Reading receipts changed during the relocation inventory')
         return {'plan': plan, 'held': held, 'unchanged': unchanged, 'unmanaged': sorted(physical - managed),
-                'payload_copy_bytes': 0}
+                'payload_copy_bytes': sum(entry['bytes'] for entry in unique if entry.get('tag_adult'))}
 
     def file(self, path: Path, move: Move) -> os.stat_result:
         for directory in (path.parent.parent, path.parent):
@@ -288,6 +343,24 @@ class ReadingRelocation:
         source, target = (self.publisher.root / name for name in (move.source, move.target))
         if rollback:
             source, target = target, source
+        if move.tag_adult:
+            retained, tagged, _ = self.tag_paths(move)
+            if rollback:
+                if self.exists(retained):
+                    self.transfer(retained, target, move, keep_source=True)
+                self.file(target, move)
+                if self.exists(source):
+                    self.remove(source, self.tag_proof(move))
+            else:
+                self.transfer(source, retained, move, keep_source=True)
+                tagged_move = self.prepare_tag(move)
+                self.transfer(tagged, target, tagged_move, keep_source=True)
+                if self.exists(source):
+                    self.remove(source, move)
+            return
+        self.transfer(source, target, move)
+
+    def transfer(self, source: Path, target: Path, move: Move, *, keep_source: bool = False) -> None:
         self.collision(target)
         has_source, has_target = self.exists(source), self.exists(target)
         if has_target:
@@ -319,9 +392,93 @@ class ReadingRelocation:
         sync_dir(target.parent)
         if not source.samefile(target) or target.lstat().st_ino != move.inode:
             raise LibraryError('Relocation link changed before removing its other name')
+        if not keep_source:
+            check_effect()
+            source.unlink()
+            sync_dir(source.parent)
+
+    def remove(self, path: Path, move: Move) -> None:
+        self.file(path, move)
         check_effect()
-        source.unlink()
-        sync_dir(source.parent)
+        path.unlink()
+        sync_dir(path.parent)
+
+    def tag_paths(self, move: Move) -> tuple[Path, Path, Path]:
+        directory = self.publisher.private / 'reading-adult-files'
+        return (directory / (move.asset + '.original'), directory / (move.asset + '.tagged'),
+                directory / (move.asset + '.yaml'))
+
+    def tag_proof(self, move: Move) -> Move:
+        _, _, proof = self.tag_paths(move)
+        self.publisher.directory(proof.parent)
+        self.publisher.check_file(proof)
+        with proof.open('rb') as stream:
+            raw = stream.read(4097)
+        try:
+            data = yaml.safe_load(raw) if len(raw) <= 4096 else None
+        except (yaml.YAMLError, RecursionError) as exc:
+            raise LibraryError('Invalid adult rating proof') from exc
+        if (not isinstance(data, dict) or set(data) != {'move_sha256', 'tagged'}
+                or not isinstance(data['tagged'], dict) or data['move_sha256'] != snapshot_hash(asdict(move))):
+            raise LibraryError('Adult rating proof differs from the approved move')
+        tagged = Move.parse(data['tagged'], adult=True)
+        if replace(tagged, file_sha256=move.file_sha256, bytes=move.bytes, device=move.device,
+                   inode=move.inode, mtime_ns=move.mtime_ns) != move:
+            raise LibraryError('Adult rating proof differs from the approved move')
+        return tagged
+
+    def prepare_tag(self, move: Move) -> Move:
+        retained, tagged, proof = self.tag_paths(move)
+        if self.exists(proof):
+            return self.tag_proof(move)
+        # A previous attempt can stop before the new file is recorded. No
+        # reader-facing link can exist yet in that case.
+        if self.exists(tagged):
+            self.publisher.check_file(tagged)
+            check_effect()
+            tagged.unlink()
+        temporary = tagged.with_suffix('.part')
+        if self.exists(temporary):
+            self.publisher.check_file(temporary)
+            check_effect()
+            temporary.unlink()
+        check_effect()
+        with retained.open('rb') as source, temporary.open('xb') as destination:
+            copy_adult(source, destination)
+            destination.flush()
+            os.fsync(destination.fileno())
+        self.file(retained, move)
+        if not has_adult_rating(temporary):
+            raise LibraryError('Prepared adult CBZ has no exact adult rating')
+        check_effect()
+        os.rename(temporary, tagged)
+        sync_dir(tagged.parent)
+        info = tagged.lstat()
+        tagged_move = replace(move, file_sha256=sha256(tagged), bytes=info.st_size, device=info.st_dev,
+                              inode=info.st_ino, mtime_ns=info.st_mtime_ns)
+        atomic_yaml(proof, {'move_sha256': snapshot_hash(asdict(move)), 'tagged': asdict(tagged_move)},
+                    max_bytes=4096, exclusive=True)
+        return tagged_move
+
+    def verify_files(self, move: Move) -> None:
+        old, new = (self.publisher.root / name for name in (move.source, move.target))
+        self.collision(old)
+        self.collision(new)
+        originals = [old]
+        if move.tag_adult:
+            retained, tagged, proof = self.tag_paths(move)
+            originals.append(retained)
+            if self.exists(proof):
+                self.file(tagged, self.tag_proof(move))
+            if self.exists(new):
+                self.file(new, self.tag_proof(move))
+        else:
+            originals.append(new)
+        existing = [path for path in originals if self.exists(path)]
+        if not existing:
+            raise LibraryError('Relocation cannot find either exact file location')
+        for path in existing:
+            self.file(path, move)
 
     def run(self, plan: dict[str, Any], digest: str, action: str) -> dict[str, Any]:
         if action not in ('preview', 'apply', 'rollback'):
@@ -331,6 +488,10 @@ class ReadingRelocation:
             records = self.publisher.records()
             moves = self.verify_plan(plan, records)
             state = self.state()
+            if not self.adult and action != 'preview':
+                adult_state = ReadingRelocation(self.publisher, adult=True).state()
+                if adult_state is not None and adult_state['phase'] != 'rolled-back':
+                    raise LibraryError('Roll back the adult relocation before changing the earlier relocation')
             if state is not None and (state['sha256'] != digest or state['plan'] != plan):
                 raise LibraryError('Another exact reading relocation plan is recorded')
             starts = state is None or (state['phase'], action) in (('rolled-back', 'apply'), ('complete', 'rollback'))
@@ -339,12 +500,17 @@ class ReadingRelocation:
             if action == 'preview' or state is None:
                 for move in moves:
                     source, target = (self.publisher.root / name for name in (move.source, move.target))
-                    if state is not None and state['phase'] == 'complete':
+                    moved = state is not None and state['phase'] == 'complete'
+                    if moved:
                         source, target = target, source
                     if state is not None and state['phase'] in ('moving', 'rolling-back'):
                         raise LibraryError('Resume the recorded relocation before preview')
                     self.collision(target)
-                    self.file(source, move)
+                    self.file(source, self.tag_proof(move) if move.tag_adult and moved else move)
+                    if self.adult:
+                        expected_rating = moved or not move.tag_adult
+                        if has_adult_rating(source) != expected_rating:
+                            raise LibraryError('Adult rating differs from the approved move')
                     if self.exists(target):
                         raise LibraryError('Relocation target already exists')
                 if action == 'preview':
@@ -358,7 +524,7 @@ class ReadingRelocation:
                     old, new = (self.publisher.root / name for name in (move.source, move.target))
                     source, target = (new, old) if rollback else (old, new)
                     self.collision(target)
-                    self.file(target, move)
+                    self.file(target, self.tag_proof(move) if move.tag_adult and not rollback else move)
                     if self.exists(source):
                         raise LibraryError('Completed relocation has an unexpected source file')
                 return {'status': state['phase'], 'moves': len(moves), 'sha256': digest}
@@ -366,14 +532,7 @@ class ReadingRelocation:
                 raise LibraryError('Finish the recorded rollback before moving forward')
             # Validate the whole approved set before the next write, even on restart.
             for move in moves:
-                old, new = (self.publisher.root / name for name in (move.source, move.target))
-                self.collision(old)
-                self.collision(new)
-                existing = [path for path in (old, new) if self.exists(path)]
-                if not existing:
-                    raise LibraryError('Relocation cannot find either exact file location')
-                for path in existing:
-                    self.file(path, move)
+                self.verify_files(move)
             status = {'phase': 'rolling-back' if rollback else 'moving', 'plan': plan, 'sha256': digest,
                       'plan_sha256': snapshot_hash(plan)}
             # The rollback phase has the longest serialized phase name.
@@ -392,6 +551,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state', type=Path, required=True)
+    parser.add_argument('--adult', action='store_true', help='reclassify confirmed adult reading copies')
     parser.add_argument('action', choices=('inventory', 'preview', 'apply', 'rollback'))
     parser.add_argument('manifest', type=Path, nargs='?')
     parser.add_argument('sha256', nargs='?')
@@ -399,7 +559,7 @@ def main() -> None:
     publisher = configured(args.state)
     if publisher is None:
         parser.error('Reading publication must be configured')
-    relocation = ReadingRelocation(publisher)
+    relocation = ReadingRelocation(publisher, adult=args.adult)
     if args.action == 'inventory':
         try:
             print(json.dumps(relocation.inventory(Catalog(args.state)), ensure_ascii=False))

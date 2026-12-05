@@ -199,13 +199,13 @@ The running implementation is not evidence that this accepted change is delivere
     Use method `label-hint-mistral-v1`. Reuse the hint when the method and input digest match.
     Search for the series. Search for the series with its number if the hint has a number.
     Apply the existing identity checks. Keep the existing page readings.
-22. Catalogue one-shot proof. For an identified work with no number and a series that is empty
-    or matches the title, check the accepted Bedetheque album page and its linked series page.
-    The album tome field must be empty. The series page must confirm one ordinary tome and
-    list the selected album as that tome. A special edition or Hors-série gives no proof.
-    Store the album and series references with method `bedetheque-one-shot-v1`.
-    On upgrade, check accepted candidates that lack proof. Continuous reading requires the
-    stored proof for catalogue one-shots.
+22. Catalogue one-shots, rule B (Florent, 2026-12-05). Continuous reading publishes an identified
+    work with an accepted Bedetheque album and no number as `<family>/_oneshots/<title>.cbz`.
+    Use the accepted series name when the title is absent and has no conflict.
+    The accepted album is sufficient. Series-page confirmation is optional.
+    A Hors-série or special edition marker on the album excludes it from this rule.
+    Read markers from saved album metadata, the accepted URL and the cached album heading.
+    Apply the existing integral rules.
 
 ## Metadata and provenance
 
@@ -243,7 +243,20 @@ edition override gives that exact value. An explicit `Yes` identifies manga
 without requesting right-to-left display. Family alone gives no reading direction.
 Write `AgeRating` only for an exact category accepted by the pinned schema.
 Use one valid source element for each category. Repeated or attributed source
-elements give no proof. Derive no category from adult tags or a numeric age.
+elements give no proof.
+
+Classify a reading copy as adult when one of these signals applies
+(Florent, 2026-12-05).
+
+- The accepted family is `BD_X18`.
+- A linked Telegram receipt has the `BD_X18` archive path and scope identity.
+- The accepted Bedetheque classification has a positive adult assertion or an
+  explicit genre in this list. Use `Adulte`, `Adultes`, `Adult`, `Érotique`,
+  `Érotisme`, `Erotic`, `Erotica`, `Pornographique` or `Hentai`. Ignore case and
+  accents. Hold a conflicting category for review.
+
+Write `AgeRating=Adults Only 18+` on each adult reading copy. Keep its genres.
+Keep title and filename clues, numeric ages and unsourced tags out of the rule.
 
 Preserve ISBN centrally. Export a checksum-valid ISBN-13 in `GTIN` when a
 single ISBN from the asset agrees with the accepted work ISBN or exact edition
@@ -358,14 +371,16 @@ backup or production preparation is required for this lab.
 
 ## Reading names
 
-Use `reading/<library>/<series run>/<file>.cbz`. Use `bd`, `manga`,
-`comics` or `periodicals` as the library root. Use one directory for a
+Use `reading/<library>/<series run>/<file>.cbz`. Use `adult` for adult works.
+Use `bd`, `manga`, `comics` or `periodicals` for other works. Use one directory for a
 series run. Keep publisher information in metadata. The WEBTOONSVF rule
 continues to use its existing separate scope.
 
 | Qualified evidence | Example relative to `reading/` |
 | --- | --- |
 | BD album volume and title | `bd/Series/Series v03 - Album Title.cbz` |
+| Adult book volume or sole Comics issue | `adult/Series/Series v03.cbz` |
+| Adult standalone book | `adult/_oneshots/Standalone Title.cbz` |
 | Manga volume | `manga/Series/Series v02.cbz` |
 | Independently established volume and chapter | `manga/Series/Series v02 c007 - Chapter Title.cbz` |
 | Comics issue and distinct run with a proven start year | `comics/Series (2003)/Series (2003) #012 - Issue Title.cbz` |
@@ -383,8 +398,8 @@ continues to use its existing separate scope.
   integer part to at least two digits for volumes and three for issues and
   chapters. Keep a supported suffix and the full number. Use both identifiers
   only when the evidence supports them independently. Map the existing
-  accepted BD or Manga tome number to volume and the existing accepted
-  Comics issue number to issue where evidence supplies only that number.
+  accepted BD or Manga tome number to volume. Use `#` for a sole Comics issue
+  under `comics/`. Use `v` for the same number under `adult/`.
   Leave an unqualified secondary identifier empty.
 - Append the accepted issue, volume or chapter title when it adds information.
   Keep accents and the real title. A title equivalent to the series name,
@@ -400,9 +415,8 @@ continues to use its existing separate scope.
   Include both when both are proven. The date form does not change the
   evidence required to enter the periodical pipeline.
 
-The path convention changes neither the accepted work data nor the ComicInfo
-fields written to existing CBZs. In particular, evidence that qualifies a path
-token does not change the ComicInfo `Volume` rule. The
+Keep the accepted work data and the ComicInfo `Volume` rule when moving a copy.
+Apply the adult rating during the approved adult relocation. The
 [Komga community discussion](https://github.com/gotson/komga/discussions/1295)
 illustrates possible grouping. These rules define the Booksys layout.
 

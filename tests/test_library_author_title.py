@@ -51,18 +51,12 @@ class Providers:
         if url.endswith('/robots.txt'):
             return {'status': 'ok', 'body': 'User-agent: *\nAllow: /'}
         self.pages.append(url)
-        if url == SERIES_URL:
-            body = ('<li title="Nombre de tomes de la série">1 tome</li>'
-                    '<ul class="bdt-box-albums-liste">'
-                    f'<li><a href="{URL}"><span class="bdt-box-albums-num" title=""></span>Album</a></li>'
-                    '</ul>')
-        else:
-            body = (f'<link rel="canonical" href="{URL}"><h1><a href="{SERIES_URL}">{self.page_title}</a></h1>'
-                    f'<meta itemprop="name" content="{self.page_title}">'
-                    '<meta itemprop="alternativeheadline" content="">'
-                    '<meta itemprop="genre" content="Franco-Belge">'
-                    f'<div class="liste-auteurs"><span><a>{self.credit}</a><small>Dessin</small></span></div>'
-                    f'<img itemprop="image" src="{COVER_URL}">')
+        body = (f'<link rel="canonical" href="{URL}"><h1><a href="{SERIES_URL}">{self.page_title}</a></h1>'
+                f'<meta itemprop="name" content="{self.page_title}">'
+                '<meta itemprop="alternativeheadline" content="">'
+                '<meta itemprop="genre" content="Franco-Belge">'
+                f'<div class="liste-auteurs"><span><a>{self.credit}</a><small>Dessin</small></span></div>'
+                f'<img itemprop="image" src="{COVER_URL}">')
         return {'status': 'ok', 'body': body, 'retrieved_at': '2026-12-01T10:00:00+00:00'}
 
     def get_binary(self, url: str) -> dict[str, Any]:
@@ -120,9 +114,7 @@ class AuthorTitleTests(unittest.TestCase):
         self.assertEqual(result['work']['title'], TITLE)
         self.assertEqual(result['evidence']['cover_confirmation']['result'], 'pass')
         self.assertEqual(providers.queries, [(TITLE + '.cbz', False)])
-        self.assertEqual(result['one_shot_proof'], {'method': 'bedetheque-one-shot-v1',
-                         'album': URL, 'series': SERIES_URL, 'ordinary_albums': 1})
-        self.assertEqual(providers.pages, [URL, COVER_URL, SERIES_URL])
+        self.assertEqual(providers.pages, [URL, COVER_URL])
 
     def test_printed_title_supplies_missing_label_query_and_still_needs_cover(self) -> None:
         for cover, status in ((self.original, 'identified'), (self.other_cover, 'review')):
@@ -172,7 +164,7 @@ class AuthorTitleTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'identified', result)
                 self.assertIn((TITLE + '.cbz', False), providers.queries)
                 self.assertLessEqual(sum(not retry for _, retry in providers.queries), 2)
-                self.assertEqual(providers.pages, [URL, COVER_URL, SERIES_URL])
+                self.assertEqual(providers.pages, [URL, COVER_URL])
 
     def test_a_passing_cover_with_conflicting_creators_stays_in_review(self) -> None:
         result, _ = self.identify(f'{TITLE} (René Léger)', credit='René Dubois')
@@ -215,7 +207,7 @@ class AuthorTitleTests(unittest.TestCase):
         self.assertEqual(result['status'], 'identified', result)
         self.assertEqual(result['candidate_concordance']['mode'], 'cov')
         self.assertEqual(providers.queries, [(TITLE + '.cbz', True)])
-        self.assertEqual(providers.pages, [URL, SERIES_URL])
+        self.assertEqual(providers.pages, [])
         self.assertNotIn('author_title', result['evidence'])
 
     def test_numbered_label_uses_the_existing_path(self) -> None:
