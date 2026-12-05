@@ -450,6 +450,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
         from library.reading_continuous import ReadingContinuous
+        from library.reading_relocation import ReadingRelocation
         from test_library_publish import setup_library
 
         setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
@@ -457,6 +458,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('late-proof', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('no-proof', {'series': 'Album seul'}, '', 'Reading issue number is missing or ambiguous'),
             ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
@@ -490,13 +492,12 @@ class ContinuousReadingTests(unittest.TestCase):
                     'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
                                     'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
                 }
+                proof = {'method': 'bedetheque-one-shot-v1',
+                         'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
+                         'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
+                         'ordinary_albums': 1}
                 if case in ('one-shot', 'backfill', 'different-series'):
-                    state['assets'][asset_id]['work_result']['one_shot_proof'] = {
-                        'method': 'bedetheque-one-shot-v1',
-                        'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
-                        'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
-                        'ordinary_albums': 1,
-                    }
+                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
                 AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
@@ -513,6 +514,14 @@ class ContinuousReadingTests(unittest.TestCase):
                 now = max(cutoff, datetime.now(timezone.utc))
                 continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=backfill)
                 self.addCleanup(continuous.close)
+                if case == 'late-proof':
+                    continuous.discover(now)
+                    claimed = continuous.claim(now)
+                    assert claimed is not None
+                    self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
+                    state = catalog.working_set('admit', refs)
+                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
+                    catalog.save(state, expected=state['revision'])
 
                 with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
                     continuous.discover(now)
@@ -520,13 +529,15 @@ class ContinuousReadingTests(unittest.TestCase):
                 if target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
+                    if case == 'one-shot':
+                        self.assertEqual(ReadingRelocation(publisher).inventory(catalog)['unchanged'], [target])
                 else:
                     self.assertEqual(outcome, 'retry')
                     self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
                     self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
 
         from library.admission import AdmissionPublisher
         from library.reading_continuous import ReadingContinuous
@@ -555,10 +566,17 @@ class ContinuousReadingTests(unittest.TestCase):
         work.add('reading', asset_id, input_rev=operation, method=f'reading-copy-v1:{cutoff.isoformat()}', now=now)
         old = work.claim('reading', 'reading', now=now)
         assert old is not None
-        self.assertTrue(work.fail(old, 'Reading publication requires a confirmed family, series and issue', now=now))
 
         current = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(current.close)
+        current.discover(now)
+        self.assertIsNone(current.claim(now))
+        now += timedelta(seconds=current.work.lease_seconds + 1)
+        expired = current.claim(now)
+        assert expired is not None
+        self.assertEqual((expired.item, expired.method, expired.attempts), (asset_id, old.method, 2))
+        self.assertFalse(work.done(old, now=now))
+        self.assertTrue(work.fail(expired, 'Reading publication requires a confirmed family, series and issue', now=now))
         current.discover(now)
         retry = current.claim(now)
         self.assertIsNotNone(retry)
@@ -588,7 +606,7 @@ class ContinuousReadingTests(unittest.TestCase):
         state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
             'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
         catalog.save(state, expected=state['revision'])
-        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
         cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
         now = cutoff + timedelta(minutes=10)
 
@@ -596,10 +614,15 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(normal.close)
         normal.discover(now)
         self.assertIsNone(normal.claim(now))
+        # A previously queued job from before the backfill method was marked separately.
+        normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
+        self.assertEqual(normal.actor.step(now=now), 'done')
+        self.assertFalse(list(reading.rglob('*.cbz')))
 
         backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
         self.addCleanup(backfill.close)
         backfill.discover(now)
+        self.assertIsNone(normal.claim(now))
         self.assertEqual(backfill.actor.step(now=now), 'done')
         self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
 

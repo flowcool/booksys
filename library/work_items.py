@@ -191,12 +191,14 @@ class WorkItems:
 
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
               batch_phase: str = '', batch_members: list[str] | None = None,
-              item: str | None = None, method: str | None = None) -> Item | None:
+              item: str | None = None, method: str | tuple[str, ...] | None = None,
+              expired_methods: tuple[str, ...] = ()) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
-                    " OR (state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s))")
+                    f" OR ({expired})")
         if stage == 'evidence' and batch_phase:
             # Held backfill stays unclaimed. A saved result is fresh proof for a terminal member.
             if batch_phase == 'finished':
@@ -212,8 +214,12 @@ class WorkItems:
             parameters['item'] = item
             eligible = f"({eligible}) AND item=%(item)s"
         if method is not None:
-            parameters['method'] = method
-            eligible = f"({eligible}) AND method=%(method)s"
+            parameters['methods'] = [method] if isinstance(method, str) else list(method)
+            eligible = f"({eligible}) AND (method=ANY(%(methods)s)"
+            if expired_methods:
+                parameters['expired_methods'] = list(expired_methods)
+                eligible += f" OR ({expired} AND method=ANY(%(expired_methods)s))"
+            eligible += ')'
         if stage == 'evidence' and batch_phase:
             parameters['members'] = batch_members or []
             if batch_phase == 'finished':

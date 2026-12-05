@@ -178,7 +178,8 @@ class ReadingRelocation:
                 asset = catalogue.backend().get('assets', row['asset'], media=False)
                 if asset is None:
                     raise LibraryError('Accepted catalogue evidence is missing')
-                book = describe_asset(catalogue, row['asset'], asset, allow_integrals=True, proofs=proofs)
+                book = describe_asset(catalogue, row['asset'], asset, allow_integrals=True,
+                                      allow_catalogue_one_shots=True, proofs=proofs)
                 if key not in (book.issue_key, book.legacy_issue_key):
                     raise LibraryError('Current work does not match the immutable issue reservation')
                 target = book.naming().target()
