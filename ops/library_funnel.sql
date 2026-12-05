@@ -1,0 +1,108 @@
+-- Canonical read-only library funnel. Run with search_path set to the Booksys schema.
+-- Proven join (2026-12-05): every element of assets.payload.record.origins equals origins.id.
+-- One asset can carry origins from several sources; per-source rows count it once per source.
+WITH origin_source AS MATERIALIZED (
+  SELECT o.id, o.state,
+    CASE
+      WHEN o.source_ref LIKE 'external:telegram-archive/%' THEN split_part(o.source_ref, '/', 2)
+      WHEN o.source_ref LIKE 'external:booksys/telegram/%' THEN
+        CASE split_part(split_part(o.source_ref, '/', 3), '_', 1)
+          WHEN '1235693416' THEN 'BD_X18'
+          WHEN '1219883119' THEN 'bd_fr'
+          WHEN '1288796629' THEN 'webtoons-vf'
+          ELSE 'telegram:' || split_part(split_part(o.source_ref, '/', 3), '_', 1) END
+      WHEN o.source_ref ~ '^https?://' THEN substring(o.source_ref FROM '^https?://([^/]+)')
+      ELSE 'external' END AS source,
+    CASE
+      WHEN o.source_ref LIKE 'external:telegram-archive/%' THEN 'archive'
+      WHEN o.source_ref LIKE 'external:booksys/telegram/%' THEN 'pull'
+      WHEN o.source_ref ~ '^https?://' THEN 'collection'
+      ELSE 'manual' END AS channel
+  FROM origins o
+),
+asset_record AS MATERIALIZED (
+  SELECT a.id, a.identity_status, a.payload::jsonb -> 'record' AS r FROM assets a
+),
+asset_fact AS MATERIALIZED (
+  SELECT ar.id AS asset,
+    coalesce(ad.status, 'none') AS admission,
+    coalesce(ar.identity_status, 'unknown') AS identity,
+    coalesce(ar.r -> 'work_result' ->> 'reason', '(no work result)') AS reason,
+    coalesce(ar.r -> 'work_result' -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
+    jsonb_path_exists(ar.r, '$.barcode.codes[*].isbn') AS has_isbn,
+    coalesce(ar.r -> 'printed' ->> 'status', '(not read)') AS printed,
+    jsonb_array_length(CASE WHEN jsonb_typeof(ar.r -> 'bdnex' -> 'candidates') = 'array'
+      THEN ar.r -> 'bdnex' -> 'candidates' ELSE '[]'::jsonb END) AS bdnex_candidates,
+    EXISTS (SELECT 1 FROM work_items w WHERE w.stage = 'reading' AND w.item = ar.id AND w.state = 'done') AS reading_done
+  FROM asset_record ar LEFT JOIN asset_admission ad ON ad.asset = ar.id
+),
+asset_source AS MATERIALIZED (
+  SELECT DISTINCT ar.id AS asset, os.source, os.channel
+  FROM asset_record ar
+  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(ar.r -> 'origins', '[]'::jsonb)) x(origin)
+  JOIN origin_source os ON os.id = x.origin
+),
+origin_rows AS (
+  SELECT source, channel, sum(n) AS origins,
+    jsonb_object_agg(state, n ORDER BY state) AS states
+  FROM (SELECT source, channel, coalesce(state, '(none)') AS state, count(*) AS n
+        FROM origin_source GROUP BY 1, 2, 3) s
+  GROUP BY 1, 2
+),
+asset_rows AS (
+  SELECT s.source, s.channel, count(*) AS assets,
+    count(*) FILTER (WHERE f.admission = 'classified') AS classified,
+    count(*) FILTER (WHERE f.admission = 'holding') AS holding,
+    count(*) FILTER (WHERE f.admission = 'periodical') AS periodical,
+    count(*) FILTER (WHERE f.admission = 'webtoon') AS webtoon,
+    count(*) FILTER (WHERE f.admission = 'none') AS no_admission,
+    count(*) FILTER (WHERE f.reading_done) AS reading_done
+  FROM asset_source s JOIN asset_fact f USING (asset)
+  GROUP BY 1, 2
+),
+unresolved AS (
+  SELECT DISTINCT s.source, f.*
+  FROM asset_source s JOIN asset_fact f USING (asset)
+  WHERE f.admission IN ('holding', 'none')
+),
+unresolved_rows AS (
+  SELECT source, count(*) AS assets,
+    count(*) FILTER (WHERE bdnex_candidates = 0) AS no_bdnex_candidate,
+    count(*) FILTER (WHERE has_isbn) AS isbn,
+    count(*) FILTER (WHERE printed = 'ok') AS printed_ok,
+    count(*) FILTER (WHERE printed = 'unavailable') AS printed_unavailable,
+    count(*) FILTER (WHERE printed NOT IN ('ok', 'unavailable')) AS printed_not_read,
+    count(*) FILTER (WHERE NOT has_isbn AND printed <> 'ok') AS no_evidence
+  FROM unresolved GROUP BY 1
+),
+reason_rows AS (
+  SELECT source, reason, last_attempt, n FROM (
+    SELECT source, reason, last_attempt, count(*) AS n,
+      row_number() OVER (PARTITION BY source ORDER BY count(*) DESC, reason, last_attempt) AS rank
+    FROM unresolved GROUP BY 1, 2, 3) ranked
+  WHERE rank <= 12
+),
+stage_rows AS (
+  SELECT stage, state, count(*) AS items FROM work_items
+  WHERE state NOT IN ('done', 'superseded') GROUP BY 1, 2
+),
+totals AS (
+  SELECT count(*) AS assets,
+    count(*) FILTER (WHERE admission = 'classified') AS classified,
+    count(*) FILTER (WHERE admission = 'holding') AS holding,
+    count(*) FILTER (WHERE admission = 'periodical') AS periodical,
+    count(*) FILTER (WHERE admission = 'webtoon') AS webtoon,
+    count(*) FILTER (WHERE admission = 'none') AS no_admission,
+    count(*) FILTER (WHERE reading_done) AS reading_done
+  FROM asset_fact
+)
+SELECT jsonb_build_object(
+  'schema', 1,
+  'measured_at', now(),
+  'origins', coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.origins DESC, o.source, o.channel) FROM origin_rows o), '[]'),
+  'assets', coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.assets DESC, a.source, a.channel) FROM asset_rows a), '[]'),
+  'asset_totals', (SELECT to_jsonb(t) FROM totals t),
+  'unresolved', coalesce((SELECT jsonb_agg(to_jsonb(u) ORDER BY u.assets DESC, u.source) FROM unresolved_rows u), '[]'),
+  'unresolved_reasons', coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.source, r.n DESC, r.reason, r.last_attempt) FROM reason_rows r), '[]'),
+  'open_work', coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.stage, s.state) FROM stage_rows s), '[]')
+)::text;
