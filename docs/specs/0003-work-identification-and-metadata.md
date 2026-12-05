@@ -184,6 +184,12 @@ The running implementation is not evidence that this accepted change is delivere
     Record the method name with the decision. Use it to requeue only the
     affected assets for review and to return their copies to the holding area
     with the existing tracked, recoverable move.
+19. Printed ISBN (Florent, 2026-12-05). If the existing decision leaves the
+    album unresolved, check its single valid printed ISBN against cached
+    Bedetheque album pages. Identify the album if exactly one page has that
+    edition ISBN. Record the ISBN, album URL and edition ID in `printed-isbn-bedetheque-v1`.
+    Keep the asset in review if identity evidence conflicts or its series label
+    differs from the album series. This rule uses no cover check or network request.
 
 ## Metadata and provenance
 

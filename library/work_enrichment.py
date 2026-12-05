@@ -22,6 +22,7 @@ from library.work_identity import (
 COMPETING_NUMBERED_SERIES = {'garry': frozenset({
     'garry sergent imperia 1re serie grand format', 'garry soleil', 'garry pacifique imperia', 'garry special',
 })}
+PRINTED_ISBN_METHOD = 'printed-isbn-bedetheque-v1'
 
 
 # These wrappers have same-number plain series in the retained catalogue.
@@ -406,9 +407,43 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     save_work_result(asset, result, providers, cover_source)
 
 
+def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
+                               candidate: dict[str, Any]) -> bool:
+    """Apply the cached ISBN fallback after the existing album decisions."""
+    asset = state['assets'][key]
+    result = asset['work_result']
+    result['candidates'] = list({(row['source'], row['edition_ref']): row
+                                 for row in [*result['candidates'], candidate]}.values())
+    evidence = bind_evidence(state, key)
+    series = normalized(candidate.get('series') or '', 'series')
+    if (result['evidence'].get('identity_conflicts') or evidence.get('identity_conflicts')
+            or any(normalized(label['value'], 'series') != series
+                   for label in asset_assertions(evidence)
+                   if label['field'] == 'series' and informative(label['value']))):
+        result.update(status='review', reason='Printed ISBN album contradicts asset labels',
+                      reason_code='printed_isbn_label_conflict', work={}, concordant_candidates=[], provenance=[])
+        return False
+    result['evidence']['printed_isbn_bedetheque'] = {
+        'method': PRINTED_ISBN_METHOD, 'isbn': isbn, 'url': candidate['url'],
+        'edition_ref': candidate['edition_ref'],
+    }
+    work = {field: candidate[field] for field in WORK_FIELDS
+            if known_work_value(field, candidate.get(field))}
+    provenance = {name: candidate[name] for name in ('source', 'upstream', 'work_ref', 'edition_ref',
+                  'url', 'retrieved_at', 'field_provenance')}
+    result.update(status='identified', reason='Printed ISBN matches one cached Bedetheque album',
+                  reason_code='printed_isbn_match', identification_method=PRINTED_ISBN_METHOD, work=work,
+                  field_conflicts={}, concordant_candidates=[candidate],
+                  provenance=[{**provenance, 'method': PRINTED_ISBN_METHOD}])
+    result.pop('source_status', None)
+    save_work_result(asset, result)
+    return True
+
+
 def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: Any = None,
                      cover_source: CoverSource | None = None) -> None:
-    finalize(asset, result, providers, cover_source)
+    if result.get('identification_method') != PRINTED_ISBN_METHOD:
+        finalize(asset, result, providers, cover_source)
     if result.get('identification_method') == AUTHOR_TITLE_METHOD:
         evidence = result['evidence']
         proof = evidence['author_title']

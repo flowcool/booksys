@@ -5,6 +5,9 @@ from pathlib import Path
 from typing import Any, Callable
 from dataclasses import dataclass
 import copy
+from threading import Lock
+from time import monotonic
+from library.bibliographic import equivalent_isbn
 from library.codec import encode, decode
 from library.operational_fields import sync, values, FIELDS, records as operational_records
 from library.postgres import guards
@@ -417,6 +420,28 @@ class ProviderCache:
     def __init__(self, directory: Path, namespace: str):
         self._database=Database.configured(directory)
         self.namespace=namespace
+        self._album_isbns: dict[str, set[str]] = {}
+        self._album_isbns_expires = float('-inf')
+        self._album_isbns_lock = Lock()
+
+    def bedetheque_album_urls(self, isbn: str) -> set[str]:
+        """Return possible matches. Only the album parser can verify the ISBN."""
+        with self._album_isbns_lock:
+            if monotonic() >= self._album_isbns_expires:
+                index: dict[str, set[str]] = {}
+                with self._database.connection() as db:
+                    rows = db.execute('''
+                        SELECT url, matches[1] FROM provider_cache
+                        CROSS JOIN LATERAL regexp_matches(payload COLLATE "C", %s, 'g') AS matches
+                        WHERE namespace = %s AND url LIKE %s
+                    ''', (r'(?<![0-9])(97[89](?:[-–−]?[0-9]){10})(?![0-9])', self.namespace,
+                          'https://www.bedetheque.com/BD-%'))
+                    for url, raw in rows:
+                        if code := equivalent_isbn(raw):
+                            index.setdefault(code, set()).add(url)
+                self._album_isbns = index
+                self._album_isbns_expires = monotonic() + 86400
+            return self._album_isbns.get(isbn, set()).copy()
 
     def get(self, url: str) -> dict[str,Any] | None:
         with self._database.connection() as db:

@@ -29,7 +29,7 @@ REDIRECT_CHARGE: ContextVar[Callable[[], None] | None] = ContextVar('provider_re
 Fetch = Callable[[str], tuple[int, str]]
 
 
-from library.bibliographic import normalized, isbn13
+from library.bibliographic import equivalent_isbn, normalized, isbn13
 
 
 def discovery_hint(title: str, embedded: dict[str, Any]) -> dict[str, str]:
@@ -110,12 +110,12 @@ class Providers:
         from library.bdnex import configured_client
         self.bdnex = configured_client()
 
-    def get(self, url: str, *, binary: bool = False) -> dict[str, Any]:
+    def get(self, url: str, *, binary: bool = False, cached_only: bool = False) -> dict[str, Any]:
         if self.shared is None:
-            result = self._get(url, binary=binary)
+            result = self._get(url, binary=binary, cached_only=cached_only)
         else:
             with lock(self.shared / 'library-network.lock'):
-                result = self._get(url, binary=binary)
+                result = self._get(url, binary=binary, cached_only=cached_only)
         result = {**result, 'dependency': urlsplit(url).hostname}
         self.events.append({key: result[key] for key in ('status', 'http_status', 'reason', 'dependency', 'retrieved_at', 'expires', 'exception_type', 'failure_reason') if key in result})
         return result
@@ -131,7 +131,7 @@ class Providers:
             return {'status': 'robots_disallowed', 'reason': 'Robots policy disallows cover'}
         return self.get(url, binary=True)
 
-    def _get(self, url: str, *, binary: bool = False) -> dict[str, Any]:
+    def _get(self, url: str, *, binary: bool = False, cached_only: bool = False) -> dict[str, Any]:
         parts = urlsplit(url)
         if (parts.scheme != 'https' or parts.hostname not in
                 ('openlibrary.org', 'catalogue.bnf.fr', 'www.bedetheque.com', 'www.googleapis.com')
@@ -140,8 +140,10 @@ class Providers:
             raise LibraryError('Unqualified provider URL')
         cache_key = 'cover-binary-v1:' + url if binary else url
         cached=self._cache.get(cache_key)
-        if cached is not None and cached['expires']>time.time():
+        if cached is not None and (cached_only or cached['expires'] > time.time()):
             return cached
+        if cached_only:
+            return {'status': 'no_match', 'url': url}
         if parts.hostname == 'www.googleapis.com' and time.monotonic() < self.google_retry_at:
             return {'status': 'unavailable', 'http_status': 429, 'url': url, 'retrieved_at': now()}
         if self.admission is None and self.budget <= 0:
@@ -340,10 +342,42 @@ class Providers:
             return self.edition(reference)
         raise LibraryError('Invalid provider or reference')
 
+    def cached_bedetheque_isbn(self, isbn: str) -> dict[str, Any]:
+        from library.french_metadata import parse_album_page
+
+        attempt: dict[str, Any] = {'source': 'bedetheque', 'isbn': isbn, 'status': 'no_match',
+                                   'retrieved_at': now()}
+        for url in sorted(self._cache.bedetheque_album_urls(isbn)):
+            page = self.get(url, cached_only=True)
+            if page['status'] != 'ok':
+                continue
+            try:
+                album = parse_album_page(page['body'], url, page['retrieved_at'])
+            except LibraryError:
+                continue
+            if equivalent_isbn(album.fields['isbn'] or '') != isbn:
+                continue
+            if 'candidate' in attempt:
+                attempt.pop('candidate')
+                attempt['status'] = 'ambiguous'
+                break
+            attempt.update(status='ok', candidate=album.to_match_candidate())
+        return attempt
+
 
 def add_assertions(asset: dict[str, Any], response: dict[str, Any]) -> None:
     asset.setdefault('source_attempts', []).append({k: v for k, v in response.items() if k not in ('body', 'fields')})
     asset['source_attempts'] = asset['source_attempts'][-50:]
+
+
+def _printed_code(asset: dict[str, Any]) -> str | None:
+    from library.printed_model import printed_isbns
+
+    printed = asset.get('printed')
+    if not printed or printed.get('status') != 'ok':
+        return None
+    codes, invalid = printed_isbns(printed)
+    return next(iter(codes)) if len(codes) == 1 and not invalid else None
 
 
 def _corroborated_heading_candidates(state: dict[str, Any], asset_id: str,
@@ -399,6 +433,16 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     _prepare_album(state, store, asset_id, providers, references, reception=reception)
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
         return state
+    if asset['work_result']['status'] in ('review', 'no_match') and (code := _printed_code(asset)):
+        from library.work_enrichment import enrich_printed_isbn_album
+
+        if asset['printed'].get('asset') != asset_id:
+            raise LibraryError('Printed assertions are not bound to this asset')
+        response = providers.cached_bedetheque_isbn(code)
+        add_assertions(asset, response)
+        if response['status'] == 'ok' and not enrich_printed_isbn_album(
+                state, asset_id, code, response['candidate']):
+            return state  # Keep the asset in review when its own labels conflict.
     from library.series_evidence import apply
 
     apply(state, asset_id, providers, previous=previous)
@@ -525,13 +569,7 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
             if isinstance(hint, dict) and isinstance(hint.get('title'), str) and hint['title'].strip():
                 title, hint_source = hint['title'], source
                 break
-    printed = asset.get('printed')
-    printed_code = None
-    if printed:
-        from library.printed_model import printed_isbns
-        codes, invalid = printed_isbns(printed)
-        if printed.get('status') == 'ok' and len(codes) == 1 and not invalid:
-            printed_code = next(iter(codes))
+    printed_code = _printed_code(asset)
     if title and not printed_code:
         hint = discovery_hint(title, embedded)
         asset['discovery_hint'] = {**hint, 'raw_title': title, 'source': hint_source, 'validation': 'discovery_only'}
@@ -555,13 +593,11 @@ def _prepare_album(state: dict[str, Any], store: Catalog, asset_id: str, provide
                        for candidate in candidates}.values())
     printed = asset.get('printed')
     if printed:
-        from library.printed_model import printed_isbns
         if printed.get('asset') != asset_id:
             raise LibraryError('Printed assertions are not bound to this asset')
-        codes, invalid = printed_isbns(printed)
-        if printed.get('status') == 'ok' and len(codes) == 1 and not invalid:
+        if printed_code:
             for provider in ('bnf', 'openlibrary'):
-                response = providers.source(provider, next(iter(codes)))
+                response = providers.source(provider, printed_code)
                 add_assertions(asset, response)
                 if response['status'] == 'ok':
                     candidates.append(response['candidate'])
