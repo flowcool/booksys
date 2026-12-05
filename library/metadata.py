@@ -351,7 +351,8 @@ class Providers:
 
         attempt: dict[str, Any] = {'source': 'bedetheque', 'isbn': isbn, 'status': 'no_match',
                                    'retrieved_at': now()}
-        for url, page in self._cache.bedetheque_album_pages(isbn):
+        for url in sorted(self._cache.bedetheque_album_urls(isbn)):
+            page = self.get(url, cached_only=True)
             if page['status'] != 'ok':
                 continue
             try:

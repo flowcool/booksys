@@ -13,6 +13,7 @@ from library.primitives import digest, empty
 
 from library.metadata import enrich, prepare_enrichment, Providers
 from library.operational_state import ProviderCache
+from library.postgres import DeadlineConnection
 
 
 EMBEDDED = {'ISBN': '9781569319017', 'Title': 'One Piece, Vol. 1', 'Writer': 'Eiichiro Oda',
@@ -199,7 +200,7 @@ class ProviderTests(unittest.TestCase):
                 responses = {url: {'status': 'ok', 'body': body, 'expires': 0,
                                    'retrieved_at': '2026-12-01T00:00:00+00:00'}
                              for url, body in pages.items()}
-                cache.bedetheque_album_pages.return_value = sorted(responses.items())
+                cache.bedetheque_album_urls.return_value = set(responses)
                 responses[policy] = {'status': 'unavailable', 'expires': float('inf')}
                 cache.get.side_effect = responses.get
                 with patch('library.operational_state.ProviderCache', return_value=cache), \
@@ -228,27 +229,64 @@ class ProviderTests(unittest.TestCase):
                     self.assertEqual(result['reason'], 'Printed ISBN album contradicts asset labels')
                 elif attempt is None:
                     self.assertEqual(result['reason_code'], 'periodical_issue_uncertain')
-                    cache.bedetheque_album_pages.assert_not_called()
+                    cache.bedetheque_album_urls.assert_not_called()
 
-    def test_cached_isbn_uses_current_pages_in_its_namespace(self) -> None:
+    def test_cached_isbn_scans_once_for_two_lookups(self) -> None:
+        first = 'https://www.bedetheque.com/BD-Example-1.html'
+        second = 'https://www.bedetheque.com/BD-Example-2.html'
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            cache = ProviderCache(directory, 'fixture')
+            cache.retain(first, {'status': 'ok', 'body': '9782800159454'})
+            cache.retain(second, {'status': 'ok', 'body': '9782800140964'})
+            with patch.object(DeadlineConnection, 'execute', autospec=True,
+                              side_effect=DeadlineConnection.execute) as execute:
+                self.assertEqual(cache.bedetheque_album_urls('9782800159454'), {first})
+                self.assertEqual(cache.bedetheque_album_urls('9782800140964'), {second})
+            scans = [call for call in execute.call_args_list if 'FROM provider_cache' in call.args[1]]
+            self.assertEqual(len(scans), 1)
+
+    def test_cached_isbn_refreshes_pages_in_its_namespace_after_24_hours(self) -> None:
         code = '9782800159454'
         first = 'https://www.bedetheque.com/BD-Example-1.html'
         second = 'https://www.bedetheque.com/album/index/i/2'
         third = 'https://www.bedetheque.com/BD-Example-3.html'
+        excluded = 'https://www.bedetheque.com/BD-Example-4.html'
         record = {'status': 'ok', 'body': code}
-        with tempfile.TemporaryDirectory() as folder:
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.operational_state.monotonic', return_value=0) as clock):
             directory = Path(folder)
             create_store(self, directory, empty())  # type: ignore[no-untyped-call]
             cache = ProviderCache(directory, 'fixture')
             cache.retain(first, {**record, 'body': '<input id="EAN" value="978-2-8001-5945-4">'})
             cache.retain('https://www.bedetheque.com/serie-42.html', record)
-            ProviderCache(directory, 'other').retain(second, record)
-            self.assertEqual(set(dict(cache.bedetheque_album_pages(code))), {first})
+            ProviderCache(directory, 'other').retain(excluded, record)
+            self.assertEqual(cache.bedetheque_album_urls(code), {first})
             other_writer = ProviderCache(directory, 'fixture')
-            other_writer.retain(second, {**record, 'body': '<input id="EAN" value="2-8001-5945-6">'})
-            other_writer.retain(third, {**record, 'body': '<input id="EAN" value="978 2 8001 5945 4">'})
-            self.assertEqual(set(dict(cache.bedetheque_album_pages(code))), {first, second, third})
-            self.assertEqual(cache.bedetheque_album_pages('9782800159455'), [])
+            other_writer.retain(second, {**record, 'body': '<input id="EAN" value="978 2 8001 5945 4">'})
+            other_writer.retain(third, {**record, 'body': '<input id="EAN" value="978.2.8001.5945.4">'})
+            clock.return_value = 86399
+            self.assertEqual(cache.bedetheque_album_urls(code), {first})
+            clock.return_value = 86400
+            self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
+            self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
+
+    def test_cached_isbn_identifies_an_album_with_a_dotted_isbn10(self) -> None:
+        url = 'https://www.bedetheque.com/album/index/i/1'
+        body = ('<h1><a>Example</a></h1><meta itemprop="name" content="Album">'
+                '<meta itemprop="genre" content="Franco-Belge">'
+                '<input id="EAN" value="0.8044.2957.x">')
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            cache_path = directory / 'cache'
+            ProviderCache(directory, str(cache_path)).retain(url, {
+                'status': 'ok', 'body': body, 'expires': 0, 'retrieved_at': '2026-12-01T00:00:00+00:00'})
+            providers = Providers(cache_path, fetch=self.fail, binary_fetch=self.fail)
+            result = providers.cached_bedetheque_isbn('9780804429573')
+            self.assertEqual(result['status'], 'ok')
+            self.assertEqual(result['candidate']['url'], url)
 
     def test_malformed_edition_does_not_hide_later_discovery_candidates(self):
         import json

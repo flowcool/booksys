@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Any, Callable
 from dataclasses import dataclass
 import copy
-from library.bibliographic import isbn13
+from threading import Lock
+from time import monotonic
+from library.bibliographic import equivalent_isbn, isbn13
 from library.codec import encode, decode
 from library.operational_fields import sync, values, FIELDS, records as operational_records
 from library.postgres import guards
@@ -418,24 +420,34 @@ class ProviderCache:
     def __init__(self, directory: Path, namespace: str):
         self._database=Database.configured(directory)
         self.namespace=namespace
+        self._album_isbns: dict[str, set[str]] = {}
+        self._album_isbns_expires = float('-inf')
+        self._album_isbns_lock = Lock()
 
-    def bedetheque_album_pages(self, isbn: str) -> list[tuple[str, dict[str, Any]]]:
-        """Find possible matches in one cache snapshot. The album parser verifies the ISBN."""
+    def bedetheque_album_urls(self, isbn: str) -> set[str]:
+        """Return possible matches. Only the album parser can verify the ISBN."""
         if isbn13(isbn) != isbn:
-            return []
-        separator = '[[:space:].\u2013\u2212-]*'
-        patterns = [separator.join(isbn)]
-        if isbn.startswith('978'):
-            # ISBN-10 has the same nine book digits and a different check digit.
-            patterns.append(separator.join([*isbn[3:-1], '[0-9Xx]']))
-        pattern = r'(?<![0-9])(?:' + '|'.join(patterns) + r')(?![0-9Xx])'
-        with self._database.connection() as db:
-            return [(url, page) for _, url, page in operational_records(db, 'provider_cache', '''
-                WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
-                    AND ((payload::json->>'body') COLLATE "C") ~ %s
-                ORDER BY url
-            ''', (self.namespace, 'https://www.bedetheque.com/BD-%',
-                  'https://www.bedetheque.com/album/index/i/%', pattern))]
+            return set()
+        with self._album_isbns_lock:
+            if monotonic() >= self._album_isbns_expires:
+                separator = '[[:space:].–−-]*'
+                isbn_13 = f'9{separator}7{separator}[89](?:{separator}[0-9]){{10}}'
+                isbn_10 = f'[0-9](?:{separator}[0-9]){{8}}{separator}[0-9Xx]'
+                pattern = f'(?<![0-9])({isbn_13}|{isbn_10})(?![0-9Xx])'
+                index: dict[str, set[str]] = {}
+                with self._database.connection() as db:
+                    rows = db.execute('''
+                        SELECT url, matches[1] FROM provider_cache
+                        CROSS JOIN LATERAL regexp_matches((payload::json->>'body') COLLATE "C", %s, 'g') AS matches
+                        WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
+                    ''', (pattern, self.namespace, 'https://www.bedetheque.com/BD-%',
+                          'https://www.bedetheque.com/album/index/i/%'))
+                    for url, raw in rows:
+                        if code := equivalent_isbn(raw):
+                            index.setdefault(code, set()).add(url)
+                self._album_isbns = index
+                self._album_isbns_expires = monotonic() + 86400
+            return self._album_isbns.get(isbn, set()).copy()
 
     def get(self, url: str) -> dict[str,Any] | None:
         with self._database.connection() as db:
