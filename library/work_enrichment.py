@@ -263,7 +263,7 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
     result.update(status='identified', reason=f'Exact title, {creator_source} creator and cover agree', work=work,
                   identification_method=AUTHOR_TITLE_METHOD, concordant_candidates=[canonical],
                   provenance=[{**entry, 'method': AUTHOR_TITLE_METHOD} for entry in provenance])
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages={canonical['url']: page})
 
 
 def enrich_work(state: dict[str, Any], key: str, providers: Any,
@@ -306,6 +306,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     if exact_page_attempts is None:
         exact_page_attempts = list(prior.get('exact_page_attempts', []))
     source = FrenchSource(providers)
+    album_pages: dict[str, ProviderPage] = {}
     truncated = prior.get('evidence', {}).get('discovery_truncated', False)
     # Local index rows carry identity only. Enrich the concordant exact pages
     # before returning, without another series search. An outage leaves fields
@@ -364,6 +365,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                         }
                 else:
                     qualify_filename_titles(evidence, canonical)
+            album_pages[canonical['url']] = response
             candidates.extend(page_candidates)
     for query in queries if discovery else []:
         try:
@@ -396,6 +398,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 editions = parse_album_editions(response.body, row['url'], response.retrieved_at)
                 page_rows = [item.to_match_candidate() for item in editions]
                 bind_cover(page_rows, row)
+                album_pages[page_rows[0]['url']] = response
                 candidates.extend(page_rows)
             truncated = truncated or found.truncated
         except LibraryError as exc:
@@ -422,7 +425,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     if any(event.get('reason') == 'Request budget exhausted'
            for event in getattr(providers, 'events', [])[event_start:]):
         result['source_status'] = 'budget_exhausted'
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages=album_pages)
 
 
 def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
@@ -498,14 +501,14 @@ def one_shot_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
 
 
 def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
-                       providers: Any) -> dict[str, Any] | None:
+                       providers: Any, *, album_pages: dict[str, ProviderPage] | None = None) -> dict[str, Any] | None:
     family_album = series_family_album(asset, result)
     standalone_album = one_shot_album(asset, result)
     album_url = family_album or standalone_album
     if not album_url or not callable(getattr(providers, 'get', None)):
         return None
     source = FrenchSource(providers)
-    album = source.get(album_url)
+    album = (album_pages or {}).get(album_url) or source.get(album_url)
     if album.status != 'ok' or not (series_url := parse_album_series_url(album.body)):
         return None
     check_one_shot = (standalone_album is not None and page_id(standalone_album, 'album') == page_id(album_url, 'album')
@@ -534,7 +537,8 @@ def refresh_series_metadata(asset: dict[str, Any], result: dict[str, Any], provi
 
 
 def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: Any = None,
-                     cover_source: CoverSource | None = None) -> None:
+                     cover_source: CoverSource | None = None, *,
+                     album_pages: dict[str, ProviderPage] | None = None) -> None:
     if result.get('identification_method') != PRINTED_ISBN_METHOD:
         finalize(asset, result, providers, cover_source)
     if result.get('identification_method') == AUTHOR_TITLE_METHOD:
@@ -573,7 +577,7 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
                 if row.get(field) is not None:
                     assertions.append({'field': field, 'value': row[field], 'source': row['source'],
                         'url': row['url'], 'retrieved_at': row.get('retrieved_at') or row.get('provenance', {}).get('retrieved_at')})
-        if assertion := enrich_series_page(asset, result, providers):
+        if assertion := enrich_series_page(asset, result, providers, album_pages=album_pages):
             assertions.append(assertion)
         classification = classify_work(result['work'], assertions)
         result['classification'] = classification
@@ -614,6 +618,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
         'evidence': evidence, 'attempts': [], 'exact_page_attempts': [], 'updated_at': now(),
         'bdnex_decision': decision, 'candidate_concordance': receipt,
     }
+    album_pages: dict[str, ProviderPage] = {}
     if decision_status in ('selected', 'proposed'):
         selected = next(row for row in candidates if row['edition_ref'] == decision['edition_ref'])
         previous = asset.get('work_result', {})
@@ -633,6 +638,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
                     status = 'reference_mismatch'
                 else:
                     status = 'parsed'
+                    album_pages[canonical['url']] = page
                     bind_cover(editions, selected)
                     qualify_filename_titles(evidence, canonical, allow_bare_creator=False)
                     row = dict(selected)
@@ -665,5 +671,5 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
                          'url': selected['url'], 'score': selected['score'],
                          'decision': decision['reason'], **selected.get('provenance', {})}],
         )
-    save_work_result(asset, result, providers, cover_source)
+    save_work_result(asset, result, providers, cover_source, album_pages=album_pages)
     return True
