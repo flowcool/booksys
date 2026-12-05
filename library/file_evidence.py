@@ -232,17 +232,20 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
     labels_digest = digest(labels)
     hint = asset.get('label_hint', {})
     same_input = hint.get('method') == LABEL_HINT_METHOD and hint.get('labels_digest') == labels_digest
-    if not same_input or hint.get('fields') is None:
+    if not same_input or (hint.get('fields') is None and not hint.get('final')):
         reader = VisionReader(directory, key=key, transport=request, before_request=before_request)
         fields, calls = reader.read_labels(labels)
         if not calls:
             return []
-        # A failed call stays in usage history. The next metadata cycle can try again.
+        # A transport failure stays in usage history and the next metadata cycle retries it.
+        # A 200 reply that normalization rejected is final for this labels digest.
         previous_calls = hint.get('calls', []) if same_input else []
         hint = {'method': LABEL_HINT_METHOD, 'labels_digest': labels_digest, 'model': reader.model,
-                'calls': [*previous_calls, *calls]}
+                'calls': [*previous_calls, *calls][-5:]}
         if fields is not None:
             hint['fields'] = fields
+        elif calls[-1].get('status') == 200:
+            hint['fields'], hint['final'] = None, True
         asset['label_hint'] = hint
     fields = hint.get('fields') or {}
     series = catalogue_text(fields.get('series'))

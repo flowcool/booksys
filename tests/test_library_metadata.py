@@ -99,7 +99,8 @@ class ProviderTests(unittest.TestCase):
                     request.assert_not_called()
                     self.assertEqual(asset['work_result']['status'], status)
                     continue
-                self.assertEqual(request.call_count, 1 if case in ('valid', 'no_hint') else 2)
+                final = case in ('extra_key', 'invalid', 'truncated')
+                self.assertEqual(request.call_count, 1 if case in ('valid', 'no_hint') or final else 2)
                 payload, api_key = request.call_args.args
                 self.assertEqual(api_key, 'fixture')
                 self.assertEqual(payload['response_format'], {'type': 'json_object'})
@@ -112,6 +113,8 @@ class ProviderTests(unittest.TestCase):
                                                    for status_code, _ in responses[:request.call_count]])
                 if case in ('valid', 'recovered', 'no_hint'):
                     self.assertEqual(record['fields'], body)
+                elif final:
+                    self.assertEqual((record['fields'], record['final']), (None, True))
                 else:
                     self.assertNotIn('fields', record)
                 result = asset['work_result']
@@ -271,6 +274,18 @@ class ProviderTests(unittest.TestCase):
             clock.return_value = 86400
             self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
             self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
+
+    def test_label_hint_history_keeps_the_last_five_calls(self) -> None:
+        from library.file_evidence import label_hint_queries
+        with tempfile.TemporaryDirectory() as folder:
+            asset: dict[str, Any] = {}
+            with (patch('library.file_evidence.configured_key', return_value='fixture'),
+                  patch('library.file_evidence.time.sleep'),
+                  patch('library.file_evidence.request', return_value=(429, {})) as request):
+                for _ in range(8):
+                    label_hint_queries(asset, ['Label'], Path(folder))
+            self.assertEqual(request.call_count, 8)
+            self.assertEqual(len(asset['label_hint']['calls']), 5)
 
     def test_failed_isbn_scan_degrades_and_is_not_retried_at_once(self) -> None:
         with (tempfile.TemporaryDirectory() as folder,
