@@ -197,6 +197,8 @@ class ProviderTests(unittest.TestCase):
                 ({first: own}, 'Étoiles - T02.cbz', {}, 'ok', 'review'),
                 ({first: own}, 'Étoiles - T01.cbz', {'Number': '2'}, 'ok', 'review'),
                 ({first: own}, 'Autre série - T01.cbz', {}, 'ok', 'review'),
+                ({first: own}, 'Étoiles - T01 - Le départ (Dupont) [DIGITAL].cbz', {}, 'ok', 'identified'),
+                ({first: own}, 'Étoiles - T01 - Autre histoire (Dupont) [DIGITAL].cbz', {}, 'ok', 'review'),
                 ({first: own}, None, {'Title': 'Autre histoire'}, 'ok', 'review'),
                 ({first: own}, None, {'Title': 'LE  DÉPART !'}, 'ok', 'identified'),
                 ({first: own}, None, {'Series': 'Fluide Glacial'}, None, 'review')):

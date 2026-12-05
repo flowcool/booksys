@@ -446,8 +446,10 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
                    for label in assertions if label['field'] == 'series' and informative(label['value']))
             or (present(number) and any(normalized(label['value'], 'number') != normalized(number, 'number')
                                         for label in assertions if label['field'] == 'number'))
-            or (informative(title) and any(normalized(label['value'], 'title') != normalized(title, 'title')
-                                           for label in assertions if label['field'] == 'title'))):
+            or (informative(title) and any(
+                normalized(title, 'title') not in {normalized(label['value'], 'title'),
+                                                   normalized(label.get('title_without_suffix') or '', 'title')}
+                for label in assertions if label['field'] == 'title'))):
         result.update(status='review', reason='Printed ISBN album contradicts asset labels',
                       reason_code='printed_isbn_label_conflict', work={}, concordant_candidates=[], provenance=[])
         return False
