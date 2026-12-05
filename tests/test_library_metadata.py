@@ -3,7 +3,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 import yaml
@@ -38,13 +37,14 @@ class ProviderTests(unittest.TestCase):
                 }}
                 state = {'assets': {key: asset}, 'origins': {'o': {
                     'sha256': key, 'path': 'Unrelated.cbz', 'source': 'fixture'}}}
-                store = SimpleNamespace(result_set=lambda *_: state)
+                store = Mock()
+                store.result_set.return_value = state
                 if has_directory:
                     store.directory = Path(folder)
                 providers = Mock(spec=Providers)
                 with (patch('library.file_evidence.configured_key', return_value=api_key),
                       patch('library.file_evidence.request') as request):
-                    result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']  # type: ignore[arg-type]
+                    result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']
                 request.assert_not_called()
                 providers.get.assert_not_called()
                 self.assertEqual(result['attempts'], [])
@@ -70,7 +70,7 @@ class ProviderTests(unittest.TestCase):
         for case in ('valid', 'no_hint', 'extra_key', 'invalid', 'truncated', 'rate_limited', 'recovered',
                      'identified', 'series_identified'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
-                body = {**fields, 'extra': 'untrusted'} if case == 'extra_key' else fields
+                body: dict[str, str | None] = {**fields, 'extra': 'untrusted'} if case == 'extra_key' else dict(fields)
                 if case == 'no_hint':
                     body = {**dict.fromkeys(fields), 'content_type': 'unknown'}
                 content = '{' if case == 'invalid' else json.dumps(body)

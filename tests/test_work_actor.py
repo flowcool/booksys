@@ -82,8 +82,8 @@ class WorkActorTests(unittest.TestCase):
         self.assertEqual(exception_details(BrowserOutcome(Outcome('browser_timeout', 'local')))['exception_type'], 'BrowserOutcome')
 
     def test_copies_contention_defers_at_attempt_limit(self) -> None:
+        from unittest.mock import Mock
         from library.primitives import LibraryError, LibraryLockBusy
-        from library.stage_model import Task
         from library.work_actor import WorkActor
 
         self.work.max_attempts['copies'] = 1
@@ -94,9 +94,7 @@ class WorkActorTests(unittest.TestCase):
             ('invalid-copy', LibraryError('Admission journal missing'), ''),
         ):
             with self.subTest(key=key):
-                def execute(task: Task, now: datetime) -> str:
-                    raise error
-
+                execute = Mock(side_effect=error)
                 self.work.add('copies', key, input_rev='r', method='m', now=T0)
                 outcome = WorkActor(self.store, self.work, 'copies', execute).step(now=T0)
                 with self.store._database.connection() as db:

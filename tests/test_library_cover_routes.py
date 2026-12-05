@@ -294,18 +294,15 @@ class CoverRouteTests(unittest.TestCase):
                     row['url']: f'<h1><a href="{series_url}">Series</a></h1>',
                     series_url: '<li title="Origine de la série"><i class="bdt-ori"></i> Franco-Belge</li>',
                 }
-                requested = []
-
-                def get(url: str) -> dict[str, str]:
-                    requested.append(url)
-                    return {'status': 'ok', 'body': pages[url], 'retrieved_at': retrieved_at}
-
-                providers.get = get
+                replies = {url: {'status': 'ok', 'body': page, 'retrieved_at': retrieved_at}
+                           for url, page in pages.items()}
+                providers.get = Mock(side_effect=replies.__getitem__)
                 enrich_work(state, key, providers, [row], discovery=False)
                 result = asset['work_result']
                 self.assertEqual(result['status'], 'identified')
                 self.assertEqual(result['work']['family'], expected)
-                self.assertEqual(series_url in requested, existing is None)
+                self.assertEqual(any(call.args[0] == series_url for call in providers.get.call_args_list),
+                                 existing is None)
                 if existing is None:
                     self.assertIn({'field': 'family', 'value': 'BD', 'source': 'bedetheque',
                                    'url': series_url, 'retrieved_at': retrieved_at},
