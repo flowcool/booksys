@@ -81,6 +81,35 @@ class WorkActorTests(unittest.TestCase):
         self.assertEqual(exception_details(Deferred(schedule.record))['exception_type'], 'Deferred')
         self.assertEqual(exception_details(BrowserOutcome(Outcome('browser_timeout', 'local')))['exception_type'], 'BrowserOutcome')
 
+    def test_copies_contention_defers_at_attempt_limit(self) -> None:
+        from library.primitives import LibraryError, LibraryLockBusy
+        from library.stage_model import Task
+        from library.work_actor import WorkActor
+
+        self.work.max_attempts['copies'] = 1
+        for key, error, reason in (
+            ('publication-lock', LibraryLockBusy('Another library operation is active'), 'processing_lock_busy'),
+            ('catalogue-lock', LibraryError('processing_lock_busy'), 'processing_lock_busy'),
+            ('database-lock', LibraryError('storage_busy'), 'storage_busy'),
+            ('invalid-copy', LibraryError('Admission journal missing'), ''),
+        ):
+            with self.subTest(key=key):
+                def execute(task: Task, now: datetime) -> str:
+                    raise error
+
+                self.work.add('copies', key, input_rev='r', method='m', now=T0)
+                outcome = WorkActor(self.store, self.work, 'copies', execute).step(now=T0)
+                with self.store._database.connection() as db:
+                    state, attempts, wait_reason, due = db.execute(
+                        "SELECT state,attempts,wait_reason,next_at FROM work_items WHERE stage='copies' AND item=%s",
+                        (key,)).fetchone()
+
+                if reason:
+                    self.assertEqual((outcome, state, attempts, wait_reason), ('defer', 'waiting', 0, reason))
+                    self.assertGreater(due, T0)
+                else:
+                    self.assertEqual((outcome, state, attempts), ('retry', 'failed', 1))
+
     def test_nested_failure_keeps_request_and_attempt_when_refs_change(self):
         from unittest.mock import patch
         from booksys_core.diagnostics import event, emit
