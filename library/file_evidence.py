@@ -222,7 +222,8 @@ class VisionReader:
 
 
 def _retryable(status: int) -> bool:
-    return status in (0, 429) or 500 <= status <= 599
+    # An auth failure (401, 403) comes from the deployment, not from the labels: it stays retryable.
+    return status in (0, 401, 403, 429) or 500 <= status <= 599
 
 
 def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path, *,
@@ -242,7 +243,7 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
         if not calls:
             return []
         # A transport failure stays in usage history and the next metadata cycle retries it.
-        # A 200 reply that normalization rejected is final for this labels digest.
+        # A reply the labels cannot change (400, 404, 422, a rejected 200, ...) is final for this labels digest.
         previous_calls = hint.get('calls', []) if same_input else []
         hint = {'method': LABEL_HINT_METHOD, 'labels_digest': labels_digest, 'model': reader.model,
                 'calls': [*previous_calls, *calls][-5:]}

@@ -293,9 +293,9 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(request.call_count, 8)
             self.assertEqual(len(asset['label_hint']['calls']), 5)
 
-    def test_label_hint_non_retryable_status_is_final(self) -> None:
+    def test_label_hint_final_and_retryable_statuses(self) -> None:
         from library.file_evidence import label_hint_queries
-        for status, calls in ((403, 1), (400, 1), (401, 1), (503, 2)):
+        for status, calls in ((400, 1), (404, 1), (422, 1), (401, 2), (403, 2), (503, 2)):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
                 asset: dict[str, Any] = {}
                 with (patch('library.file_evidence.configured_key', return_value='fixture'),
