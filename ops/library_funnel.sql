@@ -37,6 +37,7 @@ asset_fact AS MATERIALIZED (
         WHEN 'unknown Reading CBZ published' THEN 'published'
         WHEN 'unknown Reading copy already published' THEN 'already_published'
         WHEN 'unknown Admission is outside continuous reading scope' THEN 'out_of_scope'
+        WHEN 'unknown Admission precedes the continuous reading cutoff' THEN 'out_of_scope'
         ELSE 'unclassified' END
       FROM work_items w
       -- WorkActor stores the serialized completion proof in work_events.detail.

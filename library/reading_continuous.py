@@ -166,15 +166,20 @@ class ReadingContinuous:
                     || CASE WHEN a.payload::json #>> '{record,work_result,one_shot_proof,method}' = %(proof)s
                             THEN ':one-shot' ELSE '' END AS method) policy
                 CROSS JOIN LATERAL (SELECT CASE WHEN %(backfill)s AND scope.historical AND w.state='done'
-                    THEN (SELECT e.detail FROM work_events e
+                    THEN (SELECT e.detail LIKE %(cutoff_detail)s
+                                 OR (w.method LIKE ANY(%(legacy_methods)s) AND e.detail LIKE %(legacy_detail)s)
+                          FROM work_events e
                           WHERE e.stage='reading' AND e.item=i.asset AND e.to_state='done'
-                          ORDER BY e.id DESC LIMIT 1) LIKE ANY(%(cutoff_details)s)
+                          ORDER BY e.id DESC LIMIT 1)
                     ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD,
-                      'cutoff_details': ['%' + OUTSIDE_CUTOFF, '%Admission is outside continuous reading scope']}).fetchall()
+                      'cutoff_detail': '%' + OUTSIDE_CUTOFF,
+                      # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
+                      'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],
+                      'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
             for asset, _, operation, method, replay in rows:
                 if operation and asset not in reserved_assets:
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,

@@ -626,6 +626,45 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(backfill.actor.step(now=now), 'done')
         self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
 
+    def test_backfill_replays_legacy_out_of_scope_only_for_legacy_methods(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.stage_model import StepResult
+        from library.work_actor import WorkActor
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
+        cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+        now = cutoff + timedelta(minutes=10)
+        backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+        self.addCleanup(backfill.close)
+        detail = 'Admission is outside continuous reading scope'
+        actor = WorkActor(backfill.store, backfill.work, 'reading',
+                          lambda task, at: StepResult('done', diagnostic={'detail': detail}))
+        for method, replayed in ((f'reading-copy-v2:{cutoff.isoformat()}', True),
+                                 (f'{backfill.method}:backfill', False)):
+            with self.subTest(method=method):
+                backfill.work.add('reading', asset_id, input_rev=operation, method=method, now=now)
+                self.assertEqual(actor.step(now=now), 'done')
+                backfill.discover(now)
+                self.assertEqual(backfill.claim(now) is not None, replayed)
+                with backfill.store._database.connection(write=True) as db:
+                    db.execute("DELETE FROM work_items WHERE stage='reading'")
+
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
         import json
         from unittest.mock import patch

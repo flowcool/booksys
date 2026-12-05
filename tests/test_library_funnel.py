@@ -49,6 +49,7 @@ class LibraryFunnelTests(unittest.TestCase):
             ('Reading CBZ published', (1, 0, 0, 0)),
             ('Reading copy already published', (0, 1, 0, 0)),
             ('Admission is outside continuous reading scope', (0, 0, 1, 0)),
+            ('Admission precedes the continuous reading cutoff', (0, 0, 1, 0)),
             ('Initial reading publication remains unconfirmed', (0, 0, 0, 1)),
             ('', (0, 0, 0, 1)),
         )
