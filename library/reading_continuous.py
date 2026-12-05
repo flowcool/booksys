@@ -17,7 +17,7 @@ from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
 
 # Bump when reading eligibility changes so unfinished work can run again.
-METHOD = 'reading-copy-v2'
+METHOD = 'reading-copy-v3'
 PAGE = 64
 RECENT = timedelta(minutes=5)
 POLL_SECONDS = 30
@@ -212,7 +212,8 @@ class ReadingContinuous:
             if not row[0] or not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
-                                        operation=task.input_revision, require_selection=True, locations=locations,
+                                        operation=task.input_revision, require_selection=True,
+                                        allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
                                         legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))

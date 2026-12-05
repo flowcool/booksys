@@ -441,6 +441,82 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_publishes_proven_one_shots_and_integrals(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timedelta, timezone
+        from typing import cast
+        from unittest.mock import patch
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
+            ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
+            ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
+             'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
+            ('review', {'series': 'Old series', 'integral': True}, '',
+             'Reading publication requires a confirmed integral'),
+            ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
+             'Reading publication contains multiple integrals for a series'),
+        )
+        for case, fields, target, error in cases:
+            with self.subTest(case=case):
+                base = Path(directory.name) / case
+                base.mkdir()
+                catalog, reception, original, asset_id = setup(base, self)
+                library = base / 'library'
+                reading = base / 'reading'
+                reading.mkdir(mode=0o755)
+                publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+                asset = catalog.get('assets', asset_id)
+                assert asset is not None
+                origin_id = asset['origins'][0]
+                refs = {'assets': [asset_id], 'origins': [origin_id]}
+                state = catalog.working_set('admit', refs)
+                source = original
+                if fields.get('integral'):
+                    source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
+                    state['origins'][origin_id]['path'] = str(source.relative_to(reception))
+                state['assets'][asset_id]['work_result'] = {
+                    'status': 'identified', 'work': {'family': 'BD', 'title': 'Album seul', **fields},
+                    'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
+                                    'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
+                }
+                catalog.save(state, expected=state['revision'])
+                cutoff = datetime.now(timezone.utc)
+                AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+                if case == 'review':
+                    state = catalog.working_set('admit', refs)
+                    state['assets'][asset_id]['reader_selection'] = {'review': 'distinct_edition'}
+                    catalog.save(state, expected=state['revision'])
+                if case == 'existing-integral':
+                    previous = Candidate('f' * 64, asset_id, source, 'BD', 'Club', '4', '', integral=True)
+                    publisher.publish(previous, 'bd/Club/Club Intégrale 04.cbz')
+                backfill = case == 'backfill'
+                if backfill:
+                    cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+                now = max(cutoff, datetime.now(timezone.utc))
+                continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=backfill)
+                self.addCleanup(continuous.close)
+
+                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
+                    continuous.discover(now)
+                    outcome = continuous.actor.step(now=now)
+                if target:
+                    self.assertEqual(outcome, 'done')
+                    self.assertTrue((reading / target).is_file())
+                else:
+                    self.assertEqual(outcome, 'retry')
+                    self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
+                    self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
+
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timezone
 

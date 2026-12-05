@@ -89,6 +89,10 @@ def target_path(relative: str) -> Path:
     return path
 
 
+def target_series(path: Path) -> tuple[str, str]:
+    return path.parts[0], normalized(path.parts[1], 'series')
+
+
 def allowlist(path: Path) -> list[Entry]:
     try:
         with path.open('rb') as stream:
@@ -109,7 +113,7 @@ def allowlist(path: Path) -> list[Entry]:
             raise LibraryError('Invalid reading allowlist entry')
         path = target_path(entry['target'])
         if re.search(r'(?:^| )Intégrale(?: |$)', path.stem):
-            series = (path.parts[0], normalized(path.parts[1], 'series'))
+            series = target_series(path)
             if series in integral_series:
                 raise LibraryError('Reading allowlist contains multiple integrals for a series')
             integral_series.add(series)
@@ -208,7 +212,7 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
 
 def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: dict[str, Record], *,
                      operation: str = '', require_selection: bool = False,
-                     allow_integrals: bool = False,
+                     allow_integrals: bool = False, allow_catalogue_one_shots: bool = False,
                      locations: dict[str, tuple[str, str]] | None = None,
                      legacy_keys: dict[str, str] | None = None) -> Candidate | Record:
     prior = reservation(records, asset_id)
@@ -218,7 +222,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     asset = store.get('assets', asset_id, media=False)
     if asset is None:
         raise LibraryError('Asset is not eligible for reading publication')
-    book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals)
+    book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
+                          allow_catalogue_one_shots=allow_catalogue_one_shots)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
     if prior is not None:
         return prior
@@ -243,8 +248,23 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     return replace(book, sha256=artifact, source=source)
 
 
+def has_bedetheque_album(work: dict[str, Any]) -> bool:
+    from library.french_metadata import page_id
+
+    for row in work.get('provenance', []):
+        if not isinstance(row, dict) or row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
+            continue
+        try:
+            if page_id(row['url'], 'album'):
+                return True
+        except (LibraryError, ValueError):
+            continue
+    return False
+
+
 def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
-                   allow_integrals: bool, proofs: dict[str, dict[str, Any]] | None = None) -> Candidate:
+                   allow_integrals: bool, allow_catalogue_one_shots: bool = False,
+                   proofs: dict[str, dict[str, Any]] | None = None) -> Candidate:
     work = asset.get('work_result', {})
     status = work.get('status')
     conflicts = work.get('field_conflicts', {})
@@ -278,10 +298,13 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                   and all(isinstance(row, dict) and not row.get('series') and not row.get('edition_number')
                           and normalized(row.get('title'), 'title') == normalized(title, 'title')
                           for row in supporting))
-    if proof.get('standalone') or standalone:
-        if ((status != 'identified' and not standalone) or not title or integral or raw_number not in ('', None)
-                or (series and normalized(series, 'series') != normalized(title, 'title'))
-                or set(proof) - {'reference', 'standalone'}):
+    standalone_fields = (bool(title) and not integral and raw_number in ('', None)
+                         and (not series or normalized(series, 'series') == normalized(title, 'title'))
+                         and set(proof) <= {'reference', 'standalone'})
+    catalogue_one_shot = (allow_catalogue_one_shots and status == 'identified' and standalone_fields
+                          and has_bedetheque_album(work))
+    if proof.get('standalone') or standalone or catalogue_one_shot:
+        if not standalone_fields or (status != 'identified' and not standalone):
             raise LibraryError('Standalone proof contradicts the accepted work')
         return Candidate(asset_id, '', Path(), family, series, '', title,
                          name=ReadingName(family, title=title, kind='one-shot'))
@@ -484,7 +507,15 @@ class ReadingPublisher:
             relative = self.choose_target(book, records, locations, legacy_keys)
             if expected_target is not None and relative != expected_target:
                 raise LibraryError('Reading target differs from the approved path')
-            target = self.root / target_path(relative)
+            relative_path = target_path(relative)
+            if book.integral and expected_target is None:
+                series = target_series(relative_path)
+                integral_suffix = ':' + book.issue_key.partition(':')[2]
+                if any(key.endswith(integral_suffix)
+                       and target_series(Path(locations.get(key, (record['target'], ''))[0])) == series
+                       for key, record in records.items()):
+                    raise LibraryError('Reading publication contains multiple integrals for a series')
+            target = self.root / relative_path
             ReadingRelocation(self).collision(target)
             for parent in (target.parent.parent, target.parent):
                 if parent.exists() or parent.is_symlink():
