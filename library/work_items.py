@@ -160,10 +160,12 @@ class WorkItems:
                 db.execute('UPDATE work_items SET input_rev=%s WHERE stage=%s AND item=%s', (input_rev, stage, item))
             # Same input. A new step version re-runs unfinished work, and finished work only when the obligation says replay.
             if row[2] != method and row[1] != 'superseded' and (row[1] != 'done' or replay) and row[1] != 'claimed':
-                db.execute("UPDATE work_items SET state='ready', method=%s, attempts=0, last_error='', wait_reason='', state_at=%s, "
-                           "next_at=%s, completed_at=NULL WHERE stage=%s AND item=%s", (method, at, next_at or at, stage, item))
-                db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,%s,'ready','method changed')",
-                           (stage, item, at, row[1]))
+                state = 'blocked' if blocked else 'ready'
+                db.execute("UPDATE work_items SET state=%s, method=%s, attempts=0, last_error='', wait_reason=%s, state_at=%s, "
+                           "next_at=%s, completed_at=NULL WHERE stage=%s AND item=%s",
+                           (state, method, blocked, at, next_at or at, stage, item))
+                db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,%s,%s,'method changed')",
+                           (stage, item, at, row[1], state))
                 return 'superseded'
             held = db.execute('SELECT wait_reason FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()
             if blocked and row[1] in ('ready', 'waiting'):

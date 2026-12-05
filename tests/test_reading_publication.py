@@ -441,6 +441,126 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_waits_for_family_and_publishes_after_updated_admission(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timedelta, timezone
+        from typing import cast
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        for previous in ('new', 'ready', 'waiting', 'failed', 'resolved-failure', 'other-failure'):
+            with self.subTest(previous=previous):
+                directory = TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                base = Path(directory.name)
+                catalog, reception, _, asset_id = setup(base, self)
+                library = base / 'library'
+                reading = base / 'reading'
+                reading.mkdir(mode=0o755)
+                publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+                    'family': 'BD' if previous in ('resolved-failure', 'other-failure') else None,
+                    'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+                catalog.save(state, expected=state['revision'])
+                admission = AdmissionPublisher(catalog, reception, library, isolated=True)
+                operation = admission.publish_asset(asset_id)['id']
+                cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+                now = cutoff + timedelta(minutes=10)
+                continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+                self.addCleanup(continuous.close)
+                work = continuous.work
+                if previous != 'new':
+                    work.add('reading', asset_id, input_rev=operation,
+                             method=f'reading-copy-v3:{cutoff.isoformat()}:backfill', now=now)
+                    if previous != 'ready':
+                        old = work.claim('reading', 'reading', now=now)
+                        assert old is not None
+                        error = ('unexpected_exception exception_type=LibraryError '
+                                 'Reading family or qualifiers are unconfirmed')
+                        if previous == 'waiting':
+                            self.assertTrue(work.retry(old, error, timedelta(minutes=5), now=now))
+                        elif previous in ('failed', 'resolved-failure'):
+                            self.assertTrue(work.fail(old, error, now=now))
+                        else:
+                            self.assertTrue(work.fail(old, 'Reading issue number is missing or ambiguous', now=now))
+                    self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=6)), 'idle')
+
+                continuous.discover(now)
+                target = reading / 'bd/Waiting series/Waiting series v04 - First title.cbz'
+                if previous == 'resolved-failure':
+                    self.assertEqual(continuous.actor.step(now=now), 'done')
+                    self.assertTrue(target.is_file())
+                    continue
+                self.assertEqual(continuous.actor.step(now=now), 'idle')
+                self.assertFalse(publisher.records())
+                if previous == 'other-failure':
+                    self.assertEqual(work.counts('reading'), {'reading': {'failed': 1}})
+                    continue
+                self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+                with catalog.backend()._database.connection() as db:
+                    self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (0,))
+
+                # Metadata changes the work, then copies commits the matching admission.
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['work_result']['work']['family'] = 'BD'
+                catalog.save(state, expected=state['revision'])
+                self.assertNotEqual(admission.publish_asset(asset_id)['id'], operation)
+                continuous.step()
+                self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
+                self.assertTrue(target.is_file())
+
+    def test_refunds_a_claim_when_the_family_changes_after_discovery(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timezone
+        from typing import cast
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        catalog, reception, _, asset_id = setup(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'Manga', 'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        continuous = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(continuous.close)
+        now = datetime.now(timezone.utc)
+        continuous.discover(now)
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['overrides'] = {'family': None}
+        catalog.save(state, expected=state['revision'])
+        self.assertEqual(continuous.actor.step(now=now), 'defer')
+        continuous.discover(now)
+        self.assertEqual(continuous.work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertFalse(publisher.records())
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (0,))
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id].pop('overrides')
+        catalog.save(state, expected=state['revision'])
+        continuous.step()
+        self.assertEqual(continuous.work.counts('reading'), {'reading': {'done': 1}})
+        self.assertTrue((reading / 'manga/Waiting series/Waiting series v04 - First title.cbz').is_file())
+
     def test_publishes_proven_one_shots_and_integrals(self) -> None:
         from collections.abc import Callable
         from datetime import datetime, timedelta, timezone
@@ -693,12 +813,14 @@ class ContinuousReadingTests(unittest.TestCase):
                     db.execute("DELETE FROM work_items WHERE stage='reading'")
 
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
+        from datetime import datetime, timezone
         import json
         from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
         from library.periodicals import periodical_result
         from library.reading import candidate
+        from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -741,7 +863,14 @@ class ContinuousReadingTests(unittest.TestCase):
                 with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': str(proof_file)}):
                     book = candidate(catalogue, library, asset)
                     self.assertEqual(publisher.target(book), expected)
-                    self.assertEqual(publisher.publish(book, None), 'published')
+                    if case == 'periodical':
+                        continuous = ReadingContinuous(catalogue, library, publisher, datetime.now(timezone.utc),
+                                                       backfill=True)
+                        self.addCleanup(continuous.close)
+                        continuous.step()
+                        self.assertEqual(continuous.work.counts('reading'), {'reading': {'done': 1}})
+                    else:
+                        self.assertEqual(publisher.publish(book, None), 'published')
                     self.assertEqual((target_root / expected).read_bytes(), book.source.read_bytes())
 
     def test_discovers_after_cutover_and_skips_revised_admission(self) -> None:
@@ -820,7 +949,7 @@ class ContinuousReadingTests(unittest.TestCase):
         # Previously queued work for a revised operation settles without reading its source or target.
         target.unlink()
         target.parent.rmdir()
-        work.add('reading', asset_id, input_rev=updated_operation, method=restarted_again.method)
+        work.add('reading', asset_id, input_rev=updated_operation, method=f'reading-copy-v3:{cutoff.isoformat()}')
         with patch('library.reading_continuous.select_candidate', side_effect=AssertionError('unexpected source')):
             restarted_again.step()
         self.assertFalse(target.parent.exists())
