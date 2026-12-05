@@ -22,12 +22,14 @@ from library.locking import check_effect
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.readers import sha256
+from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
 from library.work_identity import normalized
 
 
 FAMILIES = FAMILY_ROOTS
+COMIC_FAMILIES = ('BD', 'Manga', 'Comics', 'BD_X18')
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
@@ -263,6 +265,17 @@ def has_bedetheque_album(work: dict[str, Any]) -> bool:
     return False
 
 
+def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:
+    work = asset.get('work_result', {})
+    fields = work.get('work', {})
+    if work.get('status') == 'identified':
+        fields = {**fields, **asset.get('overrides', {})}
+    if fields.get('family') == 'BD_X18' or adult_metadata(work):
+        return True
+    origin_ids = asset.get('origins', [])
+    return bool(origin_ids) and adult_origin(catalog.backend().get_many('origins', origin_ids, media=False))
+
+
 def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                    allow_integrals: bool, allow_catalogue_one_shots: bool = False,
                    proofs: dict[str, dict[str, Any]] | None = None) -> Candidate:
@@ -288,8 +301,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 or series not in PERIODICAL_TITLES.values() or set(proof) - {'reference', 'month'}):
             raise LibraryError('Periodical requires qualified file evidence')
         family = 'Periodical'
-    elif family not in ('BD', 'Manga', 'Comics') or 'month' in proof:
+    elif family not in COMIC_FAMILIES or 'month' in proof:
         raise LibraryError('Reading family or qualifiers are unconfirmed')
+    adult = is_adult_asset(catalog, asset)
     series_proof = work.get('series_proof', {})
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'
@@ -308,7 +322,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if not standalone_fields or (status != 'identified' and not standalone):
             raise LibraryError('Standalone proof contradicts the accepted work')
         return Candidate(asset_id, '', Path(), family, series, '', title,
-                         name=ReadingName(family, title=title, kind='one-shot'))
+                         name=ReadingName(family, title=title, kind='one-shot', adult=adult))
     if not normalized(series, 'series'):
         raise LibraryError('Reading series is unconfirmed')
     if status != 'identified':
@@ -337,6 +351,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 raise LibraryError('Reading qualifier repeats the accepted number')
             tokens[primary] = issue
             name = ReadingName(family, series, title, year=proof.get('year'), **tokens)
+    name = replace(name, adult=adult)
     name.target()
     return Candidate(asset_id, '', Path(), family, series, issue, title, bool(integral), name)
 
@@ -464,7 +479,8 @@ class ReadingPublisher:
         target = target_path(book.naming().target())
         effective = {key: locations.get(key, (record['target'], '')) for key, record in records.items()}
         folders = {target_path(path).parent for key, (path, alias) in effective.items()
-                   if key in locations and (alias or key).startswith(book.series_key + ':')}
+                   if key in locations and (alias or key).startswith(book.series_key + ':')
+                   and target_path(path).parts[0] == target.parts[0]}
         if len(folders) > 1:
             raise LibraryError('Relocated series has conflicting folders')
         folder = next(iter(folders), target.parent)
@@ -483,7 +499,9 @@ class ReadingPublisher:
         return relative
 
     def locations(self, records: dict[str, Record] | None = None) -> dict[str, tuple[str, str]]:
-        return ReadingRelocation(self).locations(self.records() if records is None else records)
+        records = self.records() if records is None else records
+        return {**ReadingRelocation(self).locations(records),
+                **ReadingRelocation(self, adult=True).locations(records)}
 
     def target(self, book: Candidate) -> str:
         self.guard()
@@ -543,13 +561,24 @@ class ReadingPublisher:
             self.clear_temporary(book)
             check_effect()
             mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
-                shutil.copyfileobj(source, copied)
-                copied.flush()
-                os.fsync(copied.fileno())
-            if sha256(temporary) != book.sha256:
+            try:
+                adult = book.naming().is_adult
+                if adult and sha256(book.source) != book.sha256:
+                    raise LibraryError('Committed admission CBZ digest changed')
+                with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
+                    if adult:
+                        copy_adult(source, copied)
+                    else:
+                        shutil.copyfileobj(source, copied)
+                    copied.flush()
+                    os.fsync(copied.fileno())
+                artifact = sha256(temporary)
+                if (sha256(book.source) if adult else artifact) != book.sha256:
+                    raise LibraryError('Committed admission CBZ digest changed')
+                records[book.issue_key]['sha256'] = artifact
+            except Exception:
                 self.clear_temporary(book)
-                raise LibraryError('Committed admission CBZ digest changed')
+                raise
             self.guard()
             self.directory(target.parent.parent, create=True)
             self.directory(target.parent, create=True)

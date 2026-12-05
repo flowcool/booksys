@@ -34,6 +34,8 @@ Keep missing metadata explicit. Preserve original files during later enrichment.
 
 When Booksys has enough evidence to publish a reading CBZ, use the
 [reading naming rules](0003-work-identification-and-metadata.md#reading-names).
+Give adult works a separate Komga root at `reading/adult/`. Use the BD layout
+for numbered books and keep standalone books under `adult/_oneshots/`.
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
 reader-facing file after publication. Keep the original and the private Booksys
@@ -82,6 +84,12 @@ rollback. Verify original receipts byte-for-byte, stable retirement proof,
 continued publication of new issues, and zero republications of moved or held
 assets. Before cutover, account for every live file and reserve every approved
 destination. After cutover, verify the approved hashes, counts and effective paths.
+
+Use a separate approved manifest to move existing adult reading CBZs to
+`adult/`. Start from the current path in the naming journal when it exists.
+Keep the original publication receipt. Add the adult rating if it is missing.
+Keep the original CBZ bytes in private recovery when the rating changes.
+Run the adult relocation only by operator command.
 
 After a completed publication, the continuous copies worker automatically
 retires the private CBZ. It keeps the admission record, file hashes, fiche

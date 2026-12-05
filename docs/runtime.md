@@ -182,10 +182,21 @@ overlaps stay held. Rollback uses the same manifest and refuses changed
 files or occupied paths. Do it before resuming other writers.
 Remove the pause after verifying the completed move or rollback.
 
+For adult reclassification, use the same commands with `--adult` after
+`--state STATE`. For example, use
+`python -m library.reading_relocation --state STATE --adult inventory`
+to list the moves and holds. The adult journal uses
+`.booksys/reading-adult-relocation.yaml`. Keep the prior naming journal.
+If a CBZ needs the adult rating, the manifest marks it with `tag_adult`.
+Allow space for one new CBZ per marked entry. Keep the original file and
+the proof under `.booksys/reading-adult-files/` for rollback. Pause Komga
+and other writers until the post-apply preview passes for the same manifest.
+Use `reading/adult/` as a separate Komga library root.
+
 The original publication ledger stays immutable. The relocation journal
 reserves verified effective paths and issue aliases. Future qualified names
 keep their fallback keys in a separate `reading-name-keys.yaml`. Keep all
-three journals. Reverting code that does not read the naming journals requires
+journals. Reverting code that cannot read the active relocation journals requires
 pausing its reading publisher until the effective paths and reservations have
 been reconciled.
 Private retirement still uses the original published digest and receipt.
