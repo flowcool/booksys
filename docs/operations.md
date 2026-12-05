@@ -214,6 +214,25 @@ For application rollback, restore the preceding image through normal activation
 and retain this additive function/index. No historical conversion is required.
 
 
+## Library funnel
+
+`ops/library_funnel.py` prints the canonical read-only funnel: origins per
+source and channel, distinct assets per admission status, unresolved assets
+with their evidence, the top unresolved reasons and open work items. The query
+is `ops/library_funnel.sql`. It joins each element of
+`assets.payload.record.origins` to `origins.id`. An asset with origins from
+several sources counts once per source. Do not add a view to the Booksys
+schema: schema conversion fingerprints every relation and requires a primary key.
+
+```bash
+python3 -I ops/library_funnel.py --psql-command '<read-only psql wrapper>' \
+  --upstream sync-status.json --output funnel.json
+```
+
+`--upstream` takes the tdl `sync-status.json` and shows the producer count next
+to the registered origins. `--dsn-file F --schema S` uses a read-only psycopg
+transaction instead of a psql command.
+
 ## Operational schema 2 conversion
 
 Schema 2 stores operational scalars and queried collections in typed columns
