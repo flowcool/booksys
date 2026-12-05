@@ -17,8 +17,10 @@ its exact `X.Y.Z` image tag. There is no `latest` alias.
    references for rollback.
 3. After the first release, check that each package shows **Private**. Check
    that the deployment account can pull all required digests before rollout.
-   Keep the package access list restricted to the maintainer and this release
-   workflow.
+   Review package access, including inherited permissions and Actions repository
+   grants. GitHub warns that forks may gain access when a public repository
+   can read a private package. Confirm that access is limited to the intended
+   maintainer and release jobs.
 
 See [GHCR first-push visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images)
 and [package access and visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#about-inheritance-of-access-permissions).
@@ -27,7 +29,7 @@ and [package access and visibility](https://docs.github.com/en/packages/learn-gi
 
 Run `bash ops/release.sh vX.Y.Z --dry-run` to see the plan. To publish an
 approved stable release, authenticate GitHub CLI and log in to GHCR with
-Skopeo. Set `REGISTRY_AUTH_FILE` to the path used by
+Skopeo. Export `REGISTRY_AUTH_FILE` to the path used by
 `skopeo login --authfile "$REGISTRY_AUTH_FILE" ghcr.io`. Run
 `bash ops/release.sh vX.Y.Z`. The script watches the exact run and compares
 the version tags, registry digests and image labels with the release notes
@@ -40,7 +42,8 @@ runs the existing probes and vulnerability and secret gates, then pushes
 that archive by digest. It signs and verifies the digest with keyless Cosign
 for the release workflow and tag. It sets the exact version tag and reads it
 back with authentication. The last job adds the three verified digests to
-the GitHub release notes. The notes job runs only after all image jobs succeed.
+the GitHub release notes. The notes job runs only after all image jobs succeed. The manual BDneX lab
+workflow accepts these notes or the source manifest from a historical public release.
 
 If a job fails, check the registry and signature for its exact digest before
 retrying. Some image jobs can publish even if another fails. Keep existing
