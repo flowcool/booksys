@@ -28,11 +28,19 @@ from library.work_identity import normalized
 
 
 FAMILIES = FAMILY_ROOTS
+COMIC_FAMILIES = ('BD', 'Manga', 'Comics')
+COMIC_STATUSES = ('identified', 'series_identified')
+IDENTITY_CONFLICTS = frozenset(('family', 'series', 'number', 'integral'))
+UNCONFIRMED_FAMILY_OR_QUALIFIERS = 'Reading family or qualifiers are unconfirmed'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
 MAX_READING_JOURNAL_BYTES = 4 * 1024**2
 MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
+
+
+class ReadingFamilyUnconfirmed(LibraryError):
+    """The accepted work does not yet have a readable comic family."""
 
 
 class Entry(TypedDict):
@@ -269,8 +277,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     work = asset.get('work_result', {})
     status = work.get('status')
     conflicts = work.get('field_conflicts', {})
-    if (status not in ('identified', 'series_identified', 'periodical')
-            or set(conflicts) & {'family', 'series', 'number', 'integral'}):
+    if (status not in (*COMIC_STATUSES, 'periodical') or set(conflicts) & IDENTITY_CONFLICTS):
         raise LibraryError('Reading publication requires an identified issue without a conflict')
     fields = work['work']
     if status == 'identified':
@@ -288,8 +295,10 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 or series not in PERIODICAL_TITLES.values() or set(proof) - {'reference', 'month'}):
             raise LibraryError('Periodical requires qualified file evidence')
         family = 'Periodical'
-    elif family not in ('BD', 'Manga', 'Comics') or 'month' in proof:
-        raise LibraryError('Reading family or qualifiers are unconfirmed')
+    elif family not in COMIC_FAMILIES:
+        raise ReadingFamilyUnconfirmed(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
+    elif 'month' in proof:
+        raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
     series_proof = work.get('series_proof', {})
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'

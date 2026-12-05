@@ -41,6 +41,12 @@ admission. Infra owns Komga deployment.
 Bookys and Telegram admissions committed before the continuous cutoff use the same rules
 through the historical backfill setting in [runtime](../runtime.md#continuous-reading-publication).
 
+Hold continuous reading work while metadata for the same asset is ready,
+claimed or waiting. Keep its attempt count. Discovery checks the hold again
+and requeues the work when both the metadata and family holds clear.
+While the queue has work, run reading steps up to the pass time budget.
+Finish the current step, then give copy admission and retirement a turn.
+
 ## Relocate existing reading copies once
 
 Before the first Komga scan, use an approved manifest to move the existing

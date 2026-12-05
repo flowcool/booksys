@@ -144,7 +144,7 @@ class WorkItems:
         blocked is the reason an obligation gives (a source scan): the item is held until a later call gives none.
         Historical effect_uncertain rows are retried by claim()."""
         stage, at = self._stage(stage), _instant(now)
-        row = db.execute('SELECT input_rev, state, method FROM work_items WHERE stage=%s AND item=%s FOR UPDATE',
+        row = db.execute('SELECT input_rev, state, method, wait_reason FROM work_items WHERE stage=%s AND item=%s FOR UPDATE',
                          (stage, item)).fetchone()
         if row is None:
             db.execute('INSERT INTO work_items(stage,item,state,wait_reason,input_rev,method,source,ready_at,state_at,next_at) '
@@ -160,16 +160,18 @@ class WorkItems:
                 db.execute('UPDATE work_items SET input_rev=%s WHERE stage=%s AND item=%s', (input_rev, stage, item))
             # Same input. A new step version re-runs unfinished work, and finished work only when the obligation says replay.
             if row[2] != method and row[1] != 'superseded' and (row[1] != 'done' or replay) and row[1] != 'claimed':
-                db.execute("UPDATE work_items SET state='ready', method=%s, attempts=0, last_error='', wait_reason='', state_at=%s, "
-                           "next_at=%s, completed_at=NULL WHERE stage=%s AND item=%s", (method, at, next_at or at, stage, item))
-                db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,%s,'ready','method changed')",
-                           (stage, item, at, row[1]))
+                state = 'blocked' if blocked else 'ready'
+                db.execute("UPDATE work_items SET state=%s, method=%s, attempts=0, last_error='', wait_reason=%s, state_at=%s, "
+                           "next_at=%s, completed_at=NULL WHERE stage=%s AND item=%s",
+                           (state, method, blocked, at, next_at or at, stage, item))
+                db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,%s,%s,'method changed')",
+                           (stage, item, at, row[1], state))
                 return 'superseded'
-            held = db.execute('SELECT wait_reason FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()
-            if blocked and row[1] in ('ready', 'waiting'):
+            if blocked and (row[1] in ('ready', 'waiting')
+                            or (row[1] == 'blocked' and row[3] not in (blocked, 'effect_uncertain'))):
                 db.execute("UPDATE work_items SET state='blocked', wait_reason=%s, state_at=%s WHERE stage=%s AND item=%s", (blocked, at, stage, item))
                 db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,%s,'blocked',%s)", (stage, item, at, row[1], blocked))
-            elif not blocked and row[1] == 'blocked' and held is not None and held[0] != 'effect_uncertain':
+            elif not blocked and row[1] == 'blocked' and row[3] != 'effect_uncertain':
                 db.execute("UPDATE work_items SET state='ready', wait_reason='', state_at=%s, next_at=%s WHERE stage=%s AND item=%s", (at, next_at or at, stage, item))
                 db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,'blocked','ready','obligation unblocked')", (stage, item, at))
             if next_at is not None and row[1] in ('ready', 'waiting'):
@@ -192,7 +194,7 @@ class WorkItems:
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
               batch_phase: str = '', batch_members: list[str] | None = None,
               item: str | None = None, method: str | tuple[str, ...] | None = None,
-              expired_methods: tuple[str, ...] = ()) -> Item | None:
+              expired_methods: tuple[str, ...] = (), wait_for_stage: str | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
         stage, at = self._stage(stage), _instant(now)
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
@@ -220,6 +222,11 @@ class WorkItems:
                 parameters['expired_methods'] = list(expired_methods)
                 eligible += f" OR ({expired} AND method=ANY(%(expired_methods)s))"
             eligible += ')'
+        if wait_for_stage is not None:
+            parameters['prerequisite'] = self._stage(wait_for_stage)
+            # One primary-key lookup per eligible candidate, without a join over the other stage's queue.
+            eligible = (f"({eligible}) AND NOT coalesce((SELECT state IN ('ready','claimed','waiting')"
+                        " FROM work_items prerequisite WHERE stage=%(prerequisite)s AND item=work_items.item), FALSE)")
         if stage == 'evidence' and batch_phase:
             parameters['members'] = batch_members or []
             if batch_phase == 'finished':
