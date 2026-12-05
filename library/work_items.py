@@ -1,7 +1,7 @@
 """Work items: one row per piece of work, state in real columns (state-column design).
 
 No payload, no receipt, no guard, no generation. A worker takes one item with one statement
-(FOR UPDATE SKIP LOCKED) and finishes it with a fencing check: the claim is (claimed_by, attempts).
+(FOR UPDATE SKIP LOCKED) and finishes it with a fencing check: the claim is (claimed_by, attempts); claimed_by carries a fresh suffix per claim, so a reset of attempts cannot revive a stale claim.
 A worker that lost its claim cannot finish the item. One event row per state change.
 """
 from __future__ import annotations
@@ -233,7 +233,7 @@ class WorkItems:
                 f"WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "
-                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s END, "
+                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s || ':' || gen_random_uuid()::text END, "
                 f"  attempts=CASE WHEN {terminal} THEN 1 ELSE w.attempts+1 END "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, pick.state AS before), "
@@ -301,7 +301,7 @@ class WorkItems:
         stage, at = self._stage(stage), _instant(now)
         with self._tx() as db:
             row = db.execute(
-                "WITH upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
+                "WITH upd AS (UPDATE work_items w SET state='claimed', claimed_by=%(w)s || ':' || gen_random_uuid()::text, claimed_at=%(n)s, state_at=%(n)s, attempts=w.attempts+1 "
                 "  WHERE w.stage=%(s)s AND w.item=%(i)s AND w.state IN ('ready','waiting') "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at), "
                 "ev AS (INSERT INTO work_events(stage,item,at,from_state,to_state,detail) SELECT stage, item, %(n)s, 'ready', 'claimed', %(w)s FROM upd) "

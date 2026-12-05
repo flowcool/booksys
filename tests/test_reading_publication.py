@@ -587,6 +587,33 @@ class ContinuousReadingTests(unittest.TestCase):
         current.discover(now)
         self.assertIsNone(current.claim(now))
 
+    def test_stale_claim_cannot_finish_after_a_method_reset(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        catalog, _, _, asset_id = setup_library(Path(directory.name), self)
+        work = WorkItems(catalog.backend()._database, max_attempts={'reading': 3}, lease_seconds=10)
+        self.addCleanup(work.close)
+        now = datetime.now(timezone.utc)
+        work.add('reading', asset_id, input_rev='rev', method='m1', now=now)
+        stale = work.claim('reading', 'reading', now=now)
+        assert stale is not None
+        now += timedelta(seconds=11)
+        second = work.claim('reading', 'reading', now=now)
+        assert second is not None and second.attempts == 2
+        self.assertTrue(work.retry(second, 'again', timedelta(0), now=now))
+        with work._tx() as db:
+            self.assertEqual(work.add_in(db, 'reading', asset_id, input_rev='rev', method='m2', now=now), 'superseded')
+        fresh = work.claim('reading', 'reading', now=now)
+        assert fresh is not None
+        self.assertEqual((fresh.attempts, fresh.method), (stale.attempts, 'm2'))
+        self.assertFalse(work.done(stale, now=now))
+        self.assertTrue(work.done(fresh, now=now))
+
     def test_backfill_publishes_admission_committed_before_cutoff(self) -> None:
         from datetime import datetime, timedelta, timezone
 
