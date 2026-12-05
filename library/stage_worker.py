@@ -225,7 +225,8 @@ def main() -> None:
                             if isinstance(reading, ReadingContinuous):
                                 processed = result in ('done', 'retry')
                             else:
-                                processed = bool(result)
+                                # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
+                                processed = False
                                 if result:
                                     emit(service=service, stage='diagnostics', queue='copies', code='completed',
                                          detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
