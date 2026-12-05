@@ -272,6 +272,34 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
             self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
 
+    def test_failed_isbn_scan_degrades_and_is_not_retried_at_once(self) -> None:
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.operational_state.monotonic', return_value=0) as clock):
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            cache = ProviderCache(directory, 'fixture')
+            with patch.object(type(cache._database), 'connection', side_effect=RuntimeError('canceled')) as connection:
+                self.assertEqual(cache.bedetheque_album_urls('9782800159454'), set())
+                self.assertEqual(cache.bedetheque_album_urls('9782800159454'), set())
+                self.assertEqual(connection.call_count, 1)
+                clock.return_value = 900
+                self.assertEqual(cache.bedetheque_album_urls('9782800159454'), set())
+                self.assertEqual(connection.call_count, 2)
+
+    def test_retaining_an_album_page_invalidates_the_isbn_index(self) -> None:
+        code = '9782800159454'
+        first = 'https://www.bedetheque.com/BD-Example-1.html'
+        second = 'https://www.bedetheque.com/BD-Example-2.html'
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.operational_state.monotonic', return_value=0)):
+            directory = Path(folder)
+            create_store(self, directory, empty())  # type: ignore[no-untyped-call]
+            cache = ProviderCache(directory, 'fixture')
+            cache.retain(first, {'status': 'ok', 'body': code})
+            self.assertEqual(cache.bedetheque_album_urls(code), {first})
+            cache.retain(second, {'status': 'ok', 'body': code})
+            self.assertEqual(cache.bedetheque_album_urls(code), {first, second})
+
     def test_cached_isbn_identifies_an_album_with_a_dotted_isbn10(self) -> None:
         url = 'https://www.bedetheque.com/album/index/i/1'
         body = ('<h1><a>Example</a></h1><meta itemprop="name" content="Album">'

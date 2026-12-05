@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 from dataclasses import dataclass
 import copy
+import logging
 from threading import Lock
 from time import monotonic
 from library.bibliographic import equivalent_isbn, isbn13
@@ -435,16 +436,22 @@ class ProviderCache:
                 isbn_10 = f'[0-9](?:{separator}[0-9]){{8}}{separator}[0-9Xx]'
                 pattern = f'(?<![0-9])({isbn_13}|{isbn_10})(?![0-9Xx])'
                 index: dict[str, set[str]] = {}
-                with self._database.connection() as db:
-                    rows = db.execute('''
-                        SELECT url, matches[1] FROM provider_cache
-                        CROSS JOIN LATERAL regexp_matches((payload::json->>'body') COLLATE "C", %s, 'g') AS matches
-                        WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
-                    ''', (pattern, self.namespace, 'https://www.bedetheque.com/BD-%',
-                          'https://www.bedetheque.com/album/index/i/%'))
-                    for url, raw in rows:
-                        if code := equivalent_isbn(raw):
-                            index.setdefault(code, set()).add(url)
+                try:
+                    with self._database.connection(seconds=120) as db:
+                        rows = db.execute('''
+                            SELECT url, matches[1] FROM provider_cache
+                            CROSS JOIN LATERAL regexp_matches((payload::json->>'body') COLLATE "C", %s, 'g') AS matches
+                            WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
+                        ''', (pattern, self.namespace, 'https://www.bedetheque.com/BD-%',
+                              'https://www.bedetheque.com/album/index/i/%'))
+                        for url, raw in rows:
+                            if code := equivalent_isbn(raw):
+                                index.setdefault(code, set()).add(url)
+                except Exception as error:
+                    # Degrade to no ISBN match and retry later; never raise out of enrichment.
+                    logging.getLogger(__name__).warning('Bedetheque ISBN index scan failed: %s', error)
+                    self._album_isbns_expires = monotonic() + 900
+                    return self._album_isbns.get(isbn, set()).copy()
                 self._album_isbns = index
                 self._album_isbns_expires = monotonic() + 86400
             return self._album_isbns.get(isbn, set()).copy()
@@ -459,6 +466,8 @@ class ProviderCache:
         with self._database.connection(write=True) as db:
             db.execute('INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload',(self.namespace,url,encode(value)))
             sync(db,'provider_cache',(self.namespace,url),value)
+        if url.startswith(('https://www.bedetheque.com/BD-','https://www.bedetheque.com/album/index/i/')):
+            self._album_isbns_expires = float('-inf')  # a new album page can break ISBN uniqueness
 
 
 class NativeHistory:
