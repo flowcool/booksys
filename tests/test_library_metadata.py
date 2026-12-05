@@ -3,13 +3,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 import yaml
 
 from postgres_fixture import create_store
 from library.asset_evidence import file_years
-from library.primitives import empty
+from library.primitives import digest, empty
 
 from library.metadata import enrich, prepare_enrichment, Providers
 from library.operational_state import ProviderCache
@@ -27,6 +28,27 @@ CANDIDATE = {'isbn': '9781569319017', 'title': 'One Piece, Vol. 1', 'author': 'E
 
 
 class ProviderTests(unittest.TestCase):
+    def test_mistral_label_hint_requires_key_and_catalog_directory(self) -> None:
+        key = 'a' * 64
+        for has_directory, api_key in ((False, 'fixture'), (True, '')):
+            with self.subTest(has_directory=has_directory), tempfile.TemporaryDirectory() as folder:
+                asset = {'sha256': key, 'origins': ['o'], 'label_hint': {
+                    'method': 'label-hint-mistral-v1', 'labels_digest': digest(['Unrelated']),
+                    'fields': {'series': 'Example', 'number': '7'},
+                }}
+                state = {'assets': {key: asset}, 'origins': {'o': {
+                    'sha256': key, 'path': 'Unrelated.cbz', 'source': 'fixture'}}}
+                store = SimpleNamespace(result_set=lambda *_: state)
+                if has_directory:
+                    store.directory = Path(folder)
+                providers = Mock(spec=Providers)
+                with (patch('library.file_evidence.configured_key', return_value=api_key),
+                      patch('library.file_evidence.request') as request):
+                    result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']  # type: ignore[arg-type]
+                request.assert_not_called()
+                providers.get.assert_not_called()
+                self.assertEqual(result['attempts'], [])
+
     @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
     def test_mistral_label_hint_only_adds_discovery_for_unresolved_assets(self) -> None:
         key = 'a' * 64

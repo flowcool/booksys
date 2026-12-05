@@ -458,9 +458,10 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
 
 def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
     """Find an accepted album reference when no family has been asserted."""
+    work = result.get('work')
     rows = result.get('concordant_candidates', [])
     classification = result.get('classification', {})
-    if (result.get('status') != 'identified' or present(result['work'].get('family'))
+    if (result.get('status') != 'identified' or work is None or present(work.get('family'))
             or 'family' in asset.get('overrides', {}) or classification.get('family')
             or 'family' in result.get('field_conflicts', {})
             or 'family' in classification.get('field_conflicts', {})
@@ -480,7 +481,7 @@ def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | 
 
 def series_family_assertion(asset: dict[str, Any], result: dict[str, Any],
                             providers: Any) -> dict[str, Any] | None:
-    if not callable(getattr(providers, 'get', None)) or not (album_url := series_family_album(asset, result)):
+    if not (album_url := series_family_album(asset, result)) or not callable(getattr(providers, 'get', None)):
         return None
     source = FrenchSource(providers)
     album = source.get(album_url)

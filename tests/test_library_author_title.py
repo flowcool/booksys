@@ -52,6 +52,7 @@ class Providers:
         self.pages.append(url)
         body = (f'<link rel="canonical" href="{URL}"><h1><a>{self.page_title}</a></h1>'
                 f'<meta itemprop="name" content="{self.page_title}">'
+                '<meta itemprop="genre" content="Franco-Belge">'
                 f'<div class="liste-auteurs"><span><a>{self.credit}</a><small>Dessin</small></span></div>'
                 f'<img itemprop="image" src="{COVER_URL}">')
         return {'status': 'ok', 'body': body, 'retrieved_at': '2026-12-01T10:00:00+00:00'}
@@ -200,7 +201,7 @@ class AuthorTitleTests(unittest.TestCase):
         self.assertEqual(providers.pages, [])
 
     def test_bare_title_uses_the_existing_path(self) -> None:
-        result, providers = self.identify(TITLE)
+        result, providers = self.identify(TITLE, candidates=[{**ROW, 'family': 'BD'}])
         self.assertEqual(result['status'], 'identified', result)
         self.assertEqual(result['candidate_concordance']['mode'], 'cov')
         self.assertEqual(providers.queries, [(TITLE + '.cbz', True)])

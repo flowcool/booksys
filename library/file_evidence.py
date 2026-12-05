@@ -223,13 +223,16 @@ class VisionReader:
 
 def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path, *,
                        before_request: Callable[[], None] | None = None) -> list[str]:
+    key = configured_key()
+    if not key:
+        return []
     labels = [label[:256] for label in labels[:3] if label[:256].isprintable()]
     if not labels:
         return []
     labels_digest = digest(labels)
     hint = asset.get('label_hint', {})
     if hint.get('method') != LABEL_HINT_METHOD or hint.get('labels_digest') != labels_digest:
-        reader = VisionReader(directory, transport=request, before_request=before_request)
+        reader = VisionReader(directory, key=key, transport=request, before_request=before_request)
         fields, calls = reader.read_labels(labels)
         if not calls:
             return []

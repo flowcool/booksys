@@ -460,13 +460,15 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     apply(state, asset_id, providers, previous=previous)
     result = asset['work_result']
     if (not accepted and result['status'] in ('review', 'no_match')
-            and result.get('reason_code') != 'series_proof_conflict'):
+            and result.get('collection') != 'webtoon'
+            and result.get('reason_code') not in ('periodical_issue_uncertain', 'series_proof_conflict')
+            and isinstance(directory := getattr(store, 'directory', None), Path)):
         def verify_inputs() -> None:
             if isinstance(state, WorkingState) and state.conflict is not None:
                 store.verify_result(state.conflict)
 
         labels = bind_evidence(state, asset_id)['labels']
-        queries = label_hint_queries(asset, labels, store.directory, before_request=verify_inputs)
+        queries = label_hint_queries(asset, labels, directory, before_request=verify_inputs)
         if queries:
             enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
     return state
