@@ -319,6 +319,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     elif 'month' in proof:
         raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
     adult = is_adult_asset(catalog, asset)
+    if not adult and 'adult' in conflicts:
+        # Spec 0003: hold a conflicting category for review; never publish it in a general root.
+        raise LibraryError('Adult classification conflict is held for review')
     series_proof = work.get('series_proof', {})
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'
