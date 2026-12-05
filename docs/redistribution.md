@@ -1,7 +1,8 @@
 # Distribution source and license checklist
 
-This checklist applies to released binaries. It does not claim that a prepared
-image or source configuration has already been published.
+This checklist applies to binary redistribution. Current Booksys image
+publication is private and for the maintainer's own use. The earlier public
+releases keep their published source assets.
 
 The Byparr base is pinned by digest in the Dockerfiles. Its version label refers
 to upstream commit `b041dd2998110fc61789ae65e2506bd5b79edba5`. Verify that relationship
@@ -14,7 +15,7 @@ The Dockerfiles include original-code and third-party notices under
 `/usr/share/doc/booksys/`. Distribution packages keep their own copyright files.
 The source inventory must still be qualified against each exact built artifact.
 
-Before publishing each image set:
+Before redistributing an image set, apply this checklist:
 
 1. Read the exact image SBOM and installed package/source versions. Keep all
    upstream copyright, license and attribution files. Preserve notices for
@@ -37,10 +38,9 @@ Before publishing each image set:
    description. Keep source available as long as required by the applicable license.
    Verify anonymous source downloads together with anonymous image pulls.
 
-The offline release qualification owns artifact assembly and the final source
-review. Actual source-asset availability is part of public release verification.
-The source inventory is independent from vulnerability gates. Never replace a
-license review with a scanner's inferred SPDX string.
+Use the tagged history for the public releases' source qualification and
+verification tools. The source inventory is independent from vulnerability
+gates. Never replace a license review with a scanner's inferred SPDX string.
 
 UnRAR `1:7.1.8-1` has its own [full Debian notice](../third_party/unrar-copyright.txt).
 The freeware terms allow bundling, but prohibit recreating RAR compression.

@@ -33,9 +33,9 @@ this repository's MIT license. The operator must have the necessary rights.
 The exact standalone Python build and uv license texts are retained under
 [third_party/native](third_party/native/manifest.json). The manifest records each
 upstream revision URL and SHA256. The qpdf notice matches version12.4.2.
-Distribution and wheel notices remain in each image. The reviewed source ledger
-is [release/sources.lock.json](release/sources.lock.json); release qualification
-compares it with the exact built inventory and retains full corresponding source.
+Distribution and wheel notices remain in each image.
+[release/sources.lock.json](release/sources.lock.json) records the historical
+source ledger for public releases. See the [public release history](docs/releases.md#public-release-history).
 
 The source-built psycopg3.3.8 and psycopg-c3.3.8 licenses, Supervisor4.3.0
 terms and distribution libpq5 notice are retained in the

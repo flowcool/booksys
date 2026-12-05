@@ -25,7 +25,6 @@ jobs:
       library: ${{ steps.scope.outputs.library }}
       byparr: ${{ steps.scope.outputs.byparr }}
       bdnex: ${{ steps.scope.outputs.bdnex }}
-      source_inventory: ${{ steps.scope.outputs.source_inventory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,25 +147,6 @@ jobs:
     with:
       image: byparr
       dockerfile: Dockerfile.byparr
-  source-inventory:
-    needs: [scope, worker-image, library-image, byparr-image]
-    if: needs.scope.outputs.source_inventory == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: image-proof-*
-          path: ${{ runner.temp }}/image-proofs
-      - name: Check installed inventories against the source lock
-        run: |
-          for image in worker library byparr; do
-            python3 ops/release_sources.py check-inventory "$image" \
-              "$RUNNER_TEMP/image-proofs/image-proof-$image/inventory.json" release/sources.lock.json
-          done
   bdnex-image:
     needs: scope
     if: needs.scope.outputs.bdnex == 'true'
@@ -203,7 +183,7 @@ jobs:
   required:
     name: required
     if: ${{ always() }}
-    needs: [scope, policy, offline-tests, worker-image, library-image, byparr-image, bdnex-image, source-inventory]
+    needs: [scope, policy, offline-tests, worker-image, library-image, byparr-image, bdnex-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
