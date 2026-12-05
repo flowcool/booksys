@@ -35,7 +35,11 @@ def service(catalog: Catalog, library: Path, reception: Path | None = None) -> R
     publisher = configured(catalog.directory)
     if publisher is None:
         raise LibraryError('Reading cutoff requires a reading root')
-    return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception)
+    backfill = os.environ.get('BOOKSYS_READING_BACKFILL', '0')
+    if backfill not in ('0', '1'):
+        raise LibraryError('BOOKSYS_READING_BACKFILL must be 0 or 1')
+    return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception,
+                             backfill=backfill == '1')
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -50,8 +54,10 @@ def cutoff_at(setting: str) -> datetime:
 
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
-                 cutoff: datetime, *, reception: Path | None = None):
+                 cutoff: datetime, *, reception: Path | None = None, backfill: bool = False):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
+        # Backfill admits committed admissions from before the cutoff, including journals without committed_at.
+        self.backfill = backfill
         self.store = catalog.backend()
         self.method = METHOD + ':' + cutoff.isoformat()
         self.work = WorkItems(self.store._database, max_attempts={'reading': 3},
@@ -142,7 +148,7 @@ class ReadingContinuous:
                         AND p.status IN ('classified','periodical')
                         AND (w.input_rev IS DISTINCT FROM o.id
                              OR (w.method IS DISTINCT FROM %s AND w.state<>'done'))
-                    THEN CASE WHEN (o.payload::json->>'committed_at')::timestamptz >= %s
+                    THEN CASE WHEN %s OR (o.payload::json->>'committed_at')::timestamptz >= %s
                          THEN o.id END
                     END AS operation
                 FROM inputs i
@@ -151,7 +157,7 @@ class ReadingContinuous:
                 LEFT JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                 LEFT JOIN work_items w ON w.stage='reading' AND w.item=i.asset
                 ORDER BY i.asset
-                """, (self.after, PAGE, max(self.cutoff, now - RECENT), PAGE, self.method, self.cutoff)).fetchall()
+                """, (self.after, PAGE, max(self.cutoff, now - RECENT), PAGE, self.method, self.backfill, self.cutoff)).fetchall()
             for asset, _, operation in rows:
                 if operation and asset not in reserved_assets:
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=self.method, now=now)
@@ -190,7 +196,7 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
             with self.store._database.connection() as db:
                 row = db.execute("""
-                    SELECT (o.payload::json->>'committed_at')::timestamptz >= %s, EXISTS (
+                    SELECT %s OR coalesce((o.payload::json->>'committed_at')::timestamptz >= %s, FALSE), EXISTS (
                         SELECT 1 FROM origins src
                         WHERE src.asset_id=p.asset AND src.availability='validated'
                             AND (NOT starts_with(src.source_ref, 'external:')
@@ -199,7 +205,7 @@ class ReadingContinuous:
                     FROM asset_admission p
                     JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                     WHERE p.asset=%s AND o.id=%s AND o.phase='committed' AND o.ownership_valid IS TRUE
-                    """, (self.cutoff, task.entity, task.input_revision)).fetchone()
+                    """, (self.backfill, self.cutoff, task.entity, task.input_revision)).fetchone()
             if row is None:
                 # The next discovery page will queue the newer committed admission.
                 return StepResult('done', diagnostic={'detail': 'Admission was superseded'})

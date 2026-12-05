@@ -485,6 +485,40 @@ class ContinuousReadingTests(unittest.TestCase):
         current.discover(now)
         self.assertIsNone(current.claim(now))
 
+    def test_backfill_publishes_admission_committed_before_cutoff(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, reception, _, asset_id = setup_library(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Old series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+        now = cutoff + timedelta(minutes=10)
+
+        normal = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(normal.close)
+        normal.discover(now)
+        self.assertIsNone(normal.claim(now))
+
+        backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+        self.addCleanup(backfill.close)
+        backfill.discover(now)
+        self.assertEqual(backfill.actor.step(now=now), 'done')
+        self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
+
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
         import json
         from unittest.mock import patch
