@@ -40,16 +40,14 @@ its numeric tag points to an ancestor of protected `main`. For each image,
 a parallel job builds one OCI archive with SBOM and maximum provenance,
 runs the existing probes and vulnerability and secret gates, then pushes
 that archive by digest. It signs and verifies the digest with keyless Cosign
-for the release workflow and tag. It sets the exact version tag and reads it
-back with authentication. The last job adds the three verified digests to
-the GitHub release notes. The notes job runs only after all image jobs succeed. The manual BDneX lab
-workflow accepts these notes or the source manifest from a historical public release.
+for the release workflow and tag. The `tags` job waits for all three image
+jobs, verifies the signed digests with authentication, then sets and reads
+back the version tags before the notes job records the digests. The manual
+BDneX lab workflow accepts these notes or the source manifest from a historical
+public release.
 
-If a job fails, check the registry and signature for its exact digest before
-retrying. Some image jobs can publish even if another fails. Keep existing
-version tags intact. If a rebuilt image differs from a published version,
-use a new release version after resolving the failure. A failed notes job can
-be rerun on its own with the original image results.
+If a tag write fails, rerun the failed jobs to complete the set from the saved
+digests without rebuilding images or rewriting matching tags.
 
 ## Public release history
 

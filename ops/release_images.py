@@ -147,6 +147,13 @@ def require_digest(reference: str, authfile: str, expected: str) -> None:
         raise ValueError(f"{reference}: registry index differs from {expected}")
 
 
+def verify_signature(target: str, release: dict[str, Any]) -> None:
+    signatures = json.loads(run("cosign", "verify", "--certificate-identity", release["identity"],
+                               "--certificate-oidc-issuer", ISSUER, target))
+    if not isinstance(signatures, list) or not signatures:
+        raise ValueError(f"{target}: signature verification returned no verified signature")
+
+
 def publish(image: str, archive: Path, proof: Path, release: dict[str, Any], authfile: str) -> str:
     expected = json.loads(proof.read_text())
     check_candidate(archive, expected, release)
@@ -160,24 +167,47 @@ def publish(image: str, archive: Path, proof: Path, release: dict[str, Any], aut
     run(*copy, "oci-archive:" + str(archive.resolve()), "docker://" + target)
     require_digest(target, authfile, index_digest)
     current = registry_manifest(tagged, authfile)
-    if current is None:
-        run("cosign", "sign", "--yes", target)
-    elif digest(current) != index_digest:
+    if current is not None and digest(current) != index_digest:
         raise ValueError(f"{tagged}: existing version differs from the tested artifact")
 
-    signatures = json.loads(run("cosign", "verify", "--certificate-identity", release["identity"],
-                               "--certificate-oidc-issuer", ISSUER, target))
-    if not isinstance(signatures, list) or not signatures:
-        raise ValueError("Signature verification returned no verified signature")
-    if current is None:
-        run(*copy, "docker://" + target, "docker://" + tagged)
-    require_digest(tagged, authfile, index_digest)
+    run("cosign", "sign", "--yes", target)
+    verify_signature(target, release)
     return index_digest
 
 
-def notes(body: str, version: str, digests: dict[str, str]) -> str:
+def require_image_digests(digests: dict[str, str]) -> None:
     if set(digests) != set(IMAGES) or not all(re.fullmatch(DIGEST, value) for value in digests.values()):
         raise ValueError("Expected three verified image digests")
+
+
+def tag(release: dict[str, Any], digests: dict[str, str], authfile: str) -> None:
+    require_image_digests(digests)
+    version = release["version"]
+    if not re.fullmatch(VERSION, version):
+        raise ValueError("Expected a numeric X.Y.Z version")
+
+    pending = []
+    for image in IMAGES:
+        expected = digests[image]
+        target = f"{package(image)}@{expected}"
+        tagged = f"{package(image)}:{version}"
+        require_digest(target, authfile, expected)
+        verify_signature(target, release)
+        current = registry_manifest(tagged, authfile)
+        if current is None:
+            pending.append((target, tagged))
+        elif digest(current) != expected:
+            raise ValueError(f"{tagged}: existing version differs from the verified digest")
+
+    for target, tagged in pending:
+        run("skopeo", "copy", "--authfile", authfile, "--all", "--preserve-digests",
+            "docker://" + target, "docker://" + tagged)
+    for image in IMAGES:
+        require_digest(f"{package(image)}:{version}", authfile, digests[image])
+
+
+def notes(body: str, version: str, digests: dict[str, str]) -> str:
+    require_image_digests(digests)
     references = "\n".join(f"{package(image)}:{version}@{digests[image]}" for image in IMAGES)
     block = f"{NOTES_START}\n\n## Private GHCR images\n\n```text\n{references}\n```\n\n{NOTES_END}"
     if NOTES_START not in body and NOTES_END not in body:
@@ -220,6 +250,9 @@ def main() -> None:
     push.add_argument("image", choices=IMAGES)
     for argument in ("archive", "proof", "release"):
         push.add_argument(argument, type=Path)
+    tags = sub.add_parser("tag")
+    tags.add_argument("release", type=Path)
+    tags.add_argument("digests", nargs=len(IMAGES), metavar="DIGEST")
     manifest = sub.add_parser("notes")
     manifest.add_argument("version")
     manifest.add_argument("digests", nargs=len(IMAGES))
@@ -242,6 +275,9 @@ def main() -> None:
     if args.command == "publish":
         release = json.loads(args.release.read_text())
         print(publish(args.image, args.archive, args.proof, release, authfile))
+    elif args.command == "tag":
+        release = json.loads(args.release.read_text())
+        tag(release, dict(zip(IMAGES, args.digests)), authfile)
     else:
         readback(sys.stdin.read(), args.version, args.revision, authfile)
 

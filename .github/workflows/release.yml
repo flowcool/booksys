@@ -45,10 +45,6 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    outputs:
-      worker: ${{ steps.publish.outputs.worker }}
-      library: ${{ steps.publish.outputs.library }}
-      byparr: ${{ steps.publish.outputs.byparr }}
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +96,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: release-proof-${{ matrix.image }}
+          name: release-proof-${{ matrix.image }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/candidate/identity.json
             ${{ runner.temp }}/candidate/security-gate.json
@@ -125,16 +121,69 @@ jobs:
           bash ops/release_preflight.sh "$RUNNER_TEMP/preflight"
           mkdir -p "$DOCKER_CONFIG"
           printf '%s' "$GH_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$REGISTRY_USER" --password-stdin ghcr.io
-      - name: Push by digest, sign, tag and verify with authentication
-        id: publish
+      - name: Push by digest, sign and verify with authentication
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          digest=$(python3 ops/release_images.py publish "$IMAGE" "$RUNNER_TEMP/candidate/image.oci.tar" \
-            "$RUNNER_TEMP/candidate/identity.json" "$RUNNER_TEMP/preflight/release.json")
-          echo "$IMAGE=$digest" >> "$GITHUB_OUTPUT"
-  notes:
+          python3 ops/release_images.py publish "$IMAGE" "$RUNNER_TEMP/candidate/image.oci.tar" \
+            "$RUNNER_TEMP/candidate/identity.json" "$RUNNER_TEMP/preflight/release.json" > "$RUNNER_TEMP/digest"
+      - name: Save the verified digest for tagging and retries
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-digest-${{ matrix.image }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          overwrite: true
+
+  tags:
     needs: [preflight, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      worker: ${{ steps.tag.outputs.worker }}
+      library: ${{ steps.tag.outputs.library }}
+      byparr: ${{ steps.tag.outputs.byparr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-digest-*
+          path: ${{ runner.temp }}/digests
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4; SHA-verified cosign.
+        with:
+          cosign-release: v3.1.4
+      - name: Install the pinned OCI copier
+        run: |
+          bash ops/install_release_tools.sh "$RUNNER_TEMP/release-tools"
+          echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
+          echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/release-auth/config.json" >> "$GITHUB_ENV"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/release-auth" >> "$GITHUB_ENV"
+      - name: Recheck the approved tag and log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          bash ops/release_preflight.sh "$RUNNER_TEMP/preflight"
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$REGISTRY_USER" --password-stdin ghcr.io
+      - name: Verify all three signed digests, then publish and read back the tags
+        id: tag
+        run: |
+          worker=$(cat "$RUNNER_TEMP/digests/release-digest-worker/digest")
+          library=$(cat "$RUNNER_TEMP/digests/release-digest-library/digest")
+          byparr=$(cat "$RUNNER_TEMP/digests/release-digest-byparr/digest")
+          python3 ops/release_images.py tag "$RUNNER_TEMP/preflight/release.json" "$worker" "$library" "$byparr"
+          printf 'worker=%s\nlibrary=%s\nbyparr=%s\n' "$worker" "$library" "$byparr" >> "$GITHUB_OUTPUT"
+
+  notes:
+    needs: [preflight, tags]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,9 +198,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
-          WORKER_DIGEST: ${{ needs.images.outputs.worker }}
-          LIBRARY_DIGEST: ${{ needs.images.outputs.library }}
-          BYPARR_DIGEST: ${{ needs.images.outputs.byparr }}
+          WORKER_DIGEST: ${{ needs.tags.outputs.worker }}
+          LIBRARY_DIGEST: ${{ needs.tags.outputs.library }}
+          BYPARR_DIGEST: ${{ needs.tags.outputs.byparr }}
         run: |
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes-before.md"
           python3 ops/release_images.py notes "$VERSION" "$WORKER_DIGEST" "$LIBRARY_DIGEST" "$BYPARR_DIGEST" \

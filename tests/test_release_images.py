@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
 from image_validation import identity
-from release_images import IMAGES, digest, notes, package, publish, readback, registry_manifest, release_event
+from release_images import IMAGES, digest, notes, package, publish, readback, registry_manifest, release_event, tag
 
 
 def artifact(path, include_attestations=True):
@@ -88,19 +88,18 @@ class ReleasePublicationTests(unittest.TestCase):
         self.target = package("worker") + "@" + digest(self.raw)
         self.tagged = package("worker") + ":0.1.0"
 
-    def test_pushes_digest_before_signing_and_publishes_only_exact_tag(self):
-        with patch("release_images.run", side_effect=["", "", "[{}]", ""]) as run, patch(
+    def test_pushes_digest_before_signing_without_writing_a_version_tag(self):
+        with patch("release_images.run", return_value="[{}]") as run, patch(
             "release_images.registry_manifest", side_effect=[self.raw, None, self.raw]
         ) as read:
             self.assertEqual(publish("worker", self.archive, self.proof, self.release, self.auth), digest(self.raw))
-        push, sign, verify, tag = [call.args for call in run.call_args_list]
+        push, sign, verify = [call.args for call in run.call_args_list]
         self.assertEqual(push[-1], "docker://" + self.target)
         self.assertIn("--preserve-digests", push)
         self.assertEqual(sign, ("cosign", "sign", "--yes", self.target))
         self.assertEqual(verify[-1], self.target)
-        self.assertEqual(tag[-2:], ("docker://" + self.target, "docker://" + self.tagged))
         self.assertEqual([call.args for call in read.call_args_list],
-                         [(self.target, self.auth), (self.tagged, self.auth), (self.tagged, self.auth)])
+                         [(self.target, self.auth), (self.tagged, self.auth)])
 
     def test_mismatch_and_uncertain_reads_block_version_writes(self):
         for reads in ([b"wrong digest"], [self.raw, b"existing version"], [RuntimeError("unauthorized")]):
@@ -132,3 +131,65 @@ class ReleasePublicationTests(unittest.TestCase):
             readback(body, "0.1.0", "a" * 40, self.auth)
         self.assertEqual(read.call_count, 6)
         self.assertTrue(all(call.args[1] == self.auth for call in read.call_args_list))
+
+
+class ReleaseTagTests(unittest.TestCase):
+    def setUp(self):
+        self.release = {"version": "0.1.0", "identity": "synthetic-identity"}
+        self.auth = "/synthetic/auth.json"
+        self.raw = {image: f"index:{image}".encode() for image in IMAGES}
+        self.digests = {image: digest(self.raw[image]) for image in IMAGES}
+        self.sources = {image: f"{package(image)}@{self.digests[image]}" for image in IMAGES}
+        self.tags = {image: f"{package(image)}:0.1.0" for image in IMAGES}
+        self.registry = {self.sources[image]: self.raw[image] for image in IMAGES}
+        self.read = self.enterContext(patch("release_images.registry_manifest", side_effect=self.read_manifest))
+        self.run = self.enterContext(patch("release_images.run", return_value="[{}]"))
+
+    def read_manifest(self, reference, authfile):
+        self.assertEqual(authfile, self.auth)
+        return self.registry.get(reference)
+
+    def test_missing_digest_input_or_registry_manifest_blocks_every_tag(self):
+        missing = dict(self.digests)
+        del missing["byparr"]
+        with self.assertRaisesRegex(ValueError, "three verified image digests"):
+            tag(self.release, missing, self.auth)
+        self.read.assert_not_called()
+
+        del self.registry[self.sources["byparr"]]
+        with self.assertRaisesRegex(ValueError, "byparr.*registry index differs"):
+            tag(self.release, self.digests, self.auth)
+        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+
+    def test_conflicting_last_tag_blocks_every_write(self):
+        self.registry[self.tags["byparr"]] = b"different index"
+        with self.assertRaisesRegex(ValueError, "byparr.*existing version differs"):
+            tag(self.release, self.digests, self.auth)
+        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+
+    def test_missing_last_signature_blocks_every_write(self):
+        self.run.side_effect = ["[{}]", "[{}]", "[]"]
+        with self.assertRaisesRegex(ValueError, "byparr.*no verified signature"):
+            tag(self.release, self.digests, self.auth)
+        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+
+    def test_rerun_accepts_matching_tags_and_only_copies_missing_tags(self):
+        for image in ("worker", "library"):
+            self.registry[self.tags[image]] = self.raw[image]
+
+        def registry_command(*command):
+            if command[:2] == ("cosign", "verify"):
+                return "[{}]"
+            self.assertEqual(command[:6], ("skopeo", "copy", "--authfile", self.auth, "--all", "--preserve-digests"))
+            source, destination = (reference.removeprefix("docker://") for reference in command[6:])
+            self.assertNotIn(destination, self.registry)
+            self.registry[destination] = self.registry[source]
+            return ""
+
+        self.run.side_effect = registry_command
+        for _ in range(2):
+            tag(self.release, self.digests, self.auth)
+            self.assertEqual({name: self.registry[self.tags[name]] for name in IMAGES}, self.raw)
+
+        writes = [call.args[-2:] for call in self.run.call_args_list if call.args[:2] == ("skopeo", "copy")]
+        self.assertEqual(writes, [("docker://" + self.sources["byparr"], "docker://" + self.tags["byparr"])])
