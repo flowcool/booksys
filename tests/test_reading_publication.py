@@ -26,6 +26,121 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_publishes_adult_copy_with_rating_and_keeps_genre_and_receipt(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        from library.reading import describe_asset
+        from library.readers import sha256
+
+        with ZipFile(self.source, 'w') as archive:
+            archive.writestr('001.png', b'page')
+            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy, Historic</Genre>'
+                             '<AgeRating>Teen</AgeRating></ComicInfo>')
+        original_hash = sha256(self.source)
+        catalogue = Mock()
+        catalogue.backend.return_value.get_many.return_value = {}
+        asset = {'work_result': {'status': 'identified', 'work': {
+            'family': 'BD_X18', 'series': 'Series', 'number': '1'}}}
+        book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+        book = replace(book, source=self.source, sha256=original_hash)
+        self.assertEqual(self.publisher.publish(book, 'adult/Series/Series v01.cbz'), 'published')
+        target = self.root / 'adult/Series/Series v01.cbz'
+        with ZipFile(target) as archive:
+            xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))
+            self.assertEqual(xml.findtext('AgeRating'), 'Adults Only 18+')
+            self.assertEqual(xml.findtext('Genre'), 'Fantasy, Historic')
+            self.assertEqual(archive.read('001.png'), b'page')
+        self.assertEqual(sha256(self.source), original_hash)
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(target))
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
+
+    def test_adult_relocation_uses_migrated_path_and_rolls_back_original_bytes(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from zipfile import ZipFile
+
+        from library.reading_relocation import ReadingRelocation
+
+        with ZipFile(self.source, 'w') as archive:
+            archive.writestr('001.png', b'page')
+            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy</Genre></ComicInfo>')
+        book = Candidate('a' * 64, hashlib.sha256(self.source.read_bytes()).hexdigest(), self.source,
+                         'BD', 'Series', '1', 'Title')
+        self.assertEqual(self.publisher.publish(book, None), 'published')
+        original_receipts = self.publisher.journal.read_bytes()
+        catalogue = Mock()
+        result = {'status': 'identified', 'work': {'family': 'BD', 'series': 'Series',
+                                                  'number': '1', 'title': 'New title'}}
+        catalogue.backend.return_value.get.return_value = {'work_result': result}
+        naming = ReadingRelocation(self.publisher)
+        naming.run(naming.inventory(catalogue)['plan'], 'naming', 'apply')
+        old = self.root / 'bd/Series/Series v01 - New title.cbz'
+        new = self.root / 'adult/Series/Series v01 - New title.cbz'
+        result['classification'] = {'provenance': [{'source': 'bedetheque', 'url': 'reference',
+                                                   'field': 'genres', 'value': ['Érotique']}]}
+
+        relocation = ReadingRelocation(self.publisher, adult=True)
+        report = relocation.inventory(catalogue)
+        plan = report['plan']
+        self.assertEqual(report['held'], [])
+        self.assertEqual(plan['moves'][0]['source'], old.relative_to(self.root).as_posix())
+        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
+        self.assertFalse(relocation.journal.exists())
+        self.assertTrue(old.is_file())
+        original_link = os.link
+
+        def link_then_stop(source: Path, target: Path, *, follow_symlinks: bool = True) -> None:
+            original_link(source, target, follow_symlinks=follow_symlinks)
+            if target == new:
+                raise RuntimeError('interrupted after link')
+
+        with patch('library.reading_relocation.os.link', side_effect=link_then_stop):
+            with self.assertRaisesRegex(RuntimeError, 'after link'):
+                relocation.run(plan, 'adult', 'apply')
+        self.assertTrue(old.is_file())
+        self.assertEqual(relocation.run(plan, 'adult', 'apply')['status'], 'complete')
+        self.assertFalse(old.exists())
+        with ZipFile(new) as archive:
+            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
+            self.assertIn(b'<Genre>Fantasy</Genre>', archive.read('ComicInfo.xml'))
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], new.relative_to(self.root).as_posix())
+        self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
+        next_book = replace(book, asset='b' * 64, issue='2')
+        self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - Title.cbz')
+        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
+        self.assertEqual(relocation.run(plan, 'adult', 'rollback')['status'], 'rolled-back')
+        self.assertEqual(old.read_bytes(), self.source.read_bytes())
+        self.assertFalse(new.exists())
+
+    def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading import describe_asset
+
+        catalogue = Mock()
+        path = 'telegram-archive/BD_X18/1_Book.cbz'
+        telegram: dict[str, object] = {'source': 'external:' + path, 'path': path,
+                                      'telegram': {'channel': 1235693416, 'topic': None}}
+        genre = {'source': 'bedetheque', 'url': 'reference', 'field': 'genres', 'value': ['Érotique']}
+        cases: tuple[tuple[dict[str, object], dict[str, object], str], ...] = (
+            (telegram, {}, 'adult/Series/Series v01.cbz'),
+            ({**telegram, 'telegram': {'channel': 1219883119, 'topic': 96714}}, {},
+             'comics/Series/Series #001.cbz'),
+            ({}, {'provenance': [genre]}, 'adult/Series/Series v01.cbz'),
+            ({}, {'provenance': [{**genre, 'source': 'other'}]}, 'comics/Series/Series #001.cbz'),
+        )
+        for origin, classification, target in cases:
+            with self.subTest(origin=origin, classification=classification):
+                catalogue.backend.return_value.get_many.return_value = {'origin': origin}
+                asset = {'origins': ['origin'], 'work_result': {'status': 'identified',
+                         'work': {'family': 'Comics', 'series': 'Series', 'number': '1'},
+                         'classification': classification}}
+                book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+                self.assertEqual(book.naming().target(), target)
+
     def test_exact_relocation_resumes_hardlink_and_preserves_receipts_and_edited_bytes(self) -> None:
         from dataclasses import asdict, replace
         from unittest.mock import patch
@@ -443,15 +558,18 @@ class ReadingPublicationTests(unittest.TestCase):
 class ContinuousReadingTests(unittest.TestCase):
     def test_waits_for_pending_metadata_without_a_reading_claim(self) -> None:
         from datetime import datetime, timedelta, timezone
+        from typing import Callable, cast
 
         from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
         from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         base = Path(directory.name)
-        catalog, reception, _, asset_id = setup_library(base, self)
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        catalog, reception, _, asset_id = setup(base, self)
         library, reading = base / 'library', base / 'reading'
         reading.mkdir(mode=0o755)
         publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
@@ -616,6 +734,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         from typing import cast
         from unittest.mock import patch
+        from zipfile import ZipFile
 
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
@@ -637,6 +756,10 @@ class ContinuousReadingTests(unittest.TestCase):
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
+            ('adult-series', {'family': 'BD_X18', 'series': 'Old series', 'number': '2'},
+             'adult/Old series/Old series v02.cbz', ''),
+            ('adult-one-shot', {'family': 'BD_X18', 'series': 'Old series'},
+             'adult/_oneshots/Album seul.cbz', ''),
             ('review', {'series': 'Old series', 'integral': True}, '',
              'Reading publication requires a confirmed integral'),
             ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
@@ -664,7 +787,8 @@ class ContinuousReadingTests(unittest.TestCase):
                              if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
                 album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url}
                 state['assets'][asset_id]['work_result'] = {
-                    'status': 'identified', 'work': {'family': 'BD', 'title': 'Album seul', **fields},
+                    'status': 'series_identified' if case == 'adult-series' else 'identified',
+                    'work': {'family': 'BD', 'title': 'Album seul', **fields},
                     ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
                 }
                 if case == 'special-cached':
@@ -708,6 +832,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertTrue((reading / target).is_file())
                     if case == 'one-shot':
                         self.assertEqual(ReadingRelocation(publisher).inventory(catalog)['unchanged'], [target])
+                    if case in ('adult-series', 'adult-one-shot'):
+                        with ZipFile(reading / target) as archive:
+                            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
                     self.assertEqual(outcome, 'retry')
                     self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
