@@ -1,31 +1,27 @@
-# Public image examples
+# Build Booksys images locally
 
-The intended packages are `ghcr.io/flowcool/booksys-worker`,
-`ghcr.io/flowcool/booksys-library` and `ghcr.io/flowcool/booksys-byparr`.
-They target `linux/amd64`. Configuration alone does not prove package availability.
-Check the release and anonymous pull results before use.
+The public repository provides Dockerfiles for `linux/amd64`. New Booksys
+images are private. Public packages are frozen at the last public release.
+See the [release history](releases.md#public-release-history).
 
-The first planned release is GitHub prerelease `v0.1.0`. Its numeric image tag is
-`0.1.0`. It has no `latest` tag. Use a verified digest for repeatable operation.
-See [the generic Compose example](../compose.ghcr.example.yaml). It prints CLI help
-unless the operator supplies installation-specific configuration. It does not
-create a downloader, replace a host service or activate a library cycle.
-Local Dockerfile builds remain available.
+From the repository root, build the collector and library images and run
+their CLI help:
 
-After publication, inspect the release's digest list, SBOM, provenance and signature
-verification instructions. Pull each exact digest anonymously before adoption.
-Retain the old digest and state recovery files before a runtime change.
-The worker image runs the collector pipeline. The library image provides the
-library CLI and application modules. Dockerfile.stack builds the stack runtime.
-Read [the current runtime interfaces](runtime.md) before configuring
-`compose.stack.yaml`. PostgreSQL and the single retained pyLoad remain separate
-dependencies. Publishing these images does not establish
-runtime readiness for an installation.
+```sh
+docker compose -f compose.ghcr.example.yaml run --build --rm worker
+docker compose -f compose.ghcr.example.yaml run --build --rm library
+```
+
+The example also lists upstream Byparr, LinuxServer pyLoad-ng and PostgreSQL
+under the `upstream` profile. To start a disposable service, select it by
+name, for example `docker compose -f compose.ghcr.example.yaml up byparr`.
+Set `BOOKSYS_EXAMPLE_POSTGRES_PASSWORD` before starting the example PostgreSQL.
+
+The upstream Byparr image serves its own API. For the Booksys browser-session
+API, build the adapter with
+`docker build --platform linux/amd64 -f Dockerfile.byparr -t booksys-byparr:local .`.
+The [runtime topology](runtime.md) describes the adapter, the pyLoad guard
+and the state and credentials required by `compose.stack.yaml`.
 
 Image licenses differ from the Booksys MIT source license. Read the
 [third-party notices](../THIRD_PARTY_NOTICES.md) before redistribution.
-
-## Release verification
-
-See [releases and recovery](releases.md) for exact-artifact publication,
-corresponding-source assets, signature identity and recovery after uncertain writes.

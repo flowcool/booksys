@@ -32,7 +32,18 @@ jobs:
             "https://api.github.com/repos/flowcool/booksys/releases/tags/$RELEASE" > "$RUNNER_TEMP/release.json"
           revision=$(jq -er --arg tag "$RELEASE" '
             select(.tag_name == $tag and .draft == false and .prerelease == false)
-            | select(any(.assets[]; .name == "manifest.json" and .state == "uploaded"))
+            | select(
+                any(.assets[]; .name == "manifest.json" and .state == "uploaded")
+                or (
+                  (.body // "" | split("<!-- booksys-private-images -->") | .[1] // ""
+                   | split("<!-- /booksys-private-images -->")) as $notes
+                  | ($notes | length) == 2
+                  and all("worker", "library", "byparr";
+                    ("ghcr.io/flowcool/booksys-lab-" + . + ":" + ($tag | ltrimstr("v")) + "@") as $prefix
+                    | $notes[0] | split("\n")
+                    | any(startswith($prefix) and (ltrimstr($prefix) | test("^sha256:[0-9a-f]{64}$"))))
+                )
+              )
             | .target_commitish | select(test("^[a-f0-9]{40}$"))
           ' "$RUNNER_TEMP/release.json")
           printf 'revision=%s\nversion=%s\n' "$revision" "${RELEASE#v}" >> "$GITHUB_OUTPUT"

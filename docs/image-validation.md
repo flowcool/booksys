@@ -3,8 +3,8 @@
 Validation uses GitHub-hosted runners and read-only repository tokens. It does
 not log into a registry, publish an image or access an installation. PRs,
 `main` pushes, manual validation and the weekly run use the same image workflow.
-Worker, library and Byparr checks run for every change, including documentation.
-Later scope filtering must preserve check completion and include renamed paths.
+CI scopes image checks to changes in their inputs. Renames include both paths.
+The required check accepts image skips only when the scope excluded them.
 
 Install the locked dev environment with `uv sync --locked --extra dev`.
 The workflow declares Python 3.14. The application minimum remains Python 3.11.

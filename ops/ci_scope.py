@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any
 
 SLICES = ("worker", "library", "byparr", "bdnex")
-RELEASE_IMAGES = ("worker", "library", "byparr")
+BYPARR_FILES = {
+    "Dockerfile.byparr", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES.md",
+    "ops/byparr-seccomp.json", "ops/validate_image.sh", "ops/image_validation.py",
+    "ops/install_validation_tools.sh", "ops/ci_scope.py",
+    "tests/probes/byparr.py", "tests/test_byparr_session.py",
+}
+BYPARR_DIRECTORIES = ("ops/byparr/", "booksys_core/", "third_party/", ".github/workflows/")
 SHA = re.compile(r"[0-9a-f]{40,64}\Z")
 
 
@@ -46,7 +52,7 @@ def changed_paths(event_name: str, event: dict[str, Any]) -> list[str] | None:
 
 
 def scope(paths: list[str] | None) -> dict[str, bool]:
-    if paths is None or not paths:
+    if paths is None:
         return dict.fromkeys(SLICES, True)
     selected = dict.fromkeys(SLICES, False)
     for path in paths:
@@ -62,33 +68,18 @@ def scope(paths: list[str] | None) -> dict[str, bool]:
                 selected["worker"] = True
         elif path == "Dockerfile.bdnex" or path.startswith(("bdnex_service/", "tests/test_bdnex_")):
             selected["bdnex"] = True
-        elif path == "Dockerfile.byparr" or path.startswith("ops/byparr/"):
-            selected["byparr"] = True
+        elif path in ("Dockerfile.byparr", "ops/byparr-seccomp.json", "tests/probes/byparr.py", "tests/test_byparr_session.py") or path.startswith("ops/byparr/"):
+            continue
+        elif path in ("LICENSE", "THIRD_PARTY_NOTICES.md") or path.startswith("third_party/"):
+            selected["worker"] = selected["library"] = True
         elif path.startswith("tests/test_library_") or path.startswith("tests/fixtures/french-metadata/"):
             selected["library"] = True
-        elif path.startswith("docs/") or path.endswith(".md") or path == "LICENSE" or path.startswith(".github/ISSUE_TEMPLATE/"):
+        elif path.startswith("docs/") or path.endswith(".md") or path.startswith(".github/ISSUE_TEMPLATE/"):
             continue
         else:
-            return dict.fromkeys(SLICES, True)
+            selected["worker"] = selected["library"] = selected["bdnex"] = True
+    selected["byparr"] = any(path in BYPARR_FILES or path.startswith(BYPARR_DIRECTORIES) for path in paths)
     return selected
-
-
-def needs_source_inventory(event_name: str, paths: list[str] | None) -> bool:
-    if event_name not in ("pull_request", "merge_group"):
-        return False
-    if paths is None:
-        return True
-    return any(
-        path.startswith(("Dockerfile", "release/", "library/", "booksys_core/", "third_party/"))
-        or path in {
-            "pyproject.toml", "uv.lock", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES.md",
-            "booksys.py", "pipeline.py", "fiches.py", "mirrors.py", "mirror_routing.py",
-            "retirement_history.py", "ops/library_service.py", "ops/library_cycle.py",
-            "ops/retire_packages.py", "ops/route_mirrors.py", "ops/byparr/session_api.py",
-            ".github/workflows/validate.yml", ".github/workflows/image-validation.yml",
-        }
-        for path in paths
-    )
 
 
 def require_results(results: dict[str, Any]) -> None:
@@ -97,11 +88,10 @@ def require_results(results: dict[str, Any]) -> None:
         if results.get(name, {}).get("result") != "success":
             raise SystemExit(f"{name} did not succeed")
     selected = results["scope"].get("outputs", {})
-    if any(selected.get(name) not in ("true", "false") for name in (*SLICES, "source_inventory")):
+    if any(selected.get(name) not in ("true", "false") for name in SLICES):
         raise SystemExit("Incomplete scope outputs")
     expected = {f"{name}-image": selected[name] == "true" for name in SLICES}
     expected["offline-tests"] = any(expected.values())
-    expected["source-inventory"] = selected["source_inventory"] == "true"
     for name, enabled in expected.items():
         wanted = "success" if enabled else "skipped"
         if results.get(name, {}).get("result") != wanted:
@@ -124,12 +114,8 @@ def main() -> None:
         paths = changed_paths(args.event_name, json.loads(args.event_path.read_text()))
     except (OSError, ValueError):
         paths = None
-    selected = scope(paths)
-    selected["source_inventory"] = needs_source_inventory(args.event_name, paths)
-    if selected["source_inventory"]:
-        selected.update(dict.fromkeys(RELEASE_IMAGES, True))
     with args.output.open("a") as output:
-        for name, enabled in selected.items():
+        for name, enabled in scope(paths).items():
             print(f"{name}={str(enabled).lower()}", file=output)
 
 

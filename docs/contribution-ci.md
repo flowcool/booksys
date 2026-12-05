@@ -18,9 +18,10 @@ This user-owned repository has no merge queue. Agents merge pull requests with
 update-branch are enabled. `.github/rulesets/main.json` records the active ruleset.
 
 `ops/ci_scope.py` compares complete local Git ranges. PRs use the merge base and
-both PR SHAs, not a paginated file API. Renames include old and new paths. Shared
-modules, CI files, locks and unknown paths select every slice. Library modules
-select both application and library images. Byparr-only files select its image.
+both PR SHAs, not a paginated file API. Renames include old and new paths. Library
+modules select both application and library images. Byparr runs when its build
+inputs, probe inputs or workflow files change. Missing diff history selects all
+slices.
 Any selected slice runs the complete offline suite across three parallel module
 groups. New test modules go in group 3 until the next rebalance. Each selected
 image uses the common exact-artifact probe/scan workflow. The suite installs native
@@ -63,7 +64,7 @@ remain manual. Major upgrades need dependency-dashboard approval before a PR.
 Python's declared >=3.11 compatibility stays unchanged. The library base stays on
 3.14. Pin updates within that line remain visible. Dependency lock maintenance uses
 uv and refreshes `uv.lock`. Dockerfile-only `beautifulsoup4`, `PyYAML` and build-only
-`uv` pins use one narrow custom regex manager. Self-package examples are excluded.
+`uv` pins use one narrow custom regex manager. The local build example uses upstream dependency images.
 
 Release age is three days when a timestamp exists. `timestamp-optional` permits
 GHCR digest updates without timestamps. It does not auto-merge them. Native Debian

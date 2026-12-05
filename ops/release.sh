@@ -21,15 +21,19 @@ Release plan for $repo $tag
 1. Fetch origin/main. Verify HEAD is its ancestor and $tag is absent locally and remotely.
 2. Create the stable GitHub release for $tag at the fetched origin/main commit.
 3. Find the release.yml run for the exact tag and commit. Watch it with gh run watch --exit-status.
-4. Read the worker, library and Byparr image digests from GHCR anonymously. Verify their version and revision.
+4. Use the GHCR login in REGISTRY_AUTH_FILE to check the private image digests and their version and revision.
 PLAN
   exit 0
 fi
 [[ $# == 1 ]] || usage
 
-for tool in git gh python3; do
+for tool in git gh python3 skopeo; do
   command -v "$tool" >/dev/null || fail "Required tool missing: $tool"
 done
+[[ -f "${REGISTRY_AUTH_FILE:-}" ]] || fail "Set REGISTRY_AUTH_FILE to an auth file with a GHCR login."
+skopeo login --get-login --authfile "$REGISTRY_AUTH_FILE" ghcr.io >/dev/null ||
+  fail "Log in to GHCR before creating a release."
+
 case "$(git remote get-url origin)" in
   https://github.com/"$repo"|https://github.com/"$repo".git|git@github.com:"$repo".git) ;;
   *) fail "origin must point to github.com/$repo" ;;
@@ -64,47 +68,5 @@ done
 [[ -n "$run_id" ]] || fail "No release.yml run found for $tag at $revision. Inspect the published release."
 gh run watch "$run_id" --repo "$repo" --exit-status
 
-# Read only OCI indexes, manifests and configs, using anonymous GHCR pull tokens.
-python3 - "${tag#v}" "$revision" <<'PY'
-import hashlib
-import json
-import sys
-from urllib.request import Request, urlopen
-
-version, revision = sys.argv[1:]
-accept = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json"
-
-
-def read_index_digest(name):
-    with urlopen(f"https://ghcr.io/token?service=ghcr.io&scope=repository:{name}:pull", timeout=15) as response:
-        token = json.load(response)["token"]
-
-    def read(kind, reference):
-        request = Request(f"https://ghcr.io/v2/{name}/{kind}/{reference}",
-                          headers={"Authorization": f"Bearer {token}", "Accept": accept})
-        with urlopen(request, timeout=30) as response:
-            data = response.read()
-            digest = "sha256:" + hashlib.sha256(data).hexdigest()
-            if reference.startswith("sha256:") and digest != reference:
-                raise SystemExit(f"{name}: digest mismatch for {reference}")
-            if kind == "manifests" and response.headers["Docker-Content-Digest"] != digest:
-                raise SystemExit(f"{name}: registry digest mismatch for {reference}")
-        return json.loads(data), digest
-
-    index, digest = read("manifests", version)
-    runtime = [descriptor for descriptor in index["manifests"]
-               if descriptor.get("platform") == {"architecture": "amd64", "os": "linux"}]
-    if len(runtime) != 1:
-        raise SystemExit(f"{name}: expected one linux/amd64 image")
-    manifest, _ = read("manifests", runtime[0]["digest"])
-    config, _ = read("blobs", manifest["config"]["digest"])
-    labels = config["config"]["Labels"]
-    if (labels.get("org.opencontainers.image.version"), labels.get("org.opencontainers.image.revision")) != (version, revision):
-        raise SystemExit(f"{name}: version or revision label mismatch")
-    return digest
-
-
-for image in ("worker", "library", "byparr"):
-    name = f"flowcool/booksys-{image}"
-    print(f"ghcr.io/{name}:{version} {read_index_digest(name)}")
-PY
+gh release view "$tag" --repo "$repo" --json body --jq .body |
+  python3 "$(dirname "$0")/release_images.py" readback "${tag#v}" "$revision"

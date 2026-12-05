@@ -14,22 +14,19 @@ browser session. Archive validation and CBZ conversion run in the application.
 ## Start here
 
 - [Runtime roles and prerequisites](docs/runtime.md)
-- [Public image interfaces](docs/public-images.md)
+- [Build images locally](docs/public-images.md)
 - [CI and contribution boundaries](docs/contribution-ci.md)
 - [Release verification and recovery](docs/releases.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-The three intended amd64 packages are booksys-worker, booksys-library and
-booksys-byparr at ghcr.io/flowcool/booksys-worker,
-ghcr.io/flowcool/booksys-library and ghcr.io/flowcool/booksys-byparr.
-The first planned version is 0.1.0 from
-the v0.1.0 prerelease, without latest. Verify actual published digests and
-signatures before use. Source publication does not activate an installation.
+Build Booksys worker and library images locally with
+`docker compose -f compose.ghcr.example.yaml build worker library`. The example
+uses upstream images for Byparr, pyLoad and PostgreSQL. Future Booksys images
+are private. Existing public images stay at their last published versions.
 
-compose.ghcr.example.yaml demonstrates CLI help. compose.stack.yaml records
-the full topology with explicit images, credentials, qualified NAS storage,
-work_items and retained dependency inputs. PostgreSQL and pyLoad are separate
-dependencies. Preserve the existing downloader configuration and original files.
+`compose.stack.yaml` describes the full topology with explicit images,
+credentials and NAS storage. Preserve the existing downloader configuration
+and original files.
 
 ## Development
 

@@ -133,8 +133,8 @@ can return a decision tied to a reference in its candidate list. Redirects and a
 `1`, the label series and the issue number. The read-only lookup returns the
 album IDs, series, numbers and titles from the full warm index. It binds the
 response to the request digest and engine. Older service images keep the
-standard threshold and earlier R3 rules. Rebuild the BDneX image from the public
-release commit to enable the lookup.
+standard threshold and earlier R3 rules. Rebuild the BDneX image from the
+qualified release commit to enable the lookup.
 
 Rollback: unset `BOOKSYS_BDNEX_URL` and restart the metadata role. Existing
 providers continue. Retain the service index and original archives.

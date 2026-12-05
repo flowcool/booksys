@@ -148,35 +148,29 @@ Réconcilier ce résultat avant de répéter une écriture.
 
 ## Images et versions
 
-Le jeu de publication contient trois images `linux/amd64` :
+Les nouvelles images Booksys sont privées. Les anciennes images publiques
+restent aux versions déjà publiées.
 
-| Image | Interface |
-| --- | --- |
-| `ghcr.io/flowcool/booksys-worker` | Pipeline de collecte. |
-| `ghcr.io/flowcool/booksys-library` | CLI de bibliothèque, modules du contrôleur et des étapes. |
-| `ghcr.io/flowcool/booksys-byparr` | Adaptateur de session du navigateur. |
+Construire le collecteur et la bibliothèque depuis le dépôt.
 
-Vérifier la disponibilité réelle, le digest et la signature avant usage.
-La documentation décrit une première préversion `v0.1.0`, avec le tag image
-`0.1.0` et sans alias `latest`.
-Une publication de sources ne démarre aucune installation.
+```sh
+docker compose -f compose.ghcr.example.yaml build worker library
+```
 
-Une GitHub Release publiée déclenche
-[le workflow de publication](.github/workflows/release.yml).
-Il vérifie le tag et la révision, construit les trois archives OCI,
-puis exécute les sondes et les analyses de sécurité sur ces mêmes archives.
-Il conserve l'inventaire, les notices, le SBOM et la provenance.
-Le fichier `release/sources.lock.json` doit correspondre aux composants installés.
-Les sources correspondantes sont assemblées avant la publication des images.
-Le workflow publie ensuite les sources et les images, signe leurs digests
-et vérifie le résultat. Un échec incertain impose une réconciliation.
+L’exemple utilise les images amont de Byparr, pyLoad et PostgreSQL.
+Pour utiliser l’API de session Booksys, construire l’adaptateur local.
 
-Voir les [interfaces des images](docs/public-images.md),
-la [publication et la récupération](docs/releases.md),
-les [validations d'images](docs/image-validation.md) et
-les [conditions de redistribution](docs/redistribution.md).
-Les licences des dépendances restent distinctes de la licence MIT du projet.
-Lire les [notices tierces](THIRD_PARTY_NOTICES.md).
+```sh
+docker build --platform linux/amd64 -f Dockerfile.byparr -t booksys-byparr:local .
+```
+
+La publication privée construit chaque image une fois. Elle exécute les sondes
+et les scans sur cette image, signe son digest et le relit avec authentification.
+Elle publie un tag de version exact par image.
+
+Voir les [constructions locales](docs/public-images.md),
+les [publications privées](docs/releases.md) et les
+[notices tierces](THIRD_PARTY_NOTICES.md).
 
 ## Contribuer
 
