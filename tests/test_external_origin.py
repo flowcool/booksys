@@ -48,19 +48,21 @@ class ExternalOriginTests(unittest.TestCase):
                 collector.return_value.monitor.return_value = {'submissions': {}}
                 observation.return_value.queue.return_value = ([], 0)
                 cursor.return_value.discovery.return_value = ''
-                for _ in range(2):
-                    native_stages._EXTERNAL_SCAN_AT = 0.0   # the scan runs once a day: open the gate for each pass
-                    self.assertEqual(adapter.discover_intake(tasks, now=at), 1)
-                    obligation = tasks.discover.call_args.args[0]
-                    task = Task(obligation.key, obligation.stage, obligation.entity,
-                        obligation.input_revision, obligation.method, None, at.isoformat())
-                    self.assertEqual(adapter.ready(task, now=at), '')
-                    self.assertEqual(adapter.receipt(task), ('absent', ''))
-                    prepared = adapter.execute(task, now=at).prepared
-                    assert prepared is not None
-                    catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
-                                             conflict=prepared.conflict)
-                self.assertEqual(tasks.discover.call_args_list[0], tasks.discover.call_args_list[1])
+                self.enterContext(patch.object(native_stages, '_EXTERNAL_SCAN_AT', 0.0))
+                self.assertEqual(adapter.discover_intake(tasks, now=at), 1)
+                obligation = tasks.discover.call_args.args[0]
+                task = Task(obligation.key, obligation.stage, obligation.entity,
+                    obligation.input_revision, obligation.method, None, at.isoformat())
+                self.assertEqual(adapter.ready(task, now=at), '')
+                self.assertEqual(adapter.receipt(task), ('absent', ''))
+                prepared = adapter.execute(task, now=at).prepared
+                assert prepared is not None
+                catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
+                                         conflict=prepared.conflict)
+                native_stages._EXTERNAL_SCAN_AT = 0.0  # Run the next daily scan under a new policy.
+                with patch('library.readers.READER_POLICY', 'new-reader'):
+                    self.assertEqual(adapter.discover_intake(tasks, now=at), 0)
+                tasks.discover.assert_called_once()
                 state = catalog.read()
                 self.assertEqual((len(state['origins']), len(state['assets'])), (1, 1))
                 aid, asset = next(iter(state['assets'].items()))
