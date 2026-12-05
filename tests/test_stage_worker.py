@@ -29,7 +29,7 @@ class ReadingCadenceTests(unittest.TestCase):
 
         def copies_step(**_: object) -> str:
             calls.append(('copies', now))
-            return 'done'
+            return 'idle'
 
         def wait(_: float) -> None:
             nonlocal now
@@ -65,10 +65,60 @@ class ReadingCadenceTests(unittest.TestCase):
 
         self.assertEqual(calls, [
             ('reading', 100), ('reading', 103), ('copies', 106), ('retirement', 106),
-            ('reading', 107), ('copies', 107), ('copies', 136), ('retirement', 136),
-            ('reading', 137), ('copies', 137),
+            ('reading', 107), ('copies', 136), ('retirement', 136), ('reading', 137),
         ])
         reading.close.assert_called_once_with()
+
+    def test_copies_get_the_reading_pass_budget_past_a_waiting_item(self) -> None:
+        # 2026-12-05: with reading always busy, one copies step per pass always claimed the same
+        # waiting item (oldest ready_at) and no admission completed for three hours.
+        now = 100
+        stop = threading.Event()
+        calls: list[tuple[str, int, str]] = []
+        copies = iter(('intake_pending', 'done', 'retry', 'done', 'done', 'done', 'done', 'done', 'idle'))
+
+        def reading_step() -> str:
+            nonlocal now
+            calls.append(('reading', now, 'done'))
+            now += 1
+            return 'done'
+
+        def copies_step(**_: object) -> str:
+            nonlocal now
+            outcome = next(copies)
+            calls.append(('copies', now, outcome))
+            now += 1
+            return outcome
+
+        def wait(_: float) -> None:
+            stop.set()
+
+        worker_stop = Mock(spec=threading.Event, is_set=stop.is_set, set=stop.set, wait=wait)
+        reading = Mock(spec=ReadingContinuous)
+        reading.step.side_effect = reading_step
+        runtime = Mock()
+        runtime.actor.return_value = Mock(queue='copies', step=copies_step)
+        with TemporaryDirectory() as directory:
+            credentials = Path(directory) / 'credentials.json'
+            credentials.write_text('{"api_key": "test-key"}')
+            arguments = ['stage_worker', '--queue', 'copies', '--root', directory,
+                         '--collector', directory, '--reception', directory, '--credentials', str(credentials)]
+            with (patch('sys.argv', arguments),
+                  patch.dict('os.environ', {'BOOKSYS_READING_ROOT': directory, 'BOOKSYS_READING_PASS_SECONDS': '5'}),
+                  patch.multiple(stage_worker, verify_activation=Mock(return_value={'mode': 'independent'}),
+                                 verify_startup=Mock(), verify_budgets=Mock(), notify=Mock(),
+                                 StageRuntime=Mock(return_value=runtime), Providers=Mock(), Pyload=Mock(), Byparr=Mock(),
+                                 threading=Mock(Event=Mock(return_value=worker_stop)), signal=Mock(),
+                                 time=Mock(monotonic=lambda: now), deadline=lambda _: nullcontext()),
+                  patch('booksys_core.diagnostics.install_logging'),
+                  patch('booksys_core.diagnostics.emit'),
+                  patch('library.runtime.lab_preflight'),
+                  patch('library.reading_continuous.service', return_value=reading)):
+                stage_worker.main()
+
+        # Five seconds of reading, then five seconds of copies: the waiting item no longer ends the turn.
+        self.assertEqual([c for c in calls if c[0] == 'reading'], [('reading', t, 'done') for t in range(100, 105)])
+        self.assertEqual([c[2] for c in calls if c[0] == 'copies'], ['intake_pending', 'done', 'retry', 'done', 'done'])
 
     def test_allowlist_pilot_keeps_one_entry_per_poll(self) -> None:
         now = 100
@@ -84,7 +134,7 @@ class ReadingCadenceTests(unittest.TestCase):
 
         def copies_step(**_: object) -> str:
             calls.append(('copies', now))
-            return 'done'
+            return 'idle'
 
         def wait(_: float) -> None:
             nonlocal now

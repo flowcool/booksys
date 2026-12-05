@@ -240,19 +240,28 @@ def main() -> None:
                 for actor in actors:
                     if next_check.get(actor.queue, 0) > time.monotonic():
                         continue
-                    stamp = datetime.now(timezone.utc)
-                    with deadline(TIMEOUTS[actor.queue]):
-                        if actor.queue == 'collection':
-                            from booksys_core.scheduler import ScheduledCalls
-                            try:
-                                ScheduledCalls(args.collector, runtime.native.browser).recover_cleanup()
-                            except (CollectionError, LibraryError, OSError) as exc:
-                                emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded', **exception_details(exc))
-                        outcome = actor.step(now=stamp)  # Run one synchronous step per stage worker; independent stages may proceed in parallel.
-                    if outcome == 'nas_unavailable':
-                        next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
-                    elif outcome == 'idle':
-                        next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
+                    # A reading pass can hold the loop for reading_pass_seconds. Give the copies stage the same
+                    # budget: with one step per pass, one waiting item (oldest ready_at, 30 s backoff) took every
+                    # claim and starved the copies queue (2026-12-05, 798 ready, 0 done for 3 h).
+                    actor_until = time.monotonic() + (reading_pass_seconds if reading_enabled else 0)
+                    while True:
+                        stamp = datetime.now(timezone.utc)
+                        with deadline(TIMEOUTS[actor.queue]):
+                            if actor.queue == 'collection':
+                                from booksys_core.scheduler import ScheduledCalls
+                                try:
+                                    ScheduledCalls(args.collector, runtime.native.browser).recover_cleanup()
+                                except (CollectionError, LibraryError, OSError) as exc:
+                                    emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded', **exception_details(exc))
+                            outcome = actor.step(now=stamp)  # Run one synchronous step per stage worker; independent stages may proceed in parallel.
+                        if outcome == 'nas_unavailable':
+                            next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
+                            break
+                        if outcome == 'idle':
+                            next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
+                            break
+                        if stop.is_set() or time.monotonic() >= actor_until:
+                            break
                 if isinstance(reading, ReadingContinuous) and time.monotonic() >= retirement_at:
                     try:
                         with deadline(RETIRE_SECONDS):
