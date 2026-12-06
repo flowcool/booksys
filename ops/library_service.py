@@ -38,7 +38,7 @@ def main() -> None:
         verify_activation(args.root)
         os.environ['BOOKSYS_ADMISSION_STATE'] = str(args.root / 'state')
     from library.launcher import verify_startup
-    verify_startup(args.root / 'state')
+    verify_startup(args.root / 'state', audit=True)
     stop = threading.Event()
     from library.api import PublicAPI
     from library.http_runtime import HTTPRuntime

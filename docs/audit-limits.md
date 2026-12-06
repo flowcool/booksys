@@ -14,6 +14,9 @@ deadline, default 120 seconds.
 Cookies stay in `Byparr.session` in memory. No cookie persistence is implemented.
 See [operations](operations.md) for configuration and rollback.
 
+The discovery startup check reads authority and schema metadata. The first
+discovery pass reads catalogue records as part of normal processing.
+
 ## Bundle size policy
 
 The approved source-set and expanded-total ceilings are each 10 GB

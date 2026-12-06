@@ -235,6 +235,10 @@ transaction instead of a psql command.
 
 ## Operational schema 2 conversion
 
+Stage workers and the library CLI verify the PostgreSQL authority and schema at
+startup without a full catalogue scan. The library controller and the standalone
+package retirement and mirror routing tools still run the full catalogue audit.
+
 Schema 2 stores operational scalars and queried collections in typed columns
 and keyed relations. Existing raw payloads, journals, source evidence, hashes
 and file references remain intact. Exact raw values still fence completions.

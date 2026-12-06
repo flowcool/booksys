@@ -2,14 +2,28 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from library.catalog import empty, LibraryError
+from library.launcher import verify_startup
 from postgres_fixture import create_store
-from library.store import Store, Change
+from library.store import RELATIONS, TABLES
 
 
 class StoreTests(unittest.TestCase):
+    def test_startup_verifies_schema_without_reading_catalogue_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            store = create_store(self, directory, empty())
+            with store._database.connection(write=True) as db:
+                tables = ', '.join((*TABLES, *RELATIONS))
+                db.execute(f'LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE')
+                verify_startup(directory)
+
+            with store._database.connection(write=True) as db:
+                db.execute('UPDATE meta SET schema_version=1 WHERE singleton=1')
+            with self.assertRaisesRegex(LibraryError, 'Catalogue authority or schema mismatch'):
+                verify_startup(directory)
+
     def test_audit_rejects_broken_relation_index(self):
         with tempfile.TemporaryDirectory() as folder:
             state = empty()
