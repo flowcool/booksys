@@ -86,8 +86,9 @@ The running implementation is not evidence that this accepted change is delivere
     `Number` from file evidence. Two titles or two issue numbers keep the asset in
     review. Removal of a title from the list returns its assets to the normal
     identification queue. A later periodical source needs a new decision.
-    For files from BD_X18, add BD Penthouse Comix, La Poudre aux Rêves and
-    L’Immanquable Hors-série to the closed list. Require the title and one
+    For files from an adult Telegram scope, add BD Penthouse Comix,
+    La Poudre aux Rêves and L’Immanquable Hors-série to the closed list.
+    Require the title and one
     issue number. Require a date or ISSN. Use evidence bound to the file.
     Require a special-issue marker for L’Immanquable Hors-série.
     Keep conflicting or missing evidence in
@@ -155,7 +156,8 @@ The running implementation is not evidence that this accepted change is delivere
     A printed series or title line from the first two pages may supply a search
     query. Use these queries only to find candidates. Apply the existing exact
     concordance, printed title with creator, R3, cover confirmation and printed
-    ISBN rules. A BnF result alone never identifies a `BD_X18` asset.
+    ISBN rules. A BnF result alone never identifies an asset from an adult
+    Telegram scope.
     Keep the asset in review if valid ISBNs point to different works.
     A failed or unavailable reader never blocks metadata.
     Write only confirmed derived fields to ComicInfo. A method version change
@@ -167,7 +169,8 @@ The running implementation is not evidence that this accepted change is delivere
     Keep unresolved US comics in review. Different runs can reuse the same
     issue number. Continue album identification under the existing rules.
     Confirm the series with a reading of the printed page and a concordant
-    catalogue record. A BnF result alone never qualifies a `BD_X18` asset.
+    catalogue record. A BnF result alone never qualifies an asset from an
+    adult Telegram scope.
     Use at least one of these checks to prove the volume:
     - Two distinct pages of the asset show the same volume number.
     - The number from the qualified original filename parser agrees with the
@@ -222,8 +225,9 @@ The running implementation is not evidence that this accepted change is delivere
     when its input digest matches. Record the query with the candidates.
     Apply the same work and edition checks to every candidate.
 24. Private adult units (Florent, 2026-12-05). Use the private status for
-    chapters, extracts and image compilations from BD_X18. Record `chapter` or
-    `extract`. A clear marker, or the page-count proof below, is required.
+    chapters, extracts and image compilations from an adult Telegram scope.
+    Record `chapter` or `extract`. Require a clear marker or the page-count
+    proof below.
     Read the marker on a file label or an opening page.
     The page count can prove an extract when it is at most 40% of the count
     of the exact album named by the file. Require at least 40 pages in the
@@ -273,7 +277,9 @@ Classify a reading copy as adult when one of these signals applies
 (Florent, 2026-12-05).
 
 - The accepted family is `BD_X18`.
-- A linked Telegram receipt has the `BD_X18` archive path and scope identity.
+- A linked Telegram receipt agrees with the path and identity of an adult
+  Telegram scope. The adult scopes are `BD_X18`, `Hentais_Scans_World` and
+  `BD_Adults` (Florent, 2026-12-06, infra-qq5e0).
 - The accepted Bedetheque classification has a positive adult assertion or an
   explicit genre in this list. Use `Adulte`, `Adultes`, `Adult`, `Érotique`,
   `Érotisme`, `Erotic`, `Erotica`, `Pornographique` or `Hentai`. Ignore case and
@@ -376,8 +382,9 @@ backup or production preparation is required for this lab.
 - Read back the stored label, text, codes, page references and their provenance
   by asset hash and method version. ComicInfo contains only confirmed derived
   fields from this evidence.
-- Printed lines only find candidates. A BnF result alone cannot identify
-  `BD_X18`. Valid ISBNs for different works keep the asset in review.
+- Printed lines only find candidates. A BnF result alone cannot identify an
+  asset from an adult Telegram scope. Valid ISBNs for different works keep
+  the asset in review.
 - A method version change makes unresolved assets due under rule 11 and keeps
   accepted identities.
 - Before activation, pass G1 for decision 18. Visually check 30 randomly

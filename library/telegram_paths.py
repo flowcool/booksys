@@ -13,7 +13,15 @@ SCOPES: dict[str, tuple[int, int | None]] = {
     "webtoons-vf": (1288796629, None),
     "BD_FrBe": (1477882596, None),
     "BD_Mangas": (1257288346, None),
+    "Hentais_Scans_World": (1645254779, None),
+    "N_art_BD_FR": (1715660604, None),
+    "N_art_BD_FRBE": (1774120183, None),
+    "N_art_Comics": (1886294090, None),
+    "N_art_BDP": (2001072465, None),
+    "N_art_Mangas": (2203574051, None),
+    "BD_Adults": (2379919217, None),
 }
+ADULT_SCOPES = ("BD_X18", "Hentais_Scans_World", "BD_Adults")
 FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 
 

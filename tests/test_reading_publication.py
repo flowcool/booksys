@@ -193,9 +193,17 @@ class ReadingPublicationTests(unittest.TestCase):
         path = 'telegram-archive/BD_X18/1_Book.cbz'
         telegram: dict[str, object] = {'source': 'external:' + path, 'path': path,
                                       'telegram': {'channel': 1235693416, 'topic': None}}
+        hentai_path = 'telegram-archive/Hentais_Scans_World/1_Book.cbz'
+        hentai_receipt = {'channel': 1645254779, 'topic': None, 'message': 1}
+        legacy_path = 'booksys/telegram/1645254779_1/Book.cbz'
         genre = {'source': 'bedetheque', 'url': 'reference', 'field': 'genres', 'value': ['Érotique']}
         cases: tuple[tuple[dict[str, object], dict[str, object], str], ...] = (
             (telegram, {}, 'adult/Series/Series v01.cbz'),
+            ({'source': 'external:' + hentai_path, 'path': hentai_path,
+              'telegram': hentai_receipt}, {}, 'adult/Series/Series v01.cbz'),
+            ({'source': 'external:' + legacy_path, 'path': legacy_path,
+              'telegram': hentai_receipt}, {}, 'adult/Series/Series v01.cbz'),
+            ({**telegram, 'telegram': hentai_receipt}, {}, 'comics/Series/Series #001.cbz'),
             ({**telegram, 'telegram': {'channel': 1219883119, 'topic': 96714}}, {},
              'comics/Series/Series #001.cbz'),
             ({}, {'provenance': [genre]}, 'adult/Series/Series v01.cbz'),
