@@ -25,6 +25,7 @@ RUN printf 'deb http://deb.debian.org/debian trixie non-free\n' > /etc/apt/sourc
     && rm -rf /var/lib/apt/lists/*
 RUN /opt/python/bin/python3.14 -m pip uninstall --break-system-packages -y pip && python -m pip uninstall -y pip
 RUN /app/.venv/bin/python -c 'import psycopg,sys; from psycopg import pq; assert pq.__impl__ == "c" and sys.version_info[:2] == (3,14) and psycopg.__version__ == "3.3.8"'
+RUN /app/.venv/bin/python -c 'from yaml import CSafeLoader'
 COPY booksys.py pipeline.py fiches.py mirrors.py mirror_routing.py retirement_history.py ./
 COPY booksys_core ./booksys_core
 COPY library ./library
