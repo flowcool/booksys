@@ -35,6 +35,8 @@ Compose defines the application, database, downloader and browser boundaries.
 | tools (opt-in) | Explicit operator CLI and recovery commands | Starts only on request |
 
 Images contain application code and dependencies.
+Stage workers and the library CLI check PostgreSQL authority and schema at
+startup. The library controller also runs a full catalogue audit.
 Historical SQLite/YAML files remain evidence. Runtime does not fall back to them.
 External files retain media and immutable proof.
 Reconcile uncertain operations before dependent effects.

@@ -84,8 +84,7 @@ def main() -> None:
     activation = verify_activation(args.root)
     from library.runtime import lab_preflight
     lab_preflight(args.reception, args.root/'library', args.root/'state', (args.collector, args.credentials))
-    # The audit reads every table in full (72 MB of assets): one role does it, not the seven that restart together.
-    verify_startup(args.root/'state', audit=args.queue == 'discovery')
+    verify_startup(args.root/'state')
     os.environ['BOOKSYS_ADMISSION_STATE'] = str(args.root/'state')
     # Read existing authorities. Constructors must not create a fresh allowance.
     verify_budgets(args.root/'state')
