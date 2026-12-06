@@ -298,11 +298,21 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     series = series if isinstance(series, str) else ''
     integral = fields.get('integral')
     if status == 'periodical':
-        from library.periodicals import PERIODICAL_TITLES
+        from library.periodicals import ADULT_TITLES, PERIODICAL_TITLES
 
+        adult_periodical = series in ADULT_TITLES.values()
         if (work.get('reason_code') != 'periodical_file_evidence'
-                or series not in PERIODICAL_TITLES.values() or set(proof) - {'reference', 'month'}):
+                or not (adult_periodical or series in PERIODICAL_TITLES.values())
+                or set(proof) - {'reference', 'month'}):
             raise LibraryError('Periodical requires qualified file evidence')
+        if adult_periodical:
+            qualified = work.get('periodical_qualification') or {}
+            month = qualified.get('month')
+            if (not (month or qualified.get('issn')) or
+                    (month and proof.get('month') not in (None, month))):
+                raise LibraryError('Adult periodical requires a qualified date or ISSN')
+            if month:
+                proof = {**proof, 'month': month}
         family = 'Periodical'
     elif family not in COMIC_FAMILIES:
         raise ReadingFamilyUnconfirmed(UNCONFIRMED_FAMILY_OR_QUALIFIERS)

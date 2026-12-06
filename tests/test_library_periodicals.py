@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -32,7 +33,103 @@ class NoProviders:
         raise AssertionError(f'Unexpected provider access: {name}')
 
 
+def adult_issue(label, embedded):
+    store = Snapshot(embedded)
+    store.state['assets'][KEY]['origins'] = ['adult']
+    path = 'telegram-archive/BD_X18/' + label
+    store.state['origins']['adult'] = {'sha256': KEY, 'path': path, 'source': 'external:' + path,
+                                       'telegram': {'channel': 1235693416, 'topic': None, 'original_name': label}}
+    return store
+
+
 class PeriodicalTests(unittest.TestCase):
+    def test_adult_periodical_respects_embedded_issue_and_special_marker(self):
+        cases = (
+            ("L'Immanquable - HS03 - Juillet 2021.cbz", {'Series': 'L’Immanquable Hors-série'}, 'periodical'),
+            ("L'Immanquable - N_03 - Juillet 2021.cbz", {'Series': 'L’Immanquable Hors-série'}, 'review'),
+            ('Penthouse BD - N_15 - Mars 1997.cbz', {'Number': '16'}, 'review'),
+        )
+        for label, embedded, status in cases:
+            with self.subTest(label=label, embedded=embedded):
+                store = adult_issue(label, embedded)
+
+                state = prepare_enrichment(store, KEY, NoProviders(), [])
+
+                self.assertEqual(state['assets'][KEY]['work_result']['status'], status)
+
+    def test_explicit_album_reference_keeps_adult_periodical(self):
+        label = 'Penthouse BD - N_15 - Mars 1997.cbz'
+        store = adult_issue(label, {})
+
+        state = prepare_enrichment(store, KEY, NoProviders(), [('openlibrary', 'OL123M')])
+
+        result = state['assets'][KEY]['work_result']
+        self.assertEqual(result['status'], 'periodical')
+        self.assertEqual(result['work'], {'series': 'BD Penthouse Comix', 'number': '15'})
+
+    @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
+    def test_adult_periodical_requires_issue_and_date_or_bound_issn(self):
+        from unittest.mock import Mock
+
+        from library.readers import sha256
+        from library.reading import describe_asset, ReadingPublisher
+
+        cases = (
+            ('Penthouse BD - N_15 - Mars 1997@BD_fr.cbz', {}, '',
+             'BD Penthouse Comix', '15', '1997-03'),
+            ('110 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
+             {'series': 'La Poudre aux Rêves', 'volume_number': '110', 'confidence': .98},
+             'ISBN 1579-931X', 'La Poudre aux Rêves', '110', ''),
+            ('110 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
+             {'series': 'La Poudre aux Rêves', 'volume_number': '110', 'confidence': .98},
+             '', '', '', ''),
+            ('109 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
+             {'series': 'La Poudre aux Rêves', 'volume_number': '110', 'confidence': .98},
+             'ISBN 1579-931X', '', '', ''),
+            ("L'Immanquable - HS03 - Juillet 2021.cbz", {}, '',
+             'L’Immanquable Hors-série', '3', '2021-07'),
+            ("L'Immanquable - N_03 - Juillet 2021.cbz", {}, '', '', '', ''),
+        )
+        for label, fields, printed, title, issue, month in cases:
+            with self.subTest(label=label, fields=fields, printed=printed):
+                store = Snapshot({})
+                asset = store.state['assets'][KEY]
+                asset['origins'] = ['adult']
+                path = ('booksys/telegram/1235693416_1/' + label if label.startswith('Penthouse')
+                        else 'telegram-archive/BD_X18/1_' + label)
+                origin = {'sha256': KEY, 'path': path, 'source': 'external:' + path,
+                          'telegram': {'channel': 1235693416, 'topic': None, 'message': 1, 'original_name': label}}
+                store.state['origins']['adult'] = origin
+                asset['printed'] = {'asset': KEY, 'status': 'ok', 'pages': [
+                    {'page': 1, 'fields': fields, 'text': printed}]}
+                state = prepare_enrichment(store, KEY, NoProviders(), [])
+                asset = state['assets'][KEY]
+                result = asset['work_result']
+                if not title:
+                    self.assertEqual(result['reason_code'], 'periodical_issue_uncertain')
+                    continue
+                self.assertEqual(result['work'], {'series': title, 'number': issue})
+                catalog = Mock()
+                catalog.backend.return_value.get_many.return_value = {'adult': origin}
+                book = describe_asset(catalog, KEY, asset, allow_integrals=False, proofs={})
+                name = book.naming()
+                self.assertTrue(name.is_adult)
+                self.assertEqual(name.month, month)
+                self.assertTrue(name.target().startswith('periodicals/' + title + '/'))
+                with TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    reading = root / 'reading'
+                    reading.mkdir(mode=0o755)
+                    private_copy = root / 'original.cbz'
+                    with ZipFile(private_copy, 'w') as archive:
+                        archive.writestr('001.png', b'page')
+                    book = replace(book, source=private_copy, sha256=sha256(private_copy))
+                    publisher = ReadingPublisher(reading, root, check_mount=lambda: None)
+                    self.assertEqual(publisher.publish(book, name.target()), 'published')
+                    with ZipFile(reading / name.target()) as archive:
+                        xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))
+                    self.assertEqual(xml.findtext('AgeRating'), 'Adults Only 18+')
+
     def test_periodical_uses_file_fields_and_separate_publication(self):
         store = Snapshot({'Series': 'Fluide Glacial', 'Number': '006', 'Title': 'An album'})
         state = prepare_enrichment(store, KEY, NoProviders(), [])

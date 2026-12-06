@@ -64,7 +64,7 @@ class ReadingName:
         root = FAMILY_ROOTS.get(self.family)
         if root is None:
             raise LibraryError('Reading family is unconfirmed')
-        if self.is_adult:
+        if self.is_adult and self.family != 'Periodical':
             root = ADULT_ROOT
         if self.kind == 'one-shot':
             if self.family == 'Periodical' or self.series or self.year or self.volume or self.issue or self.chapter or self.month:

@@ -226,26 +226,37 @@ def _retryable(status: int) -> bool:
     return status in (0, 401, 403, 429) or 500 <= status <= 599
 
 
+def label_hint_inputs(labels: list[str]) -> list[str]:
+    return [label[:256] for label in labels[:3] if label[:256].isprintable()]
+
+
+def stored_label_hint(asset: dict[str, Any], labels: list[str]) -> dict[str, Any]:
+    inputs = label_hint_inputs(labels)
+    hint = asset.get('label_hint') or {}
+    if (inputs and hint.get('method') == LABEL_HINT_METHOD
+            and hint.get('labels_digest') == digest(inputs)):
+        return dict(hint)
+    return {}
+
+
 def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path, *,
                        before_request: Callable[[], None] | None = None) -> list[str]:
     key = configured_key()
     if not key:
         return []
-    labels = [label[:256] for label in labels[:3] if label[:256].isprintable()]
-    if not labels:
+    inputs = label_hint_inputs(labels)
+    if not inputs:
         return []
-    labels_digest = digest(labels)
-    hint = asset.get('label_hint', {})
-    same_input = hint.get('method') == LABEL_HINT_METHOD and hint.get('labels_digest') == labels_digest
-    if not same_input or (hint.get('fields') is None and not hint.get('final')):
+    hint = stored_label_hint(asset, labels)
+    if not hint or (hint.get('fields') is None and not hint.get('final')):
         reader = VisionReader(directory, key=key, transport=request, before_request=before_request)
-        fields, calls = reader.read_labels(labels)
+        fields, calls = reader.read_labels(inputs)
         if not calls:
             return []
         # A transport failure stays in usage history and the next metadata cycle retries it.
         # A reply the labels cannot change (400, 404, 422, a rejected 200, ...) is final for this labels digest.
-        previous_calls = hint.get('calls', []) if same_input else []
-        hint = {'method': LABEL_HINT_METHOD, 'labels_digest': labels_digest, 'model': reader.model,
+        previous_calls = hint.get('calls', [])
+        hint = {'method': LABEL_HINT_METHOD, 'labels_digest': digest(inputs), 'model': reader.model,
                 'calls': [*previous_calls, *calls][-5:]}
         if fields is not None:
             hint['fields'] = fields

@@ -8,7 +8,7 @@ from typing import Any, BinaryIO
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
-from library.primitives import LibraryError
+from library.primitives import LibraryError, telegram_origin_folder
 from library.readers import MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES, MAX_EXPANDED
 from library.telegram_paths import ARCHIVE_PREFIX, SCOPES
 from library.work_identity import normalized
@@ -39,10 +39,15 @@ def adult_origin(origins: dict[str, dict[str, Any]]) -> bool:
     prefix = ARCHIVE_PREFIX + scope + '/'
     for origin in origins.values():
         path, receipt = origin.get('path'), origin.get('telegram')
-        if (isinstance(path, str) and path.startswith(prefix) and origin.get('source') == 'external:' + path
+        if (isinstance(path, str) and origin.get('source') == 'external:' + path
                 and isinstance(receipt, dict) and 'topic' in receipt
                 and (receipt.get('channel'), receipt['topic']) == SCOPES[scope]):
-            return True
+            if path.startswith(prefix):
+                return True
+            message = receipt.get('message')
+            if (type(message) is int and message > 0
+                    and path.startswith(str(telegram_origin_folder(receipt['channel'], message)) + '/')):
+                return True
     return False
 
 
