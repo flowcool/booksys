@@ -278,8 +278,8 @@ Classify a reading copy as adult when one of these signals applies
 
 - The accepted family is `BD_X18`.
 - A linked Telegram receipt agrees with the path and identity of an adult
-  Telegram scope. The adult scopes are `BD_X18` and `Hentais_Scans_World`
-  (Florent, 2026-12-06).
+  Telegram scope. The adult scopes are `BD_X18`, `Hentais_Scans_World` and
+  `BD_Adults` (Florent, 2026-12-06, infra-qq5e0).
 - The accepted Bedetheque classification has a positive adult assertion or an
   explicit genre in this list. Use `Adulte`, `Adultes`, `Adult`, `Érotique`,
   `Érotisme`, `Erotic`, `Erotica`, `Pornographique` or `Hentai`. Ignore case and
