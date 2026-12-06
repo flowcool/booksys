@@ -40,7 +40,8 @@ class TelegramPullTests(unittest.TestCase):
 
     def row(self, scope="BD_X18", message=9100, *, name="Album.cbz", data=b"comics"):
         peer, topic = {"BD_X18": (1235693416, None), "bd_fr": (1219883119, 96714),
-                       "webtoons-vf": (1288796629, None)}[scope]
+                       "webtoons-vf": (1288796629, None), "BD_FrBe": (1477882596, None),
+                       "BD_Mangas": (1257288346, None)}[scope]
         prefix = f"{peer}_{message}" if scope == "webtoons-vf" else str(message)
         return {"schema": 1, "peer": peer, "topic": topic, "message": message,
                 "path": f"{scope}/{prefix}_{name}", "original_name": name, "size": len(data),
@@ -69,6 +70,22 @@ class TelegramPullTests(unittest.TestCase):
         self.assertIsNotNone(self.catalog.get("origins", second))
         with self.catalog.backend()._database.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM work_items WHERE stage=\x27intake\x27").fetchone()[0], 3)
+
+    def test_franco_belgian_and_manga_channels_register_origins_that_are_not_adult(self):
+        from library.reading_adult import adult_origin
+        from library.telegram_pull import TelegramPull
+        with patch.dict(os.environ, {"BOOKSYS_TELEGRAM_PULL": "1",
+                                     "BOOKSYS_TELEGRAM_SCOPES": "BD_X18,bd_fr,BD_FrBe,BD_Mangas"}):
+            self.assertEqual(TelegramPull.configured(self.catalog).scopes,
+                             ("BD_X18", "bd_fr", "BD_FrBe", "BD_Mangas"))
+        for scope, peer in (("BD_FrBe", 1477882596), ("BD_Mangas", 1257288346)):
+            self.head(scope)
+            self.page(scope, 1, self.row(scope, message=54513))
+            TelegramPull(self.catalog, (scope,), root=self.feed).poll(now=self.now)
+            origin_id = telegram_origin_id(peer, 54513)
+            origin = self.catalog.get("origins", origin_id)
+            self.assertEqual(origin["path"], f"telegram-archive/{scope}/54513_Album.cbz")
+            self.assertFalse(adult_origin({origin_id: origin}))
 
     def test_generic_archives_retry_the_saved_page_and_use_normal_intake(self):
         from io import BytesIO

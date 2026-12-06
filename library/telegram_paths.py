@@ -11,6 +11,8 @@ SCOPES: dict[str, tuple[int, int | None]] = {
     "BD_X18": (1235693416, None),
     "bd_fr": (1219883119, 96714),
     "webtoons-vf": (1288796629, None),
+    "BD_FrBe": (1477882596, None),
+    "BD_Mangas": (1257288346, None),
 }
 FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 

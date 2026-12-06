@@ -39,7 +39,7 @@ def main() -> int:
     parser.add_argument('--rollback', action='store_true')
     args = parser.parse_args()
     from library.launcher import verify_startup
-    verify_startup(args.library_state)
+    verify_startup(args.library_state, audit=True)
     client = Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key'])
     from library.operational_state import CollectorState,NativeHistory
     records = CollectorState(args.captured.parent).captured()['items']
