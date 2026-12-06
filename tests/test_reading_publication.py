@@ -66,6 +66,8 @@ class ReadingPublicationTests(unittest.TestCase):
         from unittest.mock import Mock, patch
         from zipfile import ZipFile
 
+        import yaml
+
         from library.reading_relocation import ReadingRelocation
 
         with ZipFile(self.source, 'w') as archive:
@@ -112,6 +114,10 @@ class ReadingPublicationTests(unittest.TestCase):
             self.assertIn(b'<Genre>Fantasy</Genre>', archive.read('ComicInfo.xml'))
         self.assertEqual(self.publisher.locations()[book.issue_key][0], new.relative_to(self.root).as_posix())
         self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
+        naming_journal = naming.journal.read_bytes()
+        with patch.object(yaml, 'load', wraps=yaml.load) as load:
+            self.assertEqual(self.publisher.publish(book, None), 'already_published')
+        self.assertEqual(sum(call.args[0] == naming_journal for call in load.call_args_list), 1)
         next_book = replace(book, asset='b' * 64, issue='2')
         self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - Title.cbz')
         self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
@@ -271,8 +277,10 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
         original_link = os.link
 
-        def stop_after_link(*args: object, **kwargs: object) -> None:
-            original_link(*args, **kwargs)
+        def stop_after_link(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
+            with self.assertRaisesRegex(LibraryLockBusy, 'Another library operation is active'):
+                self.publisher.publish(qualified, None)
+            original_link(source, destination, follow_symlinks=follow_symlinks)
             raise RuntimeError('interrupted after link')
 
         with patch('library.reading_relocation.os.link', side_effect=stop_after_link):
@@ -598,6 +606,78 @@ class ReadingPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'Invalid reading publication journal'):
             self.publisher.publish(update, target)
         self.assertEqual((self.root / target).read_bytes(), b'first')
+
+    def test_locked_publication_parses_unchanged_name_intent_once(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        import yaml
+
+        from library.primitives import atomic_yaml
+        from library.reading_names import ReadingName
+
+        book = replace(self.candidate(family='Comics', series='Batman'),
+                       name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
+        self.assertNotEqual(book.issue_key, book.legacy_issue_key)
+        self.publisher.private.mkdir(mode=0o700)
+        atomic_yaml(self.publisher.names, {'schema': 1, 'keys': {book.issue_key: book.legacy_issue_key}})
+        original = self.publisher.names.read_bytes()
+        with patch.object(yaml, 'load', wraps=yaml.load) as load:
+            self.assertEqual(self.publisher.publish(book, None), 'published')
+        self.assertEqual(sum(call.args[0] == original for call in load.call_args_list), 1)
+        self.assertEqual(self.publisher.names.read_bytes(), original)
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], book.sha256)
+
+    def test_locked_publication_rechecks_atomically_replaced_name_intent(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from library.primitives import atomic_yaml
+        from library.reading_names import ReadingName
+
+        book = replace(self.candidate(family='Comics', series='Batman'),
+                       name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
+        names = self.publisher.names
+        self.publisher.private.mkdir(mode=0o700)
+        atomic_yaml(names, {'schema': 1, 'keys': {book.issue_key: book.legacy_issue_key}})
+        before = names.stat()
+        target = self.publisher.target(book)
+
+        def replace_intent(*args: object) -> str:
+            atomic_yaml(names, {'schema': 1, 'keys': {book.issue_key: 'f' * 64 + ':' + 'e' * 64}})
+            os.utime(names, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(names.stat().st_size, before.st_size)
+            return target
+
+        with patch.object(self.publisher, 'choose_target', side_effect=replace_intent):
+            with self.assertRaisesRegex(LibraryError, 'differs from the recorded intent'):
+                self.publisher.publish(book, None)
+        self.assertEqual(self.publisher.records(), {})
+        self.assertFalse((self.root / target).exists())
+
+    def test_reading_yaml_keeps_safe_loader_semantics(self) -> None:
+        from unittest.mock import patch
+
+        import yaml
+
+        self.publisher.private.mkdir(mode=0o700)
+        self.publisher.journal.touch(mode=0o600)
+        for raw in ('schema: 0\nschema: !!int 1\nissues: {}\n',
+                    'schema: 1\nissues: !!map {}\n'):
+            with self.subTest(raw=raw):
+                self.publisher.journal.write_text(raw)
+                self.assertEqual(self.publisher.records(), {})
+                with patch.object(yaml, 'CSafeLoader', None, create=True):
+                    self.assertEqual(self.publisher.records(), {})
+        for raw in ('schema: 1\nissues: !unknown {}\n',
+                    'schema: 1\nissues: !!python/object:builtins.object {}\n',
+                    'schema: &a 1\nissues: &a {}\n',
+                    'schema:\t1\nissues: {}\n',
+                    'schema: 1\nissues: {}\n---\nissues: {}\n'):
+            with self.subTest(raw=raw):
+                self.publisher.journal.write_text(raw)
+                with self.assertRaisesRegex(LibraryError, 'Invalid reading publication journal'):
+                    self.publisher.records()
 
     def test_legacy_pending_replacement_proves_a_prior_publication(self) -> None:
         book = self.candidate()

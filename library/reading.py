@@ -12,8 +12,6 @@ import shutil
 import stat
 from typing import Any, Literal, TypedDict, cast
 
-import yaml
-
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
@@ -23,6 +21,7 @@ from library.operational_state import CopyOperations, ProviderCache
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reading_adult import adult_metadata, adult_origin, copy_adult
+from library.reading_journal import JournalCache, read_journal
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
 from library.work_enrichment import accepted_bedetheque_albums
@@ -439,12 +438,11 @@ class ReadingPublisher:
         if not self.journal.exists() and not self.journal.is_symlink():
             return {}
         self.check_file(self.journal)
-        with self.journal.open('rb') as stream:
-            raw = stream.read(MAX_READING_JOURNAL_BYTES + 1)
-        try:
-            value = yaml.safe_load(raw) if len(raw) <= MAX_READING_JOURNAL_BYTES else None
-        except (yaml.YAMLError, RecursionError) as exc:
-            raise LibraryError('Invalid reading publication journal') from exc
+        return read_journal(self.journal, MAX_READING_JOURNAL_BYTES,
+                            'Invalid reading publication journal', self._validate_records)
+
+    @staticmethod
+    def _validate_records(value: object) -> dict[str, Record]:
         if not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('issues'), dict):
             raise LibraryError('Invalid reading publication journal')
         records = value['issues']
@@ -460,17 +458,16 @@ class ReadingPublisher:
             target_path(record['target'])
         return cast(dict[str, Record], records)
 
-    def name_keys(self) -> dict[str, str]:
+    def name_keys(self, *, cache: JournalCache | None = None) -> dict[str, str]:
         if not self.names.exists() and not self.names.is_symlink():
             return {}
         self.directory(self.private)
         self.check_file(self.names)
-        with self.names.open('rb') as stream:
-            raw = stream.read(MAX_NAME_KEYS_BYTES + 1)
-        try:
-            value = yaml.safe_load(raw) if len(raw) <= MAX_NAME_KEYS_BYTES else None
-        except (yaml.YAMLError, RecursionError) as exc:
-            raise LibraryError('Invalid reading name key journal') from exc
+        return read_journal(self.names, MAX_NAME_KEYS_BYTES,
+                            'Invalid reading name key journal', self._validate_name_keys, cache)
+
+    @staticmethod
+    def _validate_name_keys(value: object) -> dict[str, str]:
         if (not isinstance(value, dict) or set(value) != {'schema', 'keys'} or value['schema'] != 1
                 or not isinstance(keys := value['keys'], dict)
                 or any(not isinstance(item, str) or not ISSUE_KEY.fullmatch(item)
@@ -478,9 +475,9 @@ class ReadingPublisher:
             raise LibraryError('Invalid reading name key journal')
         return cast(dict[str, str], keys)
 
-    def legacy_keys(self, records: dict[str, Record]) -> dict[str, str]:
+    def legacy_keys(self, records: dict[str, Record], *, cache: JournalCache | None = None) -> dict[str, str]:
         # A stopped attempt can leave an intent before its publication receipt.
-        return {key: legacy for key, legacy in self.name_keys().items() if key in records}
+        return {key: legacy for key, legacy in self.name_keys(cache=cache).items() if key in records}
 
     def check_file(self, path: Path) -> None:
         status = path.lstat()
@@ -526,10 +523,11 @@ class ReadingPublisher:
             raise LibraryError('Reading target conflicts with a prior publication')
         return relative
 
-    def locations(self, records: dict[str, Record] | None = None) -> dict[str, tuple[str, str]]:
+    def locations(self, records: dict[str, Record] | None = None, *,
+                  cache: JournalCache | None = None) -> dict[str, tuple[str, str]]:
         records = self.records() if records is None else records
-        return {**ReadingRelocation(self).locations(records),
-                **ReadingRelocation(self, adult=True).locations(records)}
+        return {**ReadingRelocation(self, cache=cache).locations(records),
+                **ReadingRelocation(self, adult=True, cache=cache).locations(records)}
 
     def target(self, book: Candidate) -> str:
         self.guard()
@@ -545,9 +543,11 @@ class ReadingPublisher:
     def publish(self, book: Candidate, expected_target: str | None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
+            # Start fresh under the lock. Reuse validation only for identical journal bytes.
+            cache: JournalCache = {}
             records = self.records()
-            locations = self.locations(records)
-            legacy_keys = self.legacy_keys(records)
+            locations = self.locations(records, cache=cache)
+            legacy_keys = self.legacy_keys(records, cache=cache)
             prior = named_reservation(records, book, locations, legacy_keys)
             if prior is not None:
                 return reservation_status(prior)
@@ -572,7 +572,7 @@ class ReadingPublisher:
 
             keys: dict[str, str] | None = None
             if book.issue_key != book.legacy_issue_key:
-                intents = self.name_keys()
+                intents = self.name_keys(cache=cache)
                 if intents.get(book.issue_key, book.legacy_issue_key) != book.legacy_issue_key:
                     raise LibraryError('Reading name key differs from the recorded intent')
                 keys = {key: legacy for key, legacy in intents.items() if key in records}
