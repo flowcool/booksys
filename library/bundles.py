@@ -33,7 +33,9 @@ def same_members(canonical: object, retained: list[dict[str, Any]]) -> bool:
     return sorted(canonical, key=by_name) == sorted(retained, key=by_name)
 
 
-def verify_directory(directory: Path, parent_hash: str) -> dict[str, Any]:
+def verify_directory(directory: Path, parent_hash: str, *,
+                     selected_member: str | None = None) -> dict[str, Any]:
+    """Check bundle provenance. The caller must hash a selected member before using it."""
     if directory.is_symlink() or any(path.is_symlink() for path in directory.parents):
         raise LibraryError('Symlink in retained bundle path')
     manifest = directory / 'manifest.yaml'
@@ -80,7 +82,7 @@ def verify_directory(directory: Path, parent_hash: str) -> dict[str, Any]:
         expected.add(name)
         path = directory / name
         info = fingerprint(path)
-        if info[2] != size or (info[3] > manifest_time and sha256(path) != item['sha256']):
+        if info[2] != size or (member != selected_member and info[3] > manifest_time and sha256(path) != item['sha256']):
             raise LibraryError('Retained bundle child changed')
     if not 1 <= comics <= 64 or total > MAX_TOTAL or value.get('expanded_size') != total:
         raise LibraryError('Retained bundle expansion or count limit')

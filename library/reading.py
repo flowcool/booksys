@@ -21,7 +21,7 @@ from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
-from library.readers import sha256
+from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
@@ -147,6 +147,7 @@ class Candidate:
     title: str
     integral: bool = False
     name: ReadingName | None = None
+    source_identity: FileIdentity | None = None
 
     def naming(self) -> ReadingName:
         if self.name is not None:
@@ -266,7 +267,9 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     artifact = admission['manifest'].get('book.cbz', '')
     if not HASH.fullmatch(artifact) or source.is_symlink() or not source.is_file():
         raise LibraryError('Committed reading CBZ is missing or invalid')
-    return replace(book, sha256=artifact, source=source)
+    identity = fingerprint(source)
+    recorded = admission.get('transformation', {}).get('installed_file_identity')
+    return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None)
 
 
 def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:
@@ -588,17 +591,24 @@ class ReadingPublisher:
             mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             try:
                 adult = book.naming().is_adult
-                if adult and sha256(book.source) != book.sha256:
-                    raise LibraryError('Committed admission CBZ digest changed')
-                with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
+                if any(path.is_symlink() for path in book.source.parents):
+                    raise LibraryError('Symlink in reading source path')
+                try:
+                    before = (verify_source_identity(book.source, book.sha256, book.source_identity)
+                              if adult else fingerprint(book.source))
+                except LibraryError as exc:
+                    raise LibraryError('Committed admission CBZ digest changed') from exc
+                with (os.fdopen(os.open(book.source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source,
+                      os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied):
                     if adult:
                         copy_adult(source, copied)
                     else:
                         shutil.copyfileobj(source, copied)
                     copied.flush()
                     os.fsync(copied.fileno())
+                installed_identity = fingerprint(temporary)
                 artifact = sha256(temporary)
-                if (sha256(book.source) if adult else artifact) != book.sha256:
+                if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
                     raise LibraryError('Committed admission CBZ digest changed')
                 records[book.issue_key]['sha256'] = artifact
             except Exception:
@@ -618,11 +628,17 @@ class ReadingPublisher:
             self.directory(target.parent.parent)
             self.directory(target.parent)
             check_effect()
+            if fingerprint(temporary) != installed_identity:
+                raise LibraryError('Reading CBZ changed before installation')
             try:
                 os.link(temporary, target)
             except FileExistsError as exc:
                 raise LibraryError('Unmanaged reading target already exists') from exc
             sync_dir(target.parent)
+            # Adding a hard link changes ctime. The installed name must keep the
+            # verified device, inode, size and mtime.
+            if fingerprint(target)[:4] != installed_identity[:4]:
+                raise LibraryError('Installed reading CBZ changed')
             records[book.issue_key]['pending'] = False
             self.save(records)
             self.clear_temporary(book)

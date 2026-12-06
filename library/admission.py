@@ -21,8 +21,8 @@ from library.operational_state import CopyOperations
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
 from library.publication import Capacity, Publisher, private_tree, publication_lock, rename_atomic, verify
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison
-from library.readers import sha256
-from library.transform import transform_archive
+from library.reader_inputs import FileIdentity, fingerprint
+from library.transform import build_archive, readback_archive
 from library.webtoons import series_key
 from library.work_identity import IDENTITY_FIELDS, normalized
 from library.xmlmetadata import (comicinfo_categories, effective_series, gtin_preserves_rating,
@@ -216,9 +216,10 @@ class AdmissionRecovery(Publisher):
         for length in range(1, len(target.parent.relative_to(self.root).parts) + 1):
             (self.root.joinpath(*target.parent.relative_to(self.root).parts[:length])).mkdir(mode=0o700, exist_ok=True)
 
-    def commit(self, operation: dict[str, Any], *, recover_stale: bool = False) -> None:
+    def commit(self, operation: dict[str, Any], *, recover_stale: bool = False,
+               verified_cbz: tuple[FileIdentity, str] | None = None) -> None:
         target = self.target_path(operation['target'])
-        verify(target, operation['manifest'])
+        verify(target, operation['manifest'], verified_cbz=verified_cbz)
         state = self.store.working_set('admit', {'assets': [operation['asset']]})
         current = state['assets'][operation['asset']].get('admission')
         if current and current['operation'] == operation['id']:
@@ -342,6 +343,7 @@ class AdmissionRecovery(Publisher):
             if current.get('operation') == op['id']:
                 self.verify_committed(target, {**op, 'operation': op['id']})
             return
+        verified_cbz = None
         if not target.exists() and op['phase'] in ('prepared', 'verified'):
             if op.get('conflict'):
                 try:
@@ -355,7 +357,12 @@ class AdmissionRecovery(Publisher):
                     self.transition(op, 'interrupted')
                     return
             stage = self.staging / op['id']
+            cbz = stage / 'book.cbz'
+            before = fingerprint(cbz)
             verify(stage, op['manifest'])
+            if fingerprint(cbz) != before:
+                raise LibraryError('Staged CBZ changed during recovery readback')
+            verified_cbz = before, op['manifest']['book.cbz']
             self.prepare_parent(target)
             private_tree(self.root)
             self.capacity.check(self.root, 0)
@@ -366,7 +373,7 @@ class AdmissionRecovery(Publisher):
                          and (status == 'classified' or (status == 'periodical' and bool(previous))
                               or (status == 'holding' and 'previous' in op and previous is None)))
         if target.exists():
-            self.commit(op, recover_stale=recover_stale)
+            self.commit(op, recover_stale=recover_stale, verified_cbz=verified_cbz)
         elif recover_stale:
             self._interrupt_published(op, target)
         elif op['phase'] == 'published':
@@ -429,9 +436,10 @@ class AdmissionPublisher(AdmissionRecovery):
             raise LibraryError('Runtime preflight must establish dedicated writer exclusivity')
         super().__init__(store, resolved_root, capacity=capacity, fault=fault, prepared=prepared)
 
-    def resolve_origin(self, state: dict[str, Any], asset_id: str) -> Path:
-        from library.origins import resolve_asset
-        return resolve_asset(self.store, self.reception, state, asset_id)
+    def resolve_origin(self, state: dict[str, Any], asset_id: str) -> tuple[Path, FileIdentity]:
+        from library.origins import resolve_verified_origin
+        _, path, identity = resolve_verified_origin(self.store, self.reception, state, asset_id)
+        return path, identity
 
     def load_operation(self, operation_id: str) -> dict[str, Any]:
         if not re.fullmatch('[0-9a-f]{32}', operation_id):
@@ -541,7 +549,7 @@ class AdmissionPublisher(AdmissionRecovery):
                     break
             compare = (not current or current['status'] == 'holding') and desired['status'] == 'classified'
             compare = compare and bool(identity(asset))
-            source = self.resolve_origin(state, key)
+            source, source_identity = self.resolve_origin(state, key)
             target = self.target_path(desired['target'])
             if target.exists():
                 raise LibraryError('Unmanaged admission target')
@@ -561,30 +569,34 @@ class AdmissionPublisher(AdmissionRecovery):
             converted = self.staging/(op['id']+'-transform')
             stage.mkdir(mode=0o700); converted.mkdir(mode=0o700)
             self.transition(op, 'transforming')
-            result = transform_archive(source, converted, xml, key,
+            result = build_archive(source, converted, xml, key, source_identity=source_identity,
                 check_capacity=lambda: self.check_capacity(op, len(fiche)))
             if ((asset['format'] != 'pdf' and result['page_manifest'] != asset.get('page_manifest'))
-                    or result['pages'] != asset['pages'] or sha256(source) != key):
-                raise LibraryError('Admission page readback or source hash changed')
+                    or result['pages'] != asset['pages']):
+                raise LibraryError('Admission pages differ from the intake proof')
+            cbz = stage / 'book.cbz'
+            rename_atomic(converted / 'book.cbz', cbz)
+            converted.rmdir()
+            installed_identity = readback_archive(cbz, result)
+            if fingerprint(source) != source_identity or any(p.is_symlink() for p in source.parents):
+                raise LibraryError('Admission source changed before publication')
+            verified_cbz = installed_identity, result['artifact_sha256']
+            result['installed_file_identity'] = list(installed_identity)
             op['transformation'] = result
             op['manifest']['book.cbz'] = result['artifact_sha256']
             if compare:
                 selected = self.select_reader_copy(state, op)
                 if selected is not None:
-                    (converted/'book.cbz').unlink()
-                    converted.rmdir()
+                    cbz.unlink()
                     stage.rmdir()
                     sync_dir(self.staging)
                     return selected
-            rename_atomic(converted/'book.cbz', stage/'book.cbz')
-            converted.rmdir()
-            op['manifest']['book.cbz'] = sha256(stage/'book.cbz')
             with (stage/'fiche.md').open('xb') as handle:
                 os.fchmod(handle.fileno(), 0o600)
                 handle.write(fiche); handle.flush(); os.fsync(handle.fileno())
             sync_dir(stage)
             self.transition(op, 'prepared')
-            verify(stage, op['manifest'])
+            verify(stage, op['manifest'], verified_cbz=verified_cbz)
             if op.get('conflict'):
                 self.store.verify_result(op['conflict'])
             elif self.store.revision != state['revision']:
@@ -593,8 +605,10 @@ class AdmissionPublisher(AdmissionRecovery):
             private_tree(self.root)
             self.capacity.check(self.root, 0)
             self.transition(op, 'verified')
+            if fingerprint(cbz) != installed_identity:
+                raise LibraryError('Staged CBZ changed before publication')
             rename_atomic(stage, target, private_root=self.root)
             self.fault('after_substitution', op)
             self.transition(op, 'published')
-            self.commit(op)
+            self.commit(op, verified_cbz=verified_cbz)
             return op

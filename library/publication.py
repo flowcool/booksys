@@ -17,7 +17,7 @@ from typing import Any
 from library.media_paths import writer_uid
 from library.catalog import Catalog
 from library.primitives import LibraryError, atomic_yaml, lock, sync_dir
-from library.readers import sha256
+from library.reader_inputs import FileIdentity, fingerprint, sha256
 
 
 _copy_root: ContextVar[Path | None] = ContextVar('publication_copy_root', default=None)
@@ -87,19 +87,26 @@ def rename_atomic(source: Path, target: Path, *, exchange: bool = False,
         sync_dir(target.parent)
 
 
-def manifest(path: Path) -> dict[str, str]:
+def manifest(path: Path, *, verified_cbz: tuple[FileIdentity, str] | None = None) -> dict[str, str]:
     if path.is_symlink() or not path.is_dir():
         raise LibraryError('Managed directory missing or symlink')
     output = {}
     for child in path.iterdir():
         if child.is_symlink() or not child.is_file():
             raise LibraryError('Unmanaged directory content')
-        output[child.name] = sha256(child)
+        if child.name == 'book.cbz' and verified_cbz is not None:
+            identity, checksum = verified_cbz
+            if fingerprint(child) != identity:
+                raise LibraryError('Managed file drift; preserve folder and investigate')
+            output[child.name] = checksum
+        else:
+            output[child.name] = sha256(child)
     return output
 
 
-def verify(path: Path, expected: dict[str, str]) -> None:
-    if manifest(path) != expected:
+def verify(path: Path, expected: dict[str, str], *,
+           verified_cbz: tuple[FileIdentity, str] | None = None) -> None:
+    if manifest(path, verified_cbz=verified_cbz) != expected:
         raise LibraryError('Managed file drift; preserve folder and investigate')
 
 

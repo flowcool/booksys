@@ -28,7 +28,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
     def test_publishes_adult_copy_with_rating_and_keeps_genre_and_receipt(self) -> None:
         from dataclasses import replace
-        from unittest.mock import Mock
+        from unittest.mock import Mock, patch
         from xml.etree import ElementTree
         from zipfile import ZipFile
 
@@ -46,7 +46,11 @@ class ReadingPublicationTests(unittest.TestCase):
             'family': 'BD_X18', 'series': 'Series', 'number': '1'}}}
         book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
         book = replace(book, source=self.source, sha256=original_hash)
-        self.assertEqual(self.publisher.publish(book, 'adult/Series/Series v01.cbz'), 'published')
+        with (patch('library.reader_inputs.sha256', wraps=sha256) as source_hash,
+              patch('library.reading.sha256', wraps=sha256) as installed_hash):
+            self.assertEqual(self.publisher.publish(book, 'adult/Series/Series v01.cbz'), 'published')
+        source_hash.assert_called_once_with(self.source)
+        installed_hash.assert_called_once_with(self.publisher.temporary(book))
         target = self.root / 'adult/Series/Series v01.cbz'
         with ZipFile(target) as archive:
             xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))

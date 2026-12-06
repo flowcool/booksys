@@ -11,7 +11,7 @@ from test_library_intake import SOURCE
 from test_library_readers import image_bytes
 
 
-def setup_library(root,test):
+def setup_library(root, test, *, pages=1):
     from unittest.mock import patch
     (root / 'work').mkdir(exist_ok=True)
     decoder = patch('library.decode.WORK_ROOT', str(root / 'work'))  # the runner has no /data/booksys/work
@@ -19,7 +19,9 @@ def setup_library(root,test):
     reception = root / 'reception'
     (reception / 'package').mkdir(parents=True)
     path = reception / 'package/album.cbz'
-    with zipfile.ZipFile(path, 'w') as archive: archive.writestr('001.png', image_bytes())
+    with zipfile.ZipFile(path, 'w') as archive:
+        for page in range(1, pages + 1):
+            archive.writestr(f'{page:03}.png', image_bytes())
     from tests.postgres_fixture import create_store
     from library.primitives import empty
     store = Catalog(root/'state',store=create_store(test,root/'state',empty()))
