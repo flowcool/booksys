@@ -19,7 +19,12 @@ from library.stage_tasks import StageTasks
 from library.work_items import Item, WorkItems, retry_delay
 
 # Poll unmet routing prerequisites hourly. Queue and intake evidence can change without a new submission revision.
-WAIT_BACKOFF = {'retirement_prerequisites': 600, 'native_package_unavailable': 300, 'routing_prerequisites': 3600}
+WAIT_BACKOFF = {
+    'intake_pending': 300,  # Origin validation can change without a new copies revision.
+    'retirement_prerequisites': 600,
+    'native_package_unavailable': 300,
+    'routing_prerequisites': 3600,
+}
 STAGE_OF = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
             'copies': 'publication', 'reading': 'publication', 'reading-retire': 'retirement', 'routing': 'downloads', 'retirement': 'retirement'}
 MAPPED = {'network_budget_wait': 'provider_wait', 'network_authority_unavailable': 'missing_dependency',
