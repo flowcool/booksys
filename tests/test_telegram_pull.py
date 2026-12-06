@@ -453,6 +453,7 @@ class TelegramPullTests(unittest.TestCase):
         oid = telegram_origin_id(1235693416, 9100)
 
         with (patch("library.telegram_intake.READER_POLICY", "single-comic-3"),
+              patch("library.intake.READER_POLICY", "single-comic-3"),
               patch("library.readers.READER_POLICY", "single-comic-3"),
               patch("library.readers.MAX_FILE", 1_073_741_824),
               patch("library.intake.MAX_FILE", 1_073_741_824)):
@@ -474,6 +475,67 @@ class TelegramPullTests(unittest.TestCase):
         self.assertEqual(origin["reader_policy"], READER_POLICY)
         self.assertEqual(origin["sha256"], row["sha256"])
         self.assertEqual(set(self.catalog.read()["assets"]), {row["sha256"]})
+
+    def test_discovery_reopens_only_stale_external_refusals_in_bounded_batches(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from library.readers import READER_POLICY
+        from library.stage_runtime import StageRuntime
+        from library.telegram_pull import TelegramPull
+        from test_library_readers import image_bytes
+
+        comic = BytesIO()
+        with ZipFile(comic, 'w') as archive:
+            archive.writestr('001.png', image_bytes())
+        source_root = self.root / 'archive'
+        rows = [self.row(message=message, data=comic.getvalue()) for message in range(9100, 9105)]
+        for row in rows:
+            source = source_root / row['path']
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(comic.getvalue())
+        self.head('BD_X18')
+        self.page('BD_X18', 1, *rows)
+        TelegramPull(self.catalog, ('BD_X18',), root=self.feed).poll(now=self.now)
+        legacy, decoder, rejected, current, untried = [telegram_origin_id(row['peer'], row['message']) for row in rows]
+        state = self.catalog.read()
+        for oid in (legacy, decoder, rejected, current):
+            state['origins'][oid].update(reason='Multipart ZIP', reader_policy='old-reader')
+        state['origins'][decoder].update(validation_policy=READER_POLICY, decoder_readiness='tools-missing')
+        state['origins'][rejected]['availability'] = 'rejected'
+        state['origins'][current].update(validation_policy=READER_POLICY, decoder_readiness='tools-ready')
+        self.catalog.save(state, expected=state['revision'])
+        backend = self.catalog.backend()
+        with backend._database.connection(write=True) as db:
+            db.execute("DELETE FROM work_items WHERE stage='intake' AND item=%s", ('external-' + legacy,))
+            db.execute("UPDATE work_items SET state='done' WHERE stage='intake'")
+
+        runtime = StageRuntime(self.root, self.root / 'downloads', self.root / 'collector',
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+        (self.root / 'work').mkdir()
+        with (patch('library.origins.ARCHIVE_ROOT', source_root),
+              patch('library.intake.EXTERNAL_ROOT', self.root / 'missing-originals'),
+              patch('library.intake.decoder_readiness', return_value='tools-ready'),
+              patch('library.decode.WORK_ROOT', str(self.root / 'work')),
+              patch('library.stage_runtime.require_nas'),
+              patch('library.native_stages.RuntimeObservation.queue', return_value=([], {})),
+              patch('library.native_stages.EXTERNAL_POLICY_REOPEN_BATCH', 2)):
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 2)
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 1)
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 0)
+            actor = runtime.actor('intake')
+            self.addCleanup(actor.work.close)
+            for _ in range(3):
+                actor.clock = None
+                self.assertEqual(actor.step(now=self.now), 'done')
+            self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 0)
+
+        state = self.catalog.read()
+        for oid in (legacy, decoder, rejected):
+            self.assertEqual(state['origins'][oid]['availability'], 'validated')
+            self.assertEqual(state['origins'][oid]['validation_policy'], READER_POLICY)
+            self.assertEqual(state['origins'][oid]['decoder_readiness'], 'tools-ready')
+        self.assertEqual(state['origins'][current]['reason'], 'Multipart ZIP')
+        self.assertNotIn('validation_policy', state['origins'][untried])
 
     def test_reconciles_commit_readback_and_resumes_partial_page(self):
         from library.operational_state import CollectorState

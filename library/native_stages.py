@@ -25,6 +25,7 @@ from library.operational_state import CollectorState,RuntimeObservation,Operatio
 # Discovery refreshes the snapshot about every minute, but a loaded host stretches that.
 
 _EXTERNAL_SCAN_AT = 0.0
+EXTERNAL_POLICY_REOPEN_BATCH = 100
 
 
 class NativeStages:
@@ -33,17 +34,22 @@ class NativeStages:
         self.catalog, self.reception, self.library, self.collector = catalog, reception, library, collector
         self.browser, self.client = browser, client
         self.snapshots = snapshots
-        self._telegram_size_refusals_checked = False
 
     def discover_intake(self, tasks: StageTasks, *, now: datetime) -> int:
         if self.snapshots is None:
             raise LibraryError('Intake requires validated queue snapshots')
-        count = 0
-        if not self._telegram_size_refusals_checked:
-            from library.telegram_intake import retry_size_refusals
-            count = retry_size_refusals(self.catalog, tasks, now=now)
-            self._telegram_size_refusals_checked = True
-        database = self.catalog.backend()._database
+        from library.intake import EXTERNAL_ROOT, decoder_readiness, external_origins
+        from library.readers import READER_POLICY
+
+        backend = self.catalog.backend()
+        readiness = decoder_readiness()
+        policy_revision = digest({'reader': READER_POLICY, 'decoder_readiness': readiness})
+        reopens = backend.external_intake_reopens(reader_policy=READER_POLICY, decoder_readiness=readiness,
+                                                 input_revision=policy_revision, limit=EXTERNAL_POLICY_REOPEN_BATCH)
+        for oid in reopens:
+            tasks.discover(Obligation('intake', 'external-' + oid, policy_revision, METHODS['intake']), now=now)
+        count = len(reopens)
+        database = backend._database
         monitor = CollectorState(self.collector,database=database).monitor()
         queue,_ = RuntimeObservation(database).queue()
         observed = {p['pid']: p for p in queue}
@@ -71,17 +77,20 @@ class NativeStages:
             count += 1
         # Discover at most one hundred source obligations per pass and save the continuation cursor.
         cursor_state.save_discovery(sources[-1] if len(sources) == 100 else '',kind='intake')
-        from library.intake import EXTERNAL_ROOT, external_origins
-        from library.readers import READER_POLICY
         # The originals do not change: walk the share once a day, not at every 5-30 s sweep (about 1,400 NFS entries).
         global _EXTERNAL_SCAN_AT
         if EXTERNAL_ROOT.is_dir() and time.monotonic() >= _EXTERNAL_SCAN_AT:
             _EXTERNAL_SCAN_AT = time.monotonic() + 86400
             for oid, origin in external_origins(EXTERNAL_ROOT):
-                if self.catalog.get('origins', oid) is None:
+                previous = self.catalog.get('origins', oid)
+                if previous is None:
                     state = self.catalog.result_set('retire', {'origins': [oid]}, media=False)
                     state['origins'][oid] = origin
                     self.catalog.save(state, expected=state['revision'])
+                elif (previous.get('availability') != 'pending' or previous.get('reader_policy')
+                      or previous.get('validation_policy') or previous.get('decoder_readiness')):
+                    # Previously inspected origins belong to the bounded policy retry above.
+                    continue
                 tasks.discover(Obligation('intake', 'external-' + oid,
                     digest({'origin': oid, 'reader': READER_POLICY}), METHODS['intake']), now=now)
                 count += 1

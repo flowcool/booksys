@@ -152,6 +152,7 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
     origin = store.get('origins', oid)
     if origin is None or not origin['source'].startswith('external:'):
         raise LibraryError('External origin is missing')
+    readiness = decoder_readiness()
     relative = Path(origin['path'])
     archive = is_archive_origin(origin)
     if archive:
@@ -214,9 +215,12 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
         raise LibraryError(result['reason'])
     refs = {'origins': [oid], 'assets': [result['sha256']] if result.get('sha256') else []}
     state = store.result_set('retire', refs, media=False)
+    if state['origins'].get(oid) != origin:
+        raise LibraryError('External origin changed during intake')
     origin = state['origins'][oid]
     origin.update(availability=result['status'], reason=result.get('reason', ''),
-                  reader_policy=result.get('reader_policy'), observed_at=now(), fingerprint=list(stamp))
+                  reader_policy=result.get('reader_policy'), validation_policy=READER_POLICY,
+                  decoder_readiness=readiness, observed_at=now(), fingerprint=list(stamp))
     if result['status'] == 'validated':
         key = result['sha256']
         origin['sha256'] = key
@@ -387,8 +391,9 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                     use_bundle = (previous.get('bundle') or same_attempt
                                   or (not generic_archive and (previous.get('bundle_engine_policy') or nested)))
                     result: dict[str, Any] = {}
-                    policy_retry = (previous.get('validation_policy', previous.get('reader_policy')) != READER_POLICY
-                                    or previous.get('decoder_readiness', readiness) != readiness)
+                    policy_retry = (previous.get('availability') in ('rejected', 'pending')
+                                    and (previous.get('validation_policy', previous.get('reader_policy')) != READER_POLICY
+                                         or previous.get('decoder_readiness', readiness) != readiness))
                     if not use_bundle:
                         due = retry_at(previous)
                         retry_due = due is not None and due <= time.time()
