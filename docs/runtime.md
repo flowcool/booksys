@@ -32,6 +32,26 @@ Several tests require `BOOKSYS_TEST_PG_DSN_FILE`; they do not all skip when it i
 Never point tests at an operator database.
 Source publication and image release remain separate from runtime activation.
 
+## Reader policy changes
+
+Discovery queues up to 100 direct external origins per intake pass. It queues
+only rejected or pending origins with a recorded reader policy or decoder
+readiness that differs from the current setup. For older results, discovery
+uses the recorded reader policy when the validation policy is absent. A
+missing decoder baseline alone does not trigger a retry.
+
+The regular intake worker reads the recorded file and checks the Telegram
+receipt when present. It saves the outcome and the reader inputs it used.
+Discovery keeps one intake item per origin and skips items already scheduled
+for the current setup. The policy retry does not walk the originals share or
+replay receipt pages. Tracked downloader packages retain their own intake
+discovery and retry rules.
+
+Keep discovery and intake on the same reader policy and decoder setup.
+During a rolling policy change, pause old intake workers before discovery
+uses the new policy. Check `work_items.state` for queue progress. Use the
+origin's `availability`, `reader_policy` and `reason` to confirm validation.
+
 ## Optional reading pilot
 
 The `copies` worker can publish an exact list of committed, classified CBZ

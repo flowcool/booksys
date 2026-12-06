@@ -68,8 +68,8 @@ A missing or unreadable archive file waits in intake. A size or SHA-256
 mismatch uses the bounded intake retry path. Keep the receipt, original and
 prior result for investigation. Both managed and archive sources use the
 normal metadata and copies queues after intake. The 2 GiB single-file limit,
-source retention and CBZ publication rules apply. When discovery starts,
-it requeues eligible size refusals from an earlier reader policy.
+source retention and CBZ publication rules apply. Discovery retries eligible
+refusals when the reader inputs change. See [reader policy changes](runtime.md#reader-policy-changes).
 
 To disable pull after an archive origin exists, restore the disabled stack
 commit and its compatible worker tag. Keep the archive bind, PostgreSQL

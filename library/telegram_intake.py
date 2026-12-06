@@ -15,9 +15,8 @@ from library.bundle_worker import MAX_SOURCE
 from library.catalog import Catalog
 from library.postgres import CommitUnknown
 from library.primitives import LibraryError, digest, telegram_origin_folder, telegram_origin_id, valid_telegram_index_title
-from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, READER_POLICY, fingerprint, sha256
+from library.readers import GENERIC_ARCHIVE_SUFFIXES, READER_POLICY, fingerprint, sha256
 from library.stage_model import METHODS, Obligation
-from library.stage_tasks import StageTasks
 from library.telegram_paths import SCOPES, telegram_filename as _name
 
 MAX_ENTRIES = 4096
@@ -98,14 +97,6 @@ def _check_repeat(existing: dict[str, Any], proposed: dict[str, Any]) -> None:
 def _obligation(oid: str, checksum: str) -> Obligation:
     return Obligation('intake', 'external-' + oid, digest({'origin': oid, 'reader': READER_POLICY,
         'sha256': checksum}), METHODS['intake'])
-
-
-def retry_size_refusals(catalog: Catalog, tasks: StageTasks, *, now: datetime) -> int:
-    """Reopen recorded Telegram intake without replaying receipt pages."""
-    candidates = catalog.backend().telegram_size_refusals(reader_policy=READER_POLICY, max_file=MAX_FILE)
-    for oid, checksum in candidates:
-        tasks.discover(_obligation(oid, checksum), now=now)
-    return len(candidates)
 
 
 def submit_origin(catalog: Catalog, oid: str, origin: dict[str, Any], *, at: datetime,
