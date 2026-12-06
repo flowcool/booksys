@@ -19,6 +19,7 @@ from library.catalog import Catalog
 from library.primitives import LibraryError, atomic_yaml, lock, sync_dir, yaml_bytes
 from library.readers import sha256
 from library.reading_adult import copy_adult, has_adult_rating
+from library.reading_journal import JournalCache, read_journal
 from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, ONE_SHOTS, adult_relocation_target, path_key
 
 if TYPE_CHECKING:
@@ -110,9 +111,11 @@ def moves_from(data: Any, *, adult: bool = False) -> list[Move]:
 
 
 class ReadingRelocation:
-    def __init__(self, publisher: ReadingPublisher, *, adult: bool = False) -> None:
+    def __init__(self, publisher: ReadingPublisher, *, adult: bool = False,
+                 cache: JournalCache | None = None) -> None:
         self.publisher = publisher
         self.adult = adult
+        self._cache = cache
         self.journal = publisher.private / ('reading-adult-relocation.yaml' if adult else 'reading-relocation.yaml')
 
     def state(self) -> dict[str, Any] | None:
@@ -120,12 +123,11 @@ class ReadingRelocation:
             return None
         self.publisher.directory(self.publisher.private)
         self.publisher.check_file(self.journal)
-        with self.journal.open('rb') as stream:
-            raw = stream.read(MAX_PLAN_BYTES + 1)
-        try:
-            state = yaml.safe_load(raw) if len(raw) <= MAX_PLAN_BYTES else None
-        except (yaml.YAMLError, RecursionError) as exc:
-            raise LibraryError('Invalid reading relocation journal') from exc
+        return read_journal(self.journal, MAX_PLAN_BYTES, 'Invalid reading relocation journal',
+                            self._validate_state, self._cache)
+
+    @staticmethod
+    def _validate_state(state: object) -> dict[str, Any]:
         if (not isinstance(state, dict) or set(state) != {'phase', 'plan', 'sha256', 'plan_sha256'}
                 or state['phase'] not in ('moving', 'complete', 'rolling-back', 'rolled-back')
                 or state['plan_sha256'] != snapshot_hash(state['plan'])):
@@ -179,7 +181,7 @@ class ReadingRelocation:
         return moves
 
     def previous_locations(self, records: dict[str, Record]) -> dict[str, tuple[str, str]]:
-        return ReadingRelocation(self.publisher).locations(records) if self.adult else {}
+        return ReadingRelocation(self.publisher, cache=self._cache).locations(records) if self.adult else {}
 
     def inventory(self, catalogue: Catalog) -> dict[str, Any]:
         from library.reading import describe_asset, is_adult_asset
