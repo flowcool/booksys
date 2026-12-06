@@ -5,8 +5,9 @@ import unittest
 
 from library.catalog import empty, LibraryError
 from library.launcher import verify_startup
+from library.primitives import TABLES
 from postgres_fixture import create_store
-from library.store import RELATIONS, TABLES
+from library.store import RELATIONS
 
 
 class StoreTests(unittest.TestCase):
