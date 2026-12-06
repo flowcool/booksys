@@ -12,7 +12,9 @@ import unicodedata
 from library.primitives import LibraryError
 from library.work_identity import normalized
 
-FAMILY_ROOTS = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics', 'Periodical': 'periodicals'}
+ADULT_ROOT = 'adult'
+FAMILY_ROOTS = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics', 'Periodical': 'periodicals',
+                'BD_X18': ADULT_ROOT}
 ONE_SHOTS = '_oneshots'
 _RESERVED_NAMES = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?', re.I)
 _NUMBER = re.compile(r'([0-9]{1,6})(\.[0-9]{1,4}|[a-z]?)', re.I)
@@ -52,11 +54,18 @@ class ReadingName:
     chapter: str = ''
     month: str = ''  # Qualified only for periodicals.
     kind: str = 'numbered'
+    adult: bool = False
+
+    @property
+    def is_adult(self) -> bool:
+        return self.adult or self.family == 'BD_X18'
 
     def target(self) -> str:
         root = FAMILY_ROOTS.get(self.family)
         if root is None:
             raise LibraryError('Reading family is unconfirmed')
+        if self.is_adult:
+            root = ADULT_ROOT
         if self.kind == 'one-shot':
             if self.family == 'Periodical' or self.series or self.year or self.volume or self.issue or self.chapter or self.month:
                 raise LibraryError('One-shot has contradictory series or numbering')
@@ -91,7 +100,10 @@ class ReadingName:
             if self.volume:
                 tokens.append('v' + number(self.volume, 2))
             if self.issue:
-                tokens.append('#' + number(self.issue, 3))
+                if self.is_adult and self.family == 'Comics' and not self.volume:
+                    tokens.append('v' + number(self.issue, 2))
+                else:
+                    tokens.append('#' + number(self.issue, 3))
             if self.chapter:
                 tokens.append('c' + number(self.chapter, 3))
         if not tokens:
@@ -101,6 +113,21 @@ class ReadingName:
             title_limit = 220 - len(stem.encode()) - len(' - ')
             stem += ' - ' + component(self.title, max_bytes=title_limit)
         return PurePosixPath(root, series, stem + '.cbz').as_posix()
+
+
+def adult_relocation_target(relative: str) -> str:
+    root, series, name = PurePosixPath(relative).parts
+    if series != ONE_SHOTS:
+        prefix = series + ' '
+        if not name.startswith(prefix):
+            raise LibraryError('Reading file needs an approved naming relocation first')
+        numbering = name[len(prefix):-len('.cbz')]
+        if root == 'comics' and numbering.startswith('#'):
+            issue, sep, remainder = numbering.partition(' ')
+            value = re.sub(r'^0+(?=[0-9])', '', issue[1:])
+            numbering = 'v' + number(value, 2) + sep + remainder
+            name = prefix + numbering + '.cbz'
+    return PurePosixPath(ADULT_ROOT, series, name).as_posix()
 
 
 def qualified_names() -> dict[str, dict[str, Any]]:

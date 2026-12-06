@@ -13,9 +13,8 @@ from library.bdnex_protocol import FamilyLookup
 from library.cover_confirmation import CoverSource, finalize, work_slug
 from library.primitives import LibraryError, now
 from library.french_metadata import (
-    BASE, ONE_SHOT_PROOF_METHOD, album_has_empty_tome, clean_discovery_label, discover,
-    has_one_shot_proof, page_id, parse_album_editions, parse_album_series_url,
-    parse_series_family, parse_series_one_shot, reference_url,
+    BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_series_url,
+    parse_series_family, reference_url,
 )
 from library.french_source import ProviderPage, robots_allowed
 from library.names import METHOD as NAME_METHOD
@@ -485,52 +484,33 @@ def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | 
 
 
 def accepted_bedetheque_albums(result: dict[str, Any]) -> Iterator[str]:
-    for row in result.get('concordant_candidates') or result.get('provenance', []):
-        if row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
-            continue
-        url = work_slug(row) if row.get('edition_record') else row['url']
-        try:
-            if url and page_id(url, 'album'):
-                yield reference_url(url)
-        except (LibraryError, ValueError):
-            continue
-
-
-def one_shot_album(asset: dict[str, Any], result: dict[str, Any]) -> str | None:
-    if (result.get('status') != 'identified' or has_one_shot_proof(result)
-            or set(result.get('field_conflicts', {})) & {'family', 'series', 'title', 'number', 'integral'}):
-        return None
-    work = {**(result.get('work') or {}), **asset.get('overrides', {})}
-    series, title = work.get('series'), work.get('title')
-    if (not isinstance(title, str) or not title or work.get('number') not in ('', None)
-            or work.get('integral') or (series and normalized(series, 'series') != normalized(title, 'title'))):
-        return None
-    albums = {page_id(url, 'album'): url for url in accepted_bedetheque_albums(result)}
-    return next(iter(albums.values())) if len(albums) == 1 else None
+    for rows in (result.get('concordant_candidates') or [], result.get('provenance') or []):
+        found = False
+        for row in rows:
+            if not isinstance(row, dict) or row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
+                continue
+            url = work_slug(row) if row.get('edition_record') else row['url']
+            try:
+                if url and page_id(url, 'album'):
+                    found = True
+                    yield reference_url(url)
+            except (LibraryError, ValueError):
+                continue
+        if found:
+            return
 
 
 def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
                        providers: Any, *, album_pages: dict[str, ProviderPage] | None = None) -> dict[str, Any] | None:
-    family_album = series_family_album(asset, result)
-    standalone_album = one_shot_album(asset, result)
-    album_url = family_album or standalone_album
+    album_url = series_family_album(asset, result)
     if not album_url or not callable(getattr(providers, 'get', None)):
         return None
     source = FrenchSource(providers)
     album = (album_pages or {}).get(album_url) or source.get(album_url)
     if album.status != 'ok' or not (series_url := parse_album_series_url(album.body)):
         return None
-    check_one_shot = (standalone_album is not None and page_id(standalone_album, 'album') == page_id(album_url, 'album')
-                      and album_has_empty_tome(album.body))
-    if not family_album and not check_one_shot:
-        return None
     series = source.get(series_url)
-    if series.status != 'ok':
-        return None
-    if check_one_shot and parse_series_one_shot(series.body, album_url):
-        result['one_shot_proof'] = {'method': ONE_SHOT_PROOF_METHOD, 'album': album_url,
-                                    'series': series_url, 'ordinary_albums': 1}
-    if not family_album or not (family := parse_series_family(series.body)):
+    if series.status != 'ok' or not (family := parse_series_family(series.body)):
         return None
     return {'field': 'family', 'value': family, 'source': 'bedetheque',
             'url': series_url, 'retrieved_at': series.retrieved_at}

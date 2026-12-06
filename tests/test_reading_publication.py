@@ -26,6 +26,141 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_publishes_adult_copy_with_rating_and_keeps_genre_and_receipt(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        from library.reading import describe_asset
+        from library.readers import sha256
+
+        with ZipFile(self.source, 'w') as archive:
+            archive.writestr('001.png', b'page')
+            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy, Historic</Genre>'
+                             '<AgeRating>Teen</AgeRating></ComicInfo>')
+        original_hash = sha256(self.source)
+        catalogue = Mock()
+        catalogue.backend.return_value.get_many.return_value = {}
+        asset = {'work_result': {'status': 'identified', 'work': {
+            'family': 'BD_X18', 'series': 'Series', 'number': '1'}}}
+        book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+        book = replace(book, source=self.source, sha256=original_hash)
+        self.assertEqual(self.publisher.publish(book, 'adult/Series/Series v01.cbz'), 'published')
+        target = self.root / 'adult/Series/Series v01.cbz'
+        with ZipFile(target) as archive:
+            xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))
+            self.assertEqual(xml.findtext('AgeRating'), 'Adults Only 18+')
+            self.assertEqual(xml.findtext('Genre'), 'Fantasy, Historic')
+            self.assertEqual(archive.read('001.png'), b'page')
+        self.assertEqual(sha256(self.source), original_hash)
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(target))
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
+
+    def test_adult_relocation_uses_migrated_path_and_rolls_back_original_bytes(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from zipfile import ZipFile
+
+        from library.reading_relocation import ReadingRelocation
+
+        with ZipFile(self.source, 'w') as archive:
+            archive.writestr('001.png', b'page')
+            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy</Genre></ComicInfo>')
+        book = Candidate('a' * 64, hashlib.sha256(self.source.read_bytes()).hexdigest(), self.source,
+                         'BD', 'Series', '1', 'Title')
+        self.assertEqual(self.publisher.publish(book, None), 'published')
+        original_receipts = self.publisher.journal.read_bytes()
+        catalogue = Mock()
+        result = {'status': 'identified', 'work': {'family': 'BD', 'series': 'Series',
+                                                  'number': '1', 'title': 'New title'}}
+        catalogue.backend.return_value.get.return_value = {'work_result': result}
+        naming = ReadingRelocation(self.publisher)
+        naming.run(naming.inventory(catalogue)['plan'], 'naming', 'apply')
+        old = self.root / 'bd/Series/Series v01 - New title.cbz'
+        new = self.root / 'adult/Series/Series v01 - New title.cbz'
+        result['classification'] = {'provenance': [{'source': 'bedetheque', 'url': 'reference',
+                                                   'field': 'genres', 'value': ['Érotique']}]}
+
+        relocation = ReadingRelocation(self.publisher, adult=True)
+        report = relocation.inventory(catalogue)
+        plan = report['plan']
+        self.assertEqual(report['held'], [])
+        self.assertEqual(plan['moves'][0]['source'], old.relative_to(self.root).as_posix())
+        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
+        self.assertFalse(relocation.journal.exists())
+        self.assertTrue(old.is_file())
+        original_link = os.link
+
+        def link_then_stop(source: Path, target: Path, *, follow_symlinks: bool = True) -> None:
+            original_link(source, target, follow_symlinks=follow_symlinks)
+            if target == new:
+                raise RuntimeError('interrupted after link')
+
+        with patch('library.reading_relocation.os.link', side_effect=link_then_stop):
+            with self.assertRaisesRegex(RuntimeError, 'after link'):
+                relocation.run(plan, 'adult', 'apply')
+        self.assertTrue(old.is_file())
+        self.assertEqual(relocation.run(plan, 'adult', 'apply')['status'], 'complete')
+        self.assertFalse(old.exists())
+        with ZipFile(new) as archive:
+            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
+            self.assertIn(b'<Genre>Fantasy</Genre>', archive.read('ComicInfo.xml'))
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], new.relative_to(self.root).as_posix())
+        self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
+        next_book = replace(book, asset='b' * 64, issue='2')
+        self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - Title.cbz')
+        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
+        self.assertEqual(relocation.run(plan, 'adult', 'rollback')['status'], 'rolled-back')
+        self.assertEqual(old.read_bytes(), self.source.read_bytes())
+        self.assertFalse(new.exists())
+
+    def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading import describe_asset
+
+        catalogue = Mock()
+        path = 'telegram-archive/BD_X18/1_Book.cbz'
+        telegram: dict[str, object] = {'source': 'external:' + path, 'path': path,
+                                      'telegram': {'channel': 1235693416, 'topic': None}}
+        genre = {'source': 'bedetheque', 'url': 'reference', 'field': 'genres', 'value': ['Érotique']}
+        cases: tuple[tuple[dict[str, object], dict[str, object], str], ...] = (
+            (telegram, {}, 'adult/Series/Series v01.cbz'),
+            ({**telegram, 'telegram': {'channel': 1219883119, 'topic': 96714}}, {},
+             'comics/Series/Series #001.cbz'),
+            ({}, {'provenance': [genre]}, 'adult/Series/Series v01.cbz'),
+            ({}, {'provenance': [{**genre, 'source': 'other'}]}, 'comics/Series/Series #001.cbz'),
+        )
+        for origin, classification, target in cases:
+            with self.subTest(origin=origin, classification=classification):
+                catalogue.backend.return_value.get_many.return_value = {'origin': origin}
+                asset = {'origins': ['origin'], 'work_result': {'status': 'identified',
+                         'work': {'family': 'Comics', 'series': 'Series', 'number': '1'},
+                         'classification': classification}}
+                book = describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+                self.assertEqual(book.naming().target(), target)
+
+    def test_adult_conflict_is_held_unless_family_or_receipt_proves_adult(self) -> None:
+        from unittest.mock import Mock
+
+        from library.reading import describe_asset
+
+        catalogue = Mock()
+        path = 'telegram-archive/BD_X18/1_Book.cbz'
+        telegram = {'source': 'external:' + path, 'path': path,
+                    'telegram': {'channel': 1235693416, 'topic': None}}
+        conflict = {'adult': [True, False]}
+        catalogue.backend.return_value.get_many.return_value = {}
+        asset = {'work_result': {'status': 'identified', 'field_conflicts': conflict,
+                                 'work': {'family': 'Comics', 'series': 'Series', 'number': '1'}}}
+        with self.assertRaisesRegex(LibraryError, 'Adult classification conflict'):
+            describe_asset(catalogue, 'a' * 64, asset, allow_integrals=False, proofs={})
+        catalogue.backend.return_value.get_many.return_value = {'origin': telegram}
+        book = describe_asset(catalogue, 'a' * 64, {**asset, 'origins': ['origin']},
+                              allow_integrals=False, proofs={})
+        self.assertEqual(book.naming().target(), 'adult/Series/Series v01.cbz')
+
     def test_exact_relocation_resumes_hardlink_and_preserves_receipts_and_edited_bytes(self) -> None:
         from dataclasses import asdict, replace
         from unittest.mock import patch
@@ -441,14 +576,189 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
-    def test_publishes_proven_one_shots_and_integrals(self) -> None:
+    def test_waits_for_pending_metadata_without_a_reading_claim(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from typing import Callable, cast
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        catalog, reception, _, asset_id = setup(base, self)
+        library, reading = base / 'library', base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        reading_service = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(reading_service.close)
+        work = reading_service.work
+        reading_service.discover(cutoff)
+        self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
+
+        work.add('metadata', asset_id, input_rev='metadata-input', method='metadata-v14', now=cutoff)
+        # Metadata became ready after discovery. Claim must still skip the asset.
+        self.assertIsNone(reading_service.claim(cutoff))
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        metadata = work.claim('metadata', 'metadata', now=cutoff)
+        assert metadata is not None
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertTrue(work.wait(metadata, 'provider_wait', cutoff + timedelta(seconds=1), now=cutoff))
+        self.assertEqual(reading_service.step(), 'idle')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertFalse(publisher.records())
+        self.assertEqual([event[2] for event in work.events('reading', asset_id)], ['blocked', 'ready'])
+
+        metadata = work.claim('metadata', 'metadata', now=cutoff + timedelta(seconds=1))
+        assert metadata is not None
+        self.assertTrue(work.done(metadata, now=cutoff + timedelta(seconds=1)))
+        self.assertEqual(reading_service.step(), 'done')
+        self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (1,))
+        self.assertTrue((reading / 'bd/Waiting series/Waiting series v04 - First title.cbz').is_file())
+
+    def test_waits_for_family_and_publishes_after_updated_admission(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timedelta, timezone
+        from typing import cast
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        for previous in ('new', 'ready', 'waiting', 'failed', 'resolved-failure', 'other-failure'):
+            with self.subTest(previous=previous):
+                directory = TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                base = Path(directory.name)
+                catalog, reception, _, asset_id = setup(base, self)
+                library = base / 'library'
+                reading = base / 'reading'
+                reading.mkdir(mode=0o755)
+                publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+                    'family': 'BD' if previous in ('resolved-failure', 'other-failure') else None,
+                    'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+                catalog.save(state, expected=state['revision'])
+                admission = AdmissionPublisher(catalog, reception, library, isolated=True)
+                operation = admission.publish_asset(asset_id)['id']
+                cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+                now = cutoff + timedelta(minutes=10)
+                continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+                self.addCleanup(continuous.close)
+                work = continuous.work
+                if previous != 'new':
+                    work.add('reading', asset_id, input_rev=operation,
+                             method=f'reading-copy-v3:{cutoff.isoformat()}:backfill', now=now)
+                    if previous != 'ready':
+                        old = work.claim('reading', 'reading', now=now)
+                        assert old is not None
+                        error = ('unexpected_exception exception_type=LibraryError '
+                                 'Reading family or qualifiers are unconfirmed')
+                        if previous == 'waiting':
+                            self.assertTrue(work.retry(old, error, timedelta(minutes=5), now=now))
+                        elif previous in ('failed', 'resolved-failure'):
+                            self.assertTrue(work.fail(old, error, now=now))
+                        else:
+                            self.assertTrue(work.fail(old, 'Reading issue number is missing or ambiguous', now=now))
+                    self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=6)), 'idle')
+
+                continuous.discover(now)
+                target = reading / 'bd/Waiting series/Waiting series v04 - First title.cbz'
+                if previous == 'resolved-failure':
+                    self.assertEqual(continuous.actor.step(now=now), 'done')
+                    self.assertTrue(target.is_file())
+                    continue
+                self.assertEqual(continuous.actor.step(now=now), 'idle')
+                self.assertFalse(publisher.records())
+                if previous == 'other-failure':
+                    self.assertEqual(work.counts('reading'), {'reading': {'failed': 1}})
+                    continue
+                self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
+                with catalog.backend()._database.connection() as db:
+                    self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (0,))
+
+                # Metadata changes the work, then copies commits the matching admission.
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['work_result']['work']['family'] = 'BD'
+                catalog.save(state, expected=state['revision'])
+                self.assertNotEqual(admission.publish_asset(asset_id)['id'], operation)
+                continuous.step()
+                self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
+                self.assertTrue(target.is_file())
+
+    def test_refunds_a_claim_when_the_family_changes_after_discovery(self) -> None:
+        from collections.abc import Callable
+        from datetime import datetime, timezone
+        from typing import cast
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        catalog, reception, _, asset_id = setup(base, self)
+        library = base / 'library'
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'Manga', 'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+        catalog.save(state, expected=state['revision'])
+        cutoff = datetime.now(timezone.utc)
+        AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+        continuous = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(continuous.close)
+        now = datetime.now(timezone.utc)
+        continuous.discover(now)
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['overrides'] = {'family': None}
+        catalog.save(state, expected=state['revision'])
+        self.assertEqual(continuous.actor.step(now=now), 'defer')
+        continuous.discover(now)
+        self.assertEqual(continuous.work.counts('reading'), {'reading': {'blocked': 1}})
+        self.assertFalse(publisher.records())
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute("SELECT attempts FROM work_items WHERE stage='reading'").fetchone(), (0,))
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id].pop('overrides')
+        catalog.save(state, expected=state['revision'])
+        continuous.step()
+        self.assertEqual(continuous.work.counts('reading'), {'reading': {'done': 1}})
+        self.assertTrue((reading / 'manga/Waiting series/Waiting series v04 - First title.cbz').is_file())
+
+    def test_publishes_catalogue_one_shots_and_integrals(self) -> None:
         from collections.abc import Callable
         from datetime import datetime, timedelta, timezone
         from typing import cast
         from unittest.mock import patch
+        from zipfile import ZipFile
 
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
+        from library.operational_state import ProviderCache
         from library.reading_continuous import ReadingContinuous
         from library.reading_relocation import ReadingRelocation
         from test_library_publish import setup_library
@@ -458,12 +768,18 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('late-proof', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('upgrade', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('no-proof', {'series': 'Album seul'}, '', 'Reading issue number is missing or ambiguous'),
-            ('different-series', {'series': 'Old series'}, '', 'Reading issue number is missing or ambiguous'),
+            ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
+            ('adult-series', {'family': 'BD_X18', 'series': 'Old series', 'number': '2'},
+             'adult/Old series/Old series v02.cbz', ''),
+            ('adult-one-shot', {'family': 'BD_X18', 'series': 'Old series'},
+             'adult/_oneshots/Album seul.cbz', ''),
             ('review', {'series': 'Old series', 'integral': True}, '',
              'Reading publication requires a confirmed integral'),
             ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
@@ -487,11 +803,18 @@ class ContinuousReadingTests(unittest.TestCase):
                 if fields.get('integral'):
                     source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
+                album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
+                             if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
+                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url}
                 state['assets'][asset_id]['work_result'] = {
-                    'status': 'identified', 'work': {'family': 'BD', 'title': 'Album seul', **fields},
-                    'provenance': [{'source': 'bedetheque', 'edition_ref': '123',
-                                    'url': 'https://www.bedetheque.com/BD-Album-seul-123.html'}],
+                    'status': 'series_identified' if case == 'adult-series' else 'identified',
+                    'work': {'family': 'BD', 'title': 'Album seul', **fields},
+                    ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
                 }
+                if case == 'special-cached':
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body':
+                        '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>'})
                 proof = {'method': 'bedetheque-one-shot-v1',
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
@@ -500,7 +823,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
-                AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+                operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':
                     state = catalog.working_set('admit', refs)
                     state['assets'][asset_id]['reader_selection'] = {'review': 'distinct_edition'}
@@ -514,14 +837,12 @@ class ContinuousReadingTests(unittest.TestCase):
                 now = max(cutoff, datetime.now(timezone.utc))
                 continuous = ReadingContinuous(catalog, library, publisher, cutoff, backfill=backfill)
                 self.addCleanup(continuous.close)
-                if case == 'late-proof':
-                    continuous.discover(now)
-                    claimed = continuous.claim(now)
+                if case == 'upgrade':
+                    method = f'reading-copy-v3:{cutoff.isoformat()}'
+                    continuous.work.add('reading', asset_id, input_rev=operation, method=method, now=now)
+                    claimed = continuous.work.claim('reading', 'reading', method=method, now=now)
                     assert claimed is not None
                     self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
-                    state = catalog.working_set('admit', refs)
-                    state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
-                    catalog.save(state, expected=state['revision'])
 
                 with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
                     continuous.discover(now)
@@ -531,6 +852,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertTrue((reading / target).is_file())
                     if case == 'one-shot':
                         self.assertEqual(ReadingRelocation(publisher).inventory(catalog)['unchanged'], [target])
+                    if case in ('adult-series', 'adult-one-shot'):
+                        with ZipFile(reading / target) as archive:
+                            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
                     self.assertEqual(outcome, 'retry')
                     self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
@@ -693,12 +1017,14 @@ class ContinuousReadingTests(unittest.TestCase):
                     db.execute("DELETE FROM work_items WHERE stage='reading'")
 
     def test_operator_proof_and_qualified_periodical_reach_normal_publisher(self) -> None:
+        from datetime import datetime, timezone
         import json
         from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
         from library.periodicals import periodical_result
         from library.reading import candidate
+        from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -741,7 +1067,14 @@ class ContinuousReadingTests(unittest.TestCase):
                 with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': str(proof_file)}):
                     book = candidate(catalogue, library, asset)
                     self.assertEqual(publisher.target(book), expected)
-                    self.assertEqual(publisher.publish(book, None), 'published')
+                    if case == 'periodical':
+                        continuous = ReadingContinuous(catalogue, library, publisher, datetime.now(timezone.utc),
+                                                       backfill=True)
+                        self.addCleanup(continuous.close)
+                        continuous.step()
+                        self.assertEqual(continuous.work.counts('reading'), {'reading': {'done': 1}})
+                    else:
+                        self.assertEqual(publisher.publish(book, None), 'published')
                     self.assertEqual((target_root / expected).read_bytes(), book.source.read_bytes())
 
     def test_discovers_after_cutover_and_skips_revised_admission(self) -> None:
@@ -820,7 +1153,7 @@ class ContinuousReadingTests(unittest.TestCase):
         # Previously queued work for a revised operation settles without reading its source or target.
         target.unlink()
         target.parent.rmdir()
-        work.add('reading', asset_id, input_rev=updated_operation, method=restarted_again.method)
+        work.add('reading', asset_id, input_rev=updated_operation, method=f'reading-copy-v3:{cutoff.isoformat()}')
         with patch('library.reading_continuous.select_candidate', side_effect=AssertionError('unexpected source')):
             restarted_again.step()
         self.assertFalse(target.parent.exists())

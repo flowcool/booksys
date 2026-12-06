@@ -17,22 +17,34 @@ import yaml
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
-from library.french_metadata import has_one_shot_proof
+from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
-from library.operational_state import CopyOperations
+from library.operational_state import CopyOperations, ProviderCache
 from library.primitives import LibraryError, atomic_yaml, digest, lock, sync_dir, yaml_bytes
 from library.readers import sha256
+from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
+from library.work_enrichment import accepted_bedetheque_albums
 from library.work_identity import normalized
 
 
 FAMILIES = FAMILY_ROOTS
+COMIC_FAMILIES = ('BD', 'Manga', 'Comics', 'BD_X18')
+COMIC_STATUSES = ('identified', 'series_identified')
+IDENTITY_CONFLICTS = frozenset(('family', 'series', 'number', 'integral'))
+UNCONFIRMED_FAMILY_OR_QUALIFIERS = 'Reading family or qualifiers are unconfirmed'
+UNCONFIRMED_SERIES = 'Reading series is unconfirmed'
+UNCONFIRMED_NUMBER = 'Reading issue number is missing or ambiguous'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
 MAX_READING_JOURNAL_BYTES = 4 * 1024**2
 MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
+
+
+class ReadingFamilyUnconfirmed(LibraryError):
+    """The accepted work does not yet have a readable comic family."""
 
 
 class Entry(TypedDict):
@@ -241,6 +253,14 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise LibraryError('Reading publication requires a classified issue without a conflict')
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise LibraryError('Current metadata does not match the committed admission')
+    if book.naming().kind == 'one-shot':
+        albums = set(accepted_bedetheque_albums(asset['work_result']))
+        if albums:
+            cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
+            for url in albums:
+                page = cache.get(url)
+                if page and page.get('status') == 'ok' and parse_album_special(page.get('body', '')):
+                    raise LibraryError('Special edition is not a reading one-shot')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
     source = admission_path(library, admission['target']) / 'book.cbz'
     artifact = admission['manifest'].get('book.cbz', '')
@@ -249,18 +269,15 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     return replace(book, sha256=artifact, source=source)
 
 
-def has_bedetheque_album(work: dict[str, Any]) -> bool:
-    from library.french_metadata import page_id
-
-    for row in work.get('provenance', []):
-        if not isinstance(row, dict) or row.get('source') != 'bedetheque' or not isinstance(row.get('url'), str):
-            continue
-        try:
-            if page_id(row['url'], 'album'):
-                return True
-        except (LibraryError, ValueError):
-            continue
-    return False
+def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:
+    work = asset.get('work_result', {})
+    fields = work.get('work', {})
+    if work.get('status') == 'identified':
+        fields = {**fields, **asset.get('overrides', {})}
+    if fields.get('family') == 'BD_X18' or adult_metadata(work):
+        return True
+    origin_ids = asset.get('origins', [])
+    return bool(origin_ids) and adult_origin(catalog.backend().get_many('origins', origin_ids, media=False))
 
 
 def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
@@ -269,8 +286,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     work = asset.get('work_result', {})
     status = work.get('status')
     conflicts = work.get('field_conflicts', {})
-    if (status not in ('identified', 'series_identified', 'periodical')
-            or set(conflicts) & {'family', 'series', 'number', 'integral'}):
+    if (status not in (*COMIC_STATUSES, 'periodical') or set(conflicts) & IDENTITY_CONFLICTS):
         raise LibraryError('Reading publication requires an identified issue without a conflict')
     fields = work['work']
     if status == 'identified':
@@ -288,8 +304,14 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 or series not in PERIODICAL_TITLES.values() or set(proof) - {'reference', 'month'}):
             raise LibraryError('Periodical requires qualified file evidence')
         family = 'Periodical'
-    elif family not in ('BD', 'Manga', 'Comics') or 'month' in proof:
-        raise LibraryError('Reading family or qualifiers are unconfirmed')
+    elif family not in COMIC_FAMILIES:
+        raise ReadingFamilyUnconfirmed(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
+    elif 'month' in proof:
+        raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
+    adult = is_adult_asset(catalog, asset)
+    if not adult and 'adult' in conflicts:
+        # Spec 0003: hold a conflicting category for review; never publish it in a general root.
+        raise LibraryError('Adult classification conflict is held for review')
     series_proof = work.get('series_proof', {})
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'
@@ -299,18 +321,25 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                   and all(isinstance(row, dict) and not row.get('series') and not row.get('edition_number')
                           and normalized(row.get('title'), 'title') == normalized(title, 'title')
                           for row in supporting))
-    standalone_fields = (bool(title) and not integral and raw_number in ('', None)
-                         and (not series or normalized(series, 'series') == normalized(title, 'title'))
-                         and set(proof) <= {'reference', 'standalone'})
-    catalogue_one_shot = (allow_catalogue_one_shots and status == 'identified' and standalone_fields
-                          and has_one_shot_proof(work) and has_bedetheque_album(work))
+    unnumbered = not integral and raw_number in ('', None) and set(proof) <= {'reference', 'standalone'}
+    standalone_fields = (bool(title) and unnumbered
+                         and (not series or normalized(series, 'series') == normalized(title, 'title')))
+    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and unnumbered else ()
+    catalogue_title = (title or series) if 'title' not in conflicts else ''
+    catalogue_one_shot = allow_catalogue_one_shots and bool(albums and catalogue_title.strip())
     if proof.get('standalone') or standalone or catalogue_one_shot:
-        if not standalone_fields or (status != 'identified' and not standalone):
+        if not catalogue_one_shot and (not standalone_fields or (status != 'identified' and not standalone)):
             raise LibraryError('Standalone proof contradicts the accepted work')
+        if (any(special_album_url(url) for url in albums)
+                or any(row.get('source') == 'bedetheque' and row.get('special_edition') is True
+                       for row in work.get('concordant_candidates', []))):
+            raise LibraryError('Special edition is not a reading one-shot')
+        if catalogue_one_shot:
+            title = catalogue_title
         return Candidate(asset_id, '', Path(), family, series, '', title,
-                         name=ReadingName(family, title=title, kind='one-shot'))
+                         name=ReadingName(family, title=title, kind='one-shot', adult=adult))
     if not normalized(series, 'series'):
-        raise LibraryError('Reading series is unconfirmed')
+        raise LibraryError(UNCONFIRMED_SERIES)
     if status != 'identified':
         title = ''
     issue = ''
@@ -324,7 +353,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
     else:
         if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
-            raise LibraryError('Reading issue number is missing or ambiguous')
+            raise LibraryError(UNCONFIRMED_NUMBER)
         issue = normalized(raw_number, 'number')
         if status == 'periodical':
             name = ReadingName(family, series, issue=issue, month=proof.get('month', ''), kind='periodical')
@@ -337,6 +366,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 raise LibraryError('Reading qualifier repeats the accepted number')
             tokens[primary] = issue
             name = ReadingName(family, series, title, year=proof.get('year'), **tokens)
+    name = replace(name, adult=adult)
     name.target()
     return Candidate(asset_id, '', Path(), family, series, issue, title, bool(integral), name)
 
@@ -464,7 +494,8 @@ class ReadingPublisher:
         target = target_path(book.naming().target())
         effective = {key: locations.get(key, (record['target'], '')) for key, record in records.items()}
         folders = {target_path(path).parent for key, (path, alias) in effective.items()
-                   if key in locations and (alias or key).startswith(book.series_key + ':')}
+                   if key in locations and (alias or key).startswith(book.series_key + ':')
+                   and target_path(path).parts[0] == target.parts[0]}
         if len(folders) > 1:
             raise LibraryError('Relocated series has conflicting folders')
         folder = next(iter(folders), target.parent)
@@ -483,7 +514,9 @@ class ReadingPublisher:
         return relative
 
     def locations(self, records: dict[str, Record] | None = None) -> dict[str, tuple[str, str]]:
-        return ReadingRelocation(self).locations(self.records() if records is None else records)
+        records = self.records() if records is None else records
+        return {**ReadingRelocation(self).locations(records),
+                **ReadingRelocation(self, adult=True).locations(records)}
 
     def target(self, book: Candidate) -> str:
         self.guard()
@@ -543,13 +576,24 @@ class ReadingPublisher:
             self.clear_temporary(book)
             check_effect()
             mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
-                shutil.copyfileobj(source, copied)
-                copied.flush()
-                os.fsync(copied.fileno())
-            if sha256(temporary) != book.sha256:
+            try:
+                adult = book.naming().is_adult
+                if adult and sha256(book.source) != book.sha256:
+                    raise LibraryError('Committed admission CBZ digest changed')
+                with book.source.open('rb') as source, os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied:
+                    if adult:
+                        copy_adult(source, copied)
+                    else:
+                        shutil.copyfileobj(source, copied)
+                    copied.flush()
+                    os.fsync(copied.fileno())
+                artifact = sha256(temporary)
+                if (sha256(book.source) if adult else artifact) != book.sha256:
+                    raise LibraryError('Committed admission CBZ digest changed')
+                records[book.issue_key]['sha256'] = artifact
+            except Exception:
                 self.clear_temporary(book)
-                raise LibraryError('Committed admission CBZ digest changed')
+                raise
             self.guard()
             self.directory(target.parent.parent, create=True)
             self.directory(target.parent, create=True)

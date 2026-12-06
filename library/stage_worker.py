@@ -204,37 +204,64 @@ def main() -> None:
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
             reading: ReadingPilot | ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
+            reading_pass_seconds = 120
+            if reading_enabled:
+                try:
+                    reading_pass_seconds = int(os.environ.get('BOOKSYS_READING_PASS_SECONDS', '120'))
+                except ValueError as exc:
+                    raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer') from exc
+                if reading_pass_seconds <= 0:
+                    raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer')
             reading_at = retirement_at = 0.0
             while not stop.is_set():
                 if reading_enabled and time.monotonic() >= reading_at:
+                    reading_until = time.monotonic() + reading_pass_seconds
                     try:
-                        with deadline(STEP_SECONDS):
-                            if reading is None:
-                                reading = reading_service(runtime.catalog, args.root/'library', args.reception)
-                            published = reading.step()
-                        if published:
-                            emit(service=service, stage='diagnostics', queue='copies', code='completed',
-                                 detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': published}])
+                        while not stop.is_set() and time.monotonic() < reading_until:
+                            with deadline(STEP_SECONDS):
+                                if reading is None:
+                                    reading = reading_service(runtime.catalog, args.root/'library', args.reception)
+                                result = reading.step()
+                            if isinstance(reading, ReadingContinuous):
+                                processed = result in ('done', 'retry')
+                            else:
+                                # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
+                                processed = False
+                                if result:
+                                    emit(service=service, stage='diagnostics', queue='copies', code='completed',
+                                         detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
+                            if not processed:
+                                reading_at = time.monotonic() + POLL_SECONDS
+                                break
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
-                    reading_at = time.monotonic() + POLL_SECONDS
+                        reading_at = time.monotonic() + POLL_SECONDS
                 for actor in actors:
                     if next_check.get(actor.queue, 0) > time.monotonic():
                         continue
-                    stamp = datetime.now(timezone.utc)
-                    with deadline(TIMEOUTS[actor.queue]):
-                        if actor.queue == 'collection':
-                            from booksys_core.scheduler import ScheduledCalls
-                            try:
-                                ScheduledCalls(args.collector, runtime.native.browser).recover_cleanup()
-                            except (CollectionError, LibraryError, OSError) as exc:
-                                emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded', **exception_details(exc))
-                        outcome = actor.step(now=stamp)  # Run one synchronous step per stage worker; independent stages may proceed in parallel.
-                    if outcome == 'nas_unavailable':
-                        next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
-                    elif outcome == 'idle':
-                        next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
+                    # A reading pass can hold the loop for reading_pass_seconds. Give the copies stage the same
+                    # budget: with one step per pass, one waiting item (oldest ready_at, 30 s backoff) took every
+                    # claim and starved the copies queue (2026-12-05, 798 ready, 0 done for 3 h).
+                    actor_until = time.monotonic() + (reading_pass_seconds if reading_enabled else 0)
+                    while True:
+                        stamp = datetime.now(timezone.utc)
+                        with deadline(TIMEOUTS[actor.queue]):
+                            if actor.queue == 'collection':
+                                from booksys_core.scheduler import ScheduledCalls
+                                try:
+                                    ScheduledCalls(args.collector, runtime.native.browser).recover_cleanup()
+                                except (CollectionError, LibraryError, OSError) as exc:
+                                    emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded', **exception_details(exc))
+                            outcome = actor.step(now=stamp)  # Run one synchronous step per stage worker; independent stages may proceed in parallel.
+                        if outcome == 'nas_unavailable':
+                            next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
+                            break
+                        if outcome == 'idle':
+                            next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
+                            break
+                        if stop.is_set() or time.monotonic() >= actor_until:
+                            break
                 if isinstance(reading, ReadingContinuous) and time.monotonic() >= retirement_at:
                     try:
                         with deadline(RETIRE_SECONDS):
