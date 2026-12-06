@@ -14,6 +14,18 @@ Publish independent CBZ copies with supported ComicInfo.xml metadata.
 Keep source and output hashes, file origins and transformation journals.
 
 Validate source integrity and converted page content independently.
+
+Florent decision 2026-12-06. Keep two whole-file SHA-256 proofs for each
+published copy. Establish source identity once. Reuse the intake digest when
+the file identity still matches. Read back the synced CBZ once to compute the
+installed digest. Verify that publication installs the file that passed readback.
+On recovery, recompute any proof that is no longer available.
+
+For archive sources, decode each page during conversion. Independently read
+the output ZIP to check CRCs, member order, page digests and ComicInfo metadata.
+Compare the page bytes with the validated page digests to avoid a second pixel
+decode. Keep image validation for PDF output.
+
 Reject unsafe archive paths and incomplete inputs.
 Accept single comic files up to 2 GiB for validation (Florent's decision,
 1 December 2026). Reinspect eligible size refusals from earlier reader policies.

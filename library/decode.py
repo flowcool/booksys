@@ -43,7 +43,7 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
     before = fingerprint(source)
     # Bound decoding wall time, including slow input reads (plus 1 s per 2 MiB of source); the process group is killed on expiry.
     evidence = operation in ('barcode_pages', 'printed_pages')
-    timeout = {'validate': 45, 'validate_generic': 45, 'validate_publication': 45,
+    timeout = {'validate': 45, 'validate_generic': 45, 'validate_publication': 45, 'readback': 45,
                'first_page': 45, 'barcode_pages': 45, 'printed_pages': 45,
                'cover_compare': 15, 'bundle': 180,
                'transform': 60}[operation]
