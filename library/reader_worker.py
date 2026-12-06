@@ -57,7 +57,7 @@ def is_macos_metadata(path: PurePosixPath) -> bool:
     return '__MACOSX' in path.parts[:-1] or path.name.startswith('._')
 
 
-def member(name: str, path: PurePosixPath, data: bytes, output: dict[str, Any]) -> None:
+def member(name: str, path: PurePosixPath, data: bytes, output: dict[str, Any], *, decode_pages: bool) -> None:
     if path.name == '.picasa.ini':
         if len(data) > 64 * 1024:
             raise LibraryError('Oversized Picasa ancillary file')
@@ -78,19 +78,20 @@ def member(name: str, path: PurePosixPath, data: bytes, output: dict[str, Any]) 
         output['embedded'] = metadata(data)
         output['source_comicinfo_base64'] = base64.b64encode(data).decode('ascii')
     elif path.suffix.lower() in PAGE_SUFFIXES:
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            with Image.open(io.BytesIO(data)) as image:
-                if image.format not in ('JPEG', 'PNG', 'WEBP', 'GIF'):
-                    raise LibraryError('Misleading image suffix')
-                image.verify()
-            with Image.open(io.BytesIO(data)) as image:
-                image.load()
-                if not output.get('cover'):
-                    image.thumbnail((320, 480))
-                    cover = io.BytesIO()
-                    image.convert('RGB').save(cover, format='PNG')
-                    output['cover'] = base64.b64encode(cover.getvalue()).decode('ascii')
+        if decode_pages:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                with Image.open(io.BytesIO(data)) as image:
+                    if image.format not in ('JPEG', 'PNG', 'WEBP', 'GIF'):
+                        raise LibraryError('Misleading image suffix')
+                    image.verify()
+                with Image.open(io.BytesIO(data)) as image:
+                    image.load()
+                    if not output.get('cover'):
+                        image.thumbnail((320, 480))
+                        cover = io.BytesIO()
+                        image.convert('RGB').save(cover, format='PNG')
+                        output['cover'] = base64.b64encode(cover.getvalue()).decode('ascii')
         output['pages'] += 1
         output['folders'].add(str(path.parent))
     else:
@@ -175,7 +176,7 @@ def _single_disk_zip64(handle: BinaryIO, end: int) -> bool:
 
 
 def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], None] | None = None,
-                    publication: bool = False) -> dict[str, Any]:
+                    publication: bool = False, decode_pages: bool = True) -> dict[str, Any]:
     output: dict[str, Any] = {'embedded': {}, 'pages': 0, 'folders': set()}
     expanded = 0
     count = 0
@@ -193,7 +194,7 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
         if not publication and is_macos_metadata(member_path):
             return
         before = output['pages']
-        member(name, member_path, data, output)
+        member(name, member_path, data, output, decode_pages=decode_pages)
         if publication and name == 'ComicInfo.xml':
             from library.xmlmetadata import validate_xml
 
@@ -227,6 +228,8 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
                 raise PendingFile('Multipart ZIP')
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
+            if publication:
+                output['member_order_sha256'] = hashlib.sha256(json.dumps(archive.namelist()).encode()).hexdigest()
             member_limit = MAX_ARCHIVE_MEMBERS + (1 if publication else 0)
             if len(entries) > member_limit:
                 raise LibraryError('Archive member count limit')
@@ -376,6 +379,7 @@ def main() -> None:
         worker()
         return
     transform = operation == 'transform'
+    readback = operation == 'readback'
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     output: dict[str, Any]
     file_hash = hashlib.sha256()
@@ -396,10 +400,16 @@ def main() -> None:
                         raise PendingFile(MULTIPLE_IMAGE_GROUPS)
                 if path.stat().st_size > MAX_FILE:
                     raise LibraryError('File size limit or empty file')
-            file_hash.update(magic)
-            while chunk := handle.read(1024 * 1024):
-                file_hash.update(chunk)
-        if real is None or (operation == 'validate_publication' and real != original_suffix.lower()):
+            if not (transform or readback):
+                file_hash.update(magic)
+                while chunk := handle.read(1024 * 1024):
+                    file_hash.update(chunk)
+        if readback:
+            if real != '.cbz':
+                raise LibraryError('Publication readback requires a CBZ')
+            request = json.loads(sys.stdin.buffer.read(2 * 1024**2))
+            output = inspect_archive(path, real, publication=True, decode_pages=request['decode_pages'])
+        elif real is None or (operation == 'validate_publication' and real != original_suffix.lower()):
             output = {'status': 'pending', 'reason': 'Suffix and actual format differ'}
         else:
             if operation == 'first_page':
@@ -451,9 +461,10 @@ def main() -> None:
                     else:
                         output = inspect_archive(path, real, sink=write_member)
                     write_member('ComicInfo.xml', xml)
+                    member_order = hashlib.sha256(json.dumps(archive.namelist()).encode()).hexdigest()
                 if output['status'] != 'validated':
                     raise PendingFile(output['reason'])
-                output['artifact_sha256'] = sha256(destination)
+                output['member_order_sha256'] = member_order
                 output['tool_versions'] = {**output.get('tool_versions', {}), 'python': platform.python_version(), 'archive_writer': 'stdlib.zipfile',
                     'xml_schema': schema.stem, 'schema_sha256': sha256(schema)}
                 if real == '.cbr':
@@ -474,7 +485,8 @@ def main() -> None:
                        or isinstance(exc, (ImportError, subprocess.TimeoutExpired, TimeoutError, MemoryError)))
         output = {'status': 'pending' if unavailable else 'rejected',
                   'reason': f'{type(exc).__name__}: {exc}'}
-    output['input_sha256'] = file_hash.hexdigest()
+    if not (transform or readback):
+        output['input_sha256'] = file_hash.hexdigest()
     output['original_suffix'] = original_suffix
     output['reader_policy'] = READER_POLICY
     print(json.dumps(output))

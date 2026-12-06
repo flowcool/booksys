@@ -22,6 +22,9 @@ import zlib
 import pikepdf
 from PIL import Image, ImageDraw, ImageFont
 
+from library.primitives import sync_dir
+from library.transform import readback_archive
+
 
 def rar_bytes(name: str, content: bytes) -> bytes:
     # Minimal stored RAR4, generated from synthetic bytes (no captured archive).
@@ -40,8 +43,26 @@ def worker(path: Path, operation: str, workdir: Path, *, request: dict | None = 
     process = subprocess.run([sys.executable, '-m', 'library.reader_worker', str(path),
                               path.suffix, operation, str(workdir)], input=json.dumps(request or {}).encode(),
                              capture_output=True, timeout=90, check=True)
-    result = json.loads(process.stdout)
+    return json.loads(process.stdout)
+
+
+def inspect(path: Path, workdir: Path) -> dict:
+    result = worker(path, 'validate', workdir)
     assert result['input_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest(), result
+    return result
+
+
+def convert(path: Path, workdir: Path, xml: bytes) -> dict:
+    result = worker(path, 'transform', workdir, request={'comicinfo': base64.b64encode(xml).decode()})
+    assert result['status'] == 'validated', result
+    assert 'input_sha256' not in result and 'artifact_sha256' not in result, result
+    result['xml_sha256'] = hashlib.sha256(xml).hexdigest()
+    output = workdir / 'book.cbz'
+    with output.open('rb') as stream:
+        os.fsync(stream.fileno())
+    sync_dir(workdir)
+    readback_archive(output, result)
+    assert result['artifact_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
     return result
 
 
@@ -106,20 +127,18 @@ with tempfile.TemporaryDirectory() as directory:
     with pikepdf.open(embedded_pdf) as document:
         embedded_jpeg = next(iter(document.pages[0].Resources.XObject.values())).read_raw_bytes()
     inspections, transforms = {}, {}
-    xml = base64.b64encode(b'<ComicInfo><Title>Synthetic</Title></ComicInfo>').decode()
+    xml = b'<ComicInfo><Title>Synthetic</Title></ComicInfo>'
     for case, source in {'.cbz': cbz, '.cbr': cbr, '.pdf': pdf, 'embedded.pdf': embedded_pdf}.items():
         before = source.read_bytes()
         suffix = source.suffix
-        inspection = worker(source, 'validate', root / (case + '-validate'))
+        inspection = inspect(source, root / (case + '-validate'))
         assert inspection['status'] == 'validated' and inspection['pages'] == 1, inspection
         inspections[case] = inspection
         workdir = root / (case + '-transform')
         output = workdir / 'book.cbz'
-        transform = worker(source, 'transform', workdir, request={'comicinfo': xml})
-        assert transform['status'] == 'validated', transform
-        assert transform['artifact_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
+        transform = convert(source, workdir, xml)
         with zipfile.ZipFile(output) as archive:
-            assert archive.read('ComicInfo.xml') == base64.b64decode(xml)
+            assert archive.read('ComicInfo.xml') == xml
             if suffix == '.pdf':
                 page_bytes = archive.read(transform['page_manifest'][0]['name'])
                 if source == embedded_pdf:
@@ -127,7 +146,7 @@ with tempfile.TemporaryDirectory() as directory:
                 else:
                     with Image.open(io.BytesIO(page_bytes)) as page_image:
                         assert page_image.format == 'JPEG' and page_image.size == (1250, 417)
-        readback = worker(output, 'validate', root / (case + '-readback'))
+        readback = inspect(output, root / (case + '-readback'))
         assert readback['status'] == 'validated' and readback['pages'] == 1, readback
         assert readback['page_manifest'] == transform['page_manifest'], (readback, transform)
         assert readback['embedded']['Title'] == 'Synthetic', readback
@@ -140,7 +159,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Malformed content must fail closed through the actual image reader.
     broken = root / 'broken.cbr'
     broken.write_bytes(cbr.read_bytes().replace(png, b'x' * len(png)))
-    assert worker(broken, 'validate', root / 'broken-validate')['status'] == 'rejected'
+    assert inspect(broken, root / 'broken-validate')['status'] == 'rejected'
     for source, case in ((pdf, '.pdf'), (embedded_pdf, 'embedded.pdf')):
         active = root / ('active-' + source.name)
         with pikepdf.open(source) as document:
@@ -149,11 +168,10 @@ with tempfile.TemporaryDirectory() as directory:
         # Validation only counts pages with pikepdf. Poppler extracts images or
         # rasterizes page content; neither conversion path executes OpenAction.
         # The CBZ retains only page images and ComicInfo, never PDF actions.
-        active_result = worker(active, 'validate', root / (case + '-active-validate'))
+        active_result = inspect(active, root / (case + '-active-validate'))
         assert active_result['status'] == 'validated' and active_result['pages'] == 1, active_result
         workdir = root / (case + '-active-transform')
-        active_transform = worker(active, 'transform', workdir, request={'comicinfo': xml})
-        assert active_transform['status'] == 'validated', active_transform
+        active_transform = convert(active, workdir, xml)
         assert active_transform['page_manifest'] == transforms[case]['page_manifest'], active_transform
         with zipfile.ZipFile(workdir / 'book.cbz') as archive:
             assert set(archive.namelist()) == {active_transform['page_manifest'][0]['name'], 'ComicInfo.xml'}

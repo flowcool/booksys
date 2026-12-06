@@ -112,6 +112,21 @@ class ReaderTests(unittest.TestCase):
                 self.assertEqual(inspect_file(published, stable_seconds=0)['status'], 'rejected')
             self.assertEqual(result['page_manifest'][0]['sha256'], hashlib.sha256(image_bytes()).hexdigest())
 
+    def test_transform_rejects_malformed_input_pages_before_output_readback(self):
+        from library.readers import sha256
+        from library.transform import transform_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, output = root / 'album.cbz', root / 'output'
+            output.mkdir()
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('001.png', image_bytes()[:32])
+            with patch('library.decode.WORK_ROOT', str(root)):
+                with self.assertRaisesRegex(LibraryError, 'Comic transformation blocked'):
+                    transform_archive(source, output, b'<ComicInfo/>', sha256(source))
+            self.assertEqual(list(output.iterdir()), [])
+
     def test_publication_allows_one_metadata_entry_outside_the_payload_budget(self):
         from library.reader_worker import inspect_archive
 

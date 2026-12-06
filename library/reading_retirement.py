@@ -20,10 +20,11 @@ from library.admission import admission_path, verify_admission
 from library.catalog import Catalog
 from library.locking import check_effect
 from library.operational_state import CopyOperations
-from library.origins import resolve_asset_origin
+from library.origins import resolve_verified_origin
 from library.primitives import LibraryError, WorkingState, atomic_yaml, lock, sync_dir
 from library.publication import Capacity, private_tree, publication_lock, rename_atomic, verify
-from library.readers import MAX_COMICINFO_BYTES, sha256
+from library.reader_inputs import FileIdentity, fingerprint, sha256
+from library.readers import MAX_COMICINFO_BYTES
 from library.reading import ReadingPublisher, configured, target_path
 from library.transform import transform_archive
 
@@ -121,7 +122,13 @@ def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) 
     directory = root / '.recovery' / 'reading-retirement' / operation
     retained, private = directory / 'book.cbz', path / 'book.cbz'
     if not directory.exists() and not directory.is_symlink():
-        verify(path, admission['manifest'])
+        verified_cbz = None
+        recorded = admission.get('transformation', {}).get('installed_file_identity')
+        if recorded is not None:
+            identity = fingerprint(private)
+            if list(identity) == recorded:
+                verified_cbz = identity, admission['manifest']['book.cbz']
+        verify(path, admission['manifest'], verified_cbz=verified_cbz)
         return False
     receipt = receipt_for(root, admission)
     if receipt is None:
@@ -216,7 +223,7 @@ class ReadingRetirement:
         if action == 'retire-and-reclaim' and seal is not None and not retained.exists():
             sync_dir(directory)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
-        origin_id, source = resolve_asset_origin(self.store, self.reception, state, asset)
+        origin_id, source, source_identity = resolve_verified_origin(self.store, self.reception, state, asset)
         result['origin'] = origin_id
         if action in ('reclaim', 'reclaim-preview'):
             if not retained.exists():
@@ -238,7 +245,7 @@ class ReadingRetirement:
             if retained.exists():
                 raise LibraryError('Finish reclaim before restoring from the original')
             xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
-            with self._reconstruct(source, xml, asset, sha, size) as rebuilt:
+            with self._reconstruct(source, source_identity, xml, asset, sha, size) as rebuilt:
                 self.store.verify_result(state.conflict)
                 restore_intent(directory, seal, create=True)
                 sync_dir(directory)
@@ -249,7 +256,7 @@ class ReadingRetirement:
         if action in ('reclaim', 'rebuild-check') or (action == 'retire-and-reclaim' and retained.exists()):
             assert receipt is not None
             xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
-            with self._reconstruct(source, xml, asset, sha, size):
+            with self._reconstruct(source, source_identity, xml, asset, sha, size):
                 pass
             self.store.verify_result(state.conflict)
             if action == 'rebuild-check':
@@ -264,7 +271,7 @@ class ReadingRetirement:
                 xml = member.read(MAX_COMICINFO_BYTES + 1)
             if hashlib.sha256(xml).hexdigest() != admission['transformation'].get('xml_sha256'):
                 raise LibraryError('Retirement XML does not match the admission journal')
-            with self._reconstruct(source, xml, asset, sha, size):
+            with self._reconstruct(source, source_identity, xml, asset, sha, size):
                 pass
             self.store.verify_result(state.conflict)
             if receipt is None:
@@ -297,14 +304,15 @@ class ReadingRetirement:
         sync_dir(directory)
 
     @contextmanager
-    def _reconstruct(self, source: Path, xml: bytes, asset: str, sha: str, size: int) -> Iterator[Path]:
+    def _reconstruct(self, source: Path, source_identity: FileIdentity, xml: bytes, asset: str,
+                     sha: str, size: int) -> Iterator[Path]:
         Capacity().check(self.root, size)
         staging = self.root / '.staging'
         if staging.is_symlink() or not staging.is_dir() or staging.stat().st_dev != self.root.stat().st_dev:
             raise LibraryError('Reconstruction requires private staging on the admission filesystem')
         private_tree(staging)
         with tempfile.TemporaryDirectory(prefix='reading-rebuild-', dir=staging) as scratch:
-            rebuilt = transform_archive(source, Path(scratch), xml, asset)
+            rebuilt = transform_archive(source, Path(scratch), xml, asset, source_identity=source_identity)
             if rebuilt['artifact_sha256'] != sha:
                 raise LibraryError('Original does not reconstruct the exact admitted CBZ')
             yield Path(scratch) / 'book.cbz'

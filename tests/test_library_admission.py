@@ -53,6 +53,124 @@ class AdmissionTests(unittest.TestCase):
             self.assertFalse((publisher.root / desired['target']).exists())
             self.assertEqual(sha256(original), original_sha)
 
+    def test_publication_hashes_source_once_and_reads_back_one_output(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+
+        for reuse in (False, True):
+            with self.subTest(reuse_intake_digest=reuse), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                catalog, reception, original, key = setup_library(root, self)
+                if not reuse:
+                    replacement = original.with_suffix('.part')
+                    replacement.write_bytes(original.read_bytes())
+                    replacement.replace(original)
+                hashed = []
+
+                def record_hash(path):
+                    if path.suffix == '.cbz':
+                        hashed.append(path)
+                    return sha256(path)
+
+                publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True)
+                with ExitStack() as stack:
+                    for module in ('reader_inputs', 'origins', 'admission', 'transform', 'readers', 'publication'):
+                        stack.enter_context(patch(f'library.{module}.sha256', side_effect=record_hash, create=True))
+                    result = publisher.publish_asset(key)
+                self.assertEqual(len(hashed), 1 if reuse else 2, hashed)
+                self.assertEqual(hashed.count(original), 0 if reuse else 1)
+                published = publisher.root / result['target'] / 'book.cbz'
+                self.assertEqual(result['manifest']['book.cbz'], sha256(published))
+
+    def test_publication_rejects_output_drift_during_independent_zip_readback(self):
+        import struct
+        from unittest.mock import patch
+
+        from library.primitives import LibraryError
+        from library.transform import readback_archive
+        from test_library_readers import image_bytes
+
+        for mutation in ('order', 'crc', 'metadata', 'page'):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                catalog, reception, _, key = setup_library(root, self, pages=2)
+                publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True)
+
+                def alter_then_read(path, outcome):
+                    with zipfile.ZipFile(path) as archive:
+                        entries = [(member, archive.read(member)) for member in archive.infolist()]
+                    if mutation == 'crc':
+                        entry, _ = entries[0]
+                        damaged = bytearray(path.read_bytes())
+                        name_size, extra_size = struct.unpack_from('<HH', damaged, entry.header_offset + 26)
+                        damaged[entry.header_offset + 30 + name_size + extra_size] ^= 1
+                        path.write_bytes(damaged)
+                    else:
+                        if mutation == 'order':
+                            entries[0], entries[1] = entries[1], entries[0]
+                        with zipfile.ZipFile(path, 'w') as archive:
+                            for entry, payload in entries:
+                                if mutation == 'metadata' and entry.filename == 'ComicInfo.xml':
+                                    payload = b'<ComicInfo><Title>Unrelated title</Title></ComicInfo>'
+                                if mutation == 'page' and entry.filename.endswith('.png'):
+                                    payload = image_bytes()[:-1]
+                                archive.writestr(entry, payload)
+                    return readback_archive(path, outcome)
+
+                with patch('library.admission.readback_archive', side_effect=alter_then_read):
+                    with self.assertRaisesRegex(LibraryError, 'independent page/content readback'):
+                        publisher.publish_asset(key)
+                self.assertIsNone(catalog.get('assets', key).get('admission'))
+
+    def test_publication_rejects_same_size_original_replacement_and_symlink(self):
+        from library.primitives import LibraryError
+
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                catalog, reception, original, key = setup_library(root, self)
+
+                def change_original(phase, _op):
+                    if phase != 'transforming':
+                        return
+                    replacement = original.with_suffix('.part')
+                    replacement.write_bytes(original.read_bytes())
+                    if symlink:
+                        original.unlink()
+                        original.symlink_to(replacement)
+                    else:
+                        replacement.replace(original)
+
+                publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True, fault=change_original)
+                with self.assertRaisesRegex(LibraryError, 'Transform source changed|Symlink in transformation paths'):
+                    publisher.publish_asset(key)
+                self.assertIsNone(catalog.get('assets', key).get('admission'))
+
+    def test_recovery_recomputes_the_readback_after_an_interruption(self):
+        from unittest.mock import patch
+
+        for phase in ('prepared', 'verified', 'after_substitution'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                catalog, reception, _, key = setup_library(root, self)
+
+                def stop(at, _op):
+                    if at == phase:
+                        raise RuntimeError('interrupted')
+
+                publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True, fault=stop)
+                with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                    publisher.publish_asset(key)
+                publisher.fault = lambda *_args: None
+                initial, = publisher.operations.for_asset(key, publisher.operation_applies)
+                with patch('library.publication.sha256', wraps=sha256) as hashes:
+                    publisher.reconcile(asset=key)
+                cbz_reads = [call.args[0] for call in hashes.call_args_list if call.args[0].suffix == '.cbz']
+                self.assertEqual(len(cbz_reads), 1)
+                result = publisher.operations.get(initial['id'])
+                self.assertEqual(result['phase'], 'committed')
+                self.assertEqual(result['manifest'], initial['manifest'])
+
     def test_scoped_recovery_on_postgresql(self):
         from library.operational_state import CopyOperations
         from library.primitives import empty, LibraryError

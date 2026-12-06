@@ -10,7 +10,7 @@ from stat import S_ISREG
 from library.catalog import Catalog
 from library.relocation import matches_retained
 from library.primitives import LibraryError, digest
-from library.readers import fingerprint, sha256
+from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reception import reception_path
 from library.telegram_paths import ARCHIVE_PREFIX, ARCHIVE_ROOT, archive_relative
 
@@ -96,7 +96,8 @@ def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[
             raise LibraryError('Multipart source part changed')
 
 
-def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str) -> tuple[str, Path]:
+def resolve_verified_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str, *,
+                            reuse_intake_digest: bool = True) -> tuple[str, Path, FileIdentity]:
     from library.bundles import same_members, verify_directory
     errors = []
     for oid in state['assets'][asset_id]['origins']:
@@ -118,7 +119,7 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
                     raise LibraryError('Bundle parent changed or unavailable')
                 from library.media_paths import bundle_inputs
                 directory = bundle_inputs(store.directory) / str(origin['parent_sha256'])
-                manifest = verify_directory(directory, origin['parent_sha256'])
+                manifest = verify_directory(directory, origin['parent_sha256'], selected_member=origin['member'])
                 verify_source_parts(reception, parent, manifest, allow_missing=not external)
                 bundle = parent.get('bundle', {})
                 if not external and isinstance(bundle, dict) and 'members' not in bundle:
@@ -136,20 +137,28 @@ def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any],
                 path = directory / str(member['file'])
             elif is_archive_origin(origin):
                 path, stamp = archive_source_stamp(origin)
-                if sha256(path) != asset_id or fingerprint(path) != stamp:
-                    raise LibraryError('Telegram archive file SHA-256 differs from the receipt or the file changed')
-                return oid, path
+                try:
+                    verified = verify_source_identity(path, asset_id, origin.get('fingerprint') if reuse_intake_digest else None)
+                    if verified != stamp:
+                        raise LibraryError('Origin changed')
+                except LibraryError as exc:
+                    raise LibraryError('Telegram archive file SHA-256 differs from the receipt or the file changed') from exc
+                return oid, path, verified
             elif origin['source'].startswith('external:'):
                 path = external_source_path(origin)
             else:
                 relative = Path(origin['path'])
                 path = reception_path(reception, str(relative.parent), relative.name)
-            if sha256(path) != asset_id:
-                raise LibraryError('Origin bytes changed')
-            return oid, path
+            retained = origin.get('fingerprint') if reuse_intake_digest and not origin.get('parent_origin') else None
+            return oid, path, verify_source_identity(path, asset_id, retained)
         except (LibraryError, OSError, KeyError) as exc:
             errors.append(str(exc))
     raise LibraryError('; '.join(errors) if errors else 'No validated origin with matching asset hash is available')
+
+
+def resolve_asset_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str) -> tuple[str, Path]:
+    oid, path, _ = resolve_verified_origin(store, reception, state, asset_id, reuse_intake_digest=False)
+    return oid, path
 
 
 def resolve_asset(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str) -> Path:
