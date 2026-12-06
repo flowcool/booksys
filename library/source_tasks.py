@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 from library.primitives import LibraryError, digest
 from library.stage_model import Task
-from library.operational_fields import sync, records
+from library.operational_fields import records, sync, values
 
 MAX_SOURCES = 16
 
@@ -129,19 +129,23 @@ class SourcePolicy:
             binding=native.get('bindings',{}).get(entity)
             if binding is not None:
                 binding={**binding,'registration_kind':value.get('kind','monitor'),'projection_guard':guard_value}
+            kind, identity, original, registration_kind = values('source_inputs', binding or {})
             members.append({'entity':key,'input_revision':record['input_revision'],'method':record['method'],
-                'guard':digest(guard_value),'binding':encode(binding) if binding is not None else None})
-        db.execute('INSERT INTO source_inputs(source,entity,input_revision,method,guard,progress,binding) '
-                   'SELECT %s,entity,input_revision,method,guard,NULL,binding FROM jsonb_to_recordset(%s::jsonb) '
-                   'AS i(entity text,input_revision text,method text,guard text,binding text) ORDER BY entity COLLATE "C" '
+                'guard':digest(guard_value),'binding':encode(binding) if binding is not None else None,
+                'kind':kind,'identity':identity,'original':original,'registration_kind':registration_kind})
+        db.execute('INSERT INTO source_inputs(source,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind) '
+                   'SELECT %s,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind '
+                   'FROM jsonb_to_recordset(%s::jsonb) AS i(entity text,input_revision text,method text,guard text,binding text,'
+                   'kind text,identity text,original text,registration_kind text) ORDER BY entity COLLATE "C" '
                    'ON CONFLICT(source,entity) DO UPDATE SET progress=CASE WHEN source_inputs.input_revision=excluded.input_revision '
                    'AND source_inputs.method=excluded.method AND source_inputs.guard=excluded.guard THEN source_inputs.progress ELSE NULL END, '
-                   'input_revision=excluded.input_revision,method=excluded.method,guard=excluded.guard,binding=excluded.binding '
-                   'WHERE (source_inputs.input_revision,source_inputs.method,source_inputs.guard,source_inputs.binding) '
-                   'IS DISTINCT FROM (excluded.input_revision,excluded.method,excluded.guard,excluded.binding)',
+                   'input_revision=excluded.input_revision,method=excluded.method,guard=excluded.guard,binding=excluded.binding,'
+                   'kind=excluded.kind,identity=excluded.identity,original=excluded.original,registration_kind=excluded.registration_kind '
+                   'WHERE (source_inputs.input_revision,source_inputs.method,source_inputs.guard,source_inputs.binding,'
+                   'source_inputs.kind,source_inputs.identity,source_inputs.original,source_inputs.registration_kind) '
+                   'IS DISTINCT FROM (excluded.input_revision,excluded.method,excluded.guard,excluded.binding,'
+                   'excluded.kind,excluded.identity,excluded.original,excluded.registration_kind)',
                    (source,json.dumps(members,ensure_ascii=False)))
-        for member in members:
-            sync(db,'source_inputs',(source,member['entity']),decode(member['binding']) if member['binding'] is not None else {})
         db.execute('DELETE FROM source_inputs WHERE source=%s AND NOT entity=ANY(%s::text[])',
                    (source,[row['entity'] for row in members]))
 
