@@ -1,5 +1,6 @@
 """Neutral parser seams: source ambiguity never becomes an arbitrary match."""
 import unittest
+from unittest.mock import patch
 from library.french_metadata import parse_series_search, parse_series_albums, parse_album_page
 
 BASE='https://www.bedetheque.com'
@@ -79,6 +80,29 @@ class FrenchMetadataTests(unittest.TestCase):
         self.assertEqual(result.status,'ambiguous')
         self.assertTrue(result.truncated)
         self.assertFalse(any('/ajax/' in url for url in source.urls))
+
+    def test_discovery_reuses_unchanged_index_and_reads_changed_body(self) -> None:
+        from library.french_metadata import discover
+        from library.french_source import ProviderPage
+
+        class Source:
+            index = b'<a href="/serie/index/s/411">Cache Fixture</a>'
+
+            def get(self, url: str) -> ProviderPage:
+                body = self.index.decode() if url.endswith('/bandes_dessinees_C.html') else (
+                    '<ul class="bdt-box-albums-liste"><li><a href="/album/index/i/411">Album</a></li></ul>')
+                return ProviderPage('ok', url, body)
+
+        source = Source()
+        with patch('library.french_metadata.parse_series_search', wraps=parse_series_search) as parse:
+            first = discover(source, 'Cache Fixture')
+            self.assertEqual([row.reference_id for row in first.candidates], ['411'])
+            self.assertEqual(discover(source, 'cache fixture'), first)
+            self.assertEqual(parse.call_count, 1)
+
+            source.index = b'<a href="/serie/index/s/411">Different Fixture</a>'
+            self.assertEqual(discover(source, 'Cache Fixture').status, 'no_candidate')
+            self.assertEqual(parse.call_count, 2)
 
     def test_robots_combines_repeated_wildcard_groups(self):
         from library.french_source import robots_allowed
