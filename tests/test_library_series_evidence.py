@@ -113,7 +113,8 @@ class SeriesEvidenceTests(unittest.TestCase):
                          'series_identified')
 
     def test_adult_telegram_scopes_require_independent_series_evidence(self):
-        for scope, peer in (('BD_X18', 1235693416), ('Hentais_Scans_World', 1645254779)):
+        for scope, peer in (('BD_X18', 1235693416), ('Hentais_Scans_World', 1645254779),
+                            ('BD_Adults', 2379919217)):
             with self.subTest(scope=scope):
                 item = asset('19', '19')
                 item['origins'] = ['o']
