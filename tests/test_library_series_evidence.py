@@ -112,6 +112,22 @@ class SeriesEvidenceTests(unittest.TestCase):
         self.assertEqual(decide(item, [], [RECORD, independent], family='BD_X18')['status'],
                          'series_identified')
 
+    def test_adult_telegram_scopes_require_independent_series_evidence(self):
+        for scope, peer in (('BD_X18', 1235693416), ('Hentais_Scans_World', 1645254779)):
+            with self.subTest(scope=scope):
+                item = asset('19', '19')
+                item['origins'] = ['o']
+                item['work_result'] = {'status': 'review', 'work': {}}
+                path = f'telegram-archive/{scope}/1_Asterix.cbz'
+                state = {'assets': {ASSET: item}, 'origins': {'o': {
+                    'path': path, 'source': 'external:' + path,
+                    'telegram': {'channel': peer, 'topic': None, 'message': 1}}}}
+                with patch.dict(os.environ, {'BOOKSYS_SERIES_IDENTIFIED': '1'}), patch(
+                        'library.series_evidence.query',
+                        side_effect=lambda _, provider, *args, **kwargs: [RECORD] if provider == 'bnf' else []):
+                    apply(state, ASSET, None)
+                self.assertEqual(item['work_result']['status'], 'review')
+
     def test_collection_number_cannot_hide_a_different_printed_work_title(self):
         item = asset('7', series='Example Collection')
         item['printed']['pages'][0]['fields'].update(title='First Story', authors=[], publisher=None)

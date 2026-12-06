@@ -15,6 +15,18 @@ from library.primitives import telegram_origin_id
 from postgres_fixture import create_catalog
 
 
+CHANNEL_SCOPES = (
+    ("BD_FrBe", 1477882596, False),
+    ("BD_Mangas", 1257288346, False),
+    ("Hentais_Scans_World", 1645254779, True),
+    ("N_art_BD_FR", 1715660604, False),
+    ("N_art_BD_FRBE", 1774120183, False),
+    ("N_art_Comics", 1886294090, False),
+    ("N_art_BDP", 2001072465, False),
+    ("N_art_Mangas", 2203574051, False),
+)
+
+
 @unittest.skipUnless(os.environ.get("BOOKSYS_TEST_PG_DSN_FILE"), "requires disposable PostgreSQL")
 class TelegramPullTests(unittest.TestCase):
     def setUp(self):
@@ -40,8 +52,8 @@ class TelegramPullTests(unittest.TestCase):
 
     def row(self, scope="BD_X18", message=9100, *, name="Album.cbz", data=b"comics"):
         peer, topic = {"BD_X18": (1235693416, None), "bd_fr": (1219883119, 96714),
-                       "webtoons-vf": (1288796629, None), "BD_FrBe": (1477882596, None),
-                       "BD_Mangas": (1257288346, None)}[scope]
+                       "webtoons-vf": (1288796629, None),
+                       **{name: (peer, None) for name, peer, _ in CHANNEL_SCOPES}}[scope]
         prefix = f"{peer}_{message}" if scope == "webtoons-vf" else str(message)
         return {"schema": 1, "peer": peer, "topic": topic, "message": message,
                 "path": f"{scope}/{prefix}_{name}", "original_name": name, "size": len(data),
@@ -71,21 +83,24 @@ class TelegramPullTests(unittest.TestCase):
         with self.catalog.backend()._database.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM work_items WHERE stage=\x27intake\x27").fetchone()[0], 3)
 
-    def test_franco_belgian_and_manga_channels_register_origins_that_are_not_adult(self):
+    def test_channel_scopes_register_origins_with_the_expected_adult_classification(self):
         from library.reading_adult import adult_origin
         from library.telegram_pull import TelegramPull
+        scopes = ("BD_X18", "bd_fr", *(scope for scope, _, _ in CHANNEL_SCOPES))
         with patch.dict(os.environ, {"BOOKSYS_TELEGRAM_PULL": "1",
-                                     "BOOKSYS_TELEGRAM_SCOPES": "BD_X18,bd_fr,BD_FrBe,BD_Mangas"}):
-            self.assertEqual(TelegramPull.configured(self.catalog).scopes,
-                             ("BD_X18", "bd_fr", "BD_FrBe", "BD_Mangas"))
-        for scope, peer in (("BD_FrBe", 1477882596), ("BD_Mangas", 1257288346)):
-            self.head(scope)
-            self.page(scope, 1, self.row(scope, message=54513))
-            TelegramPull(self.catalog, (scope,), root=self.feed).poll(now=self.now)
-            origin_id = telegram_origin_id(peer, 54513)
-            origin = self.catalog.get("origins", origin_id)
-            self.assertEqual(origin["path"], f"telegram-archive/{scope}/54513_Album.cbz")
-            self.assertFalse(adult_origin({origin_id: origin}))
+                                     "BOOKSYS_TELEGRAM_SCOPES": ",".join(scopes)}):
+            configured = TelegramPull.configured(self.catalog)
+            self.assertIsNotNone(configured)
+            self.assertEqual(configured.scopes, scopes)
+        for scope, peer, adult in CHANNEL_SCOPES:
+            with self.subTest(scope=scope):
+                self.head(scope)
+                self.page(scope, 1, self.row(scope, message=54513))
+                TelegramPull(self.catalog, (scope,), root=self.feed).poll(now=self.now)
+                origin_id = telegram_origin_id(peer, 54513)
+                origin = self.catalog.get("origins", origin_id)
+                self.assertEqual(origin["path"], f"telegram-archive/{scope}/54513_Album.cbz")
+                self.assertEqual(adult_origin({origin_id: origin}), adult)
 
     def test_generic_archives_retry_the_saved_page_and_use_normal_intake(self):
         from io import BytesIO

@@ -13,6 +13,7 @@ from library.french_metadata import clean_discovery_label
 from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
+from library.telegram_paths import ADULT_SCOPES, SCOPES
 from library.work_identity import informative, normalized
 
 METHOD = 'printed-series-volume-abc-v1'
@@ -121,8 +122,8 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
         name = telegram.get('original_name') or origin.get('member') or path
         if name:
             names.append(PurePosixPath(name).name)
-        if ('bd_x18' in path.casefold() or '@bd_x18' in str(name).casefold()
-                or str(telegram.get('channel')) == '1235693416'):
+        if any(scope.casefold() in path.casefold() or '@' + scope.casefold() in str(name).casefold()
+               or str(telegram.get('channel')) == str(SCOPES[scope][0]) for scope in ADULT_SCOPES):
             adult = True
         if family := origin.get('family'):
             if family in ('BD', 'Manga', 'Comics'):
