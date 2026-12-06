@@ -135,6 +135,10 @@ class Providers:
             return {'status': 'robots_disallowed', 'reason': 'Robots policy disallows cover'}
         return self.get(url, binary=True)
 
+    def cached_page(self, url: str) -> dict[str, Any]:
+        """Read retained evidence without a network lock or a provider event."""
+        return self._get(url, cached_only=True)
+
     def _get(self, url: str, *, binary: bool = False, cached_only: bool = False) -> dict[str, Any]:
         parts = urlsplit(url)
         if (parts.scheme != 'https' or parts.hostname not in
@@ -483,7 +487,7 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     from library.asset_evidence import bind_evidence
     from library.periodicals import adult_periodical_result, periodical_result
     from library.printed_model import single_printed_isbn
-    from library.private_units import STATUS as PRIVATE, file_evidence_digest, private_result
+    from library.private_units import STATUS as PRIVATE, bound_album, file_evidence_digest, private_result
     from library.reading_adult import adult_origin
     evidence = bind_evidence(state, asset_id)
     periodical = periodical_result(evidence)
@@ -492,11 +496,15 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
         return state
     previous = asset.get('work_result', {})
     adult = adult_origin({oid: state['origins'][oid] for oid in asset.get('origins', [])})
-    if not references and adult and previous.get('status') != 'series_identified':
-        if (previous.get('status') == PRIVATE and previous.get('private_evidence', {}).get('file_input')
-                == file_evidence_digest(asset, evidence)):
-            return state
-        exclusive = private_result(asset, evidence, lambda url, **kw: providers.get(url, **kw))
+    if adult and previous.get('status') != 'series_identified':
+        exclusive = None
+        if not references:
+            album = bound_album(asset, evidence, lambda url: providers.cached_page(url))
+            prior_evidence = previous.get('private_evidence', {})
+            if (previous.get('status') == PRIVATE and prior_evidence.get('file_input')
+                    == file_evidence_digest(asset, evidence) and prior_evidence.get('album', {}) == album):
+                return state
+            exclusive = private_result(asset, evidence, album)
         if exclusive is None:
             exclusive = adult_periodical_result(asset, evidence)
         if exclusive is not None:

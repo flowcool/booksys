@@ -10,6 +10,18 @@ KEY = 'a' * 64
 
 
 class BDneXFallbackTests(unittest.TestCase):
+    def test_integer_printed_number_is_used_in_fallback_query(self):
+        asset = {'sha256': KEY, 'printed': {'status': 'ok', 'asset': KEY, 'pages': [
+            {'page': 1, 'fields': {'series': 'Printed series', 'volume_number': 4, 'confidence': .9}},
+        ]}}
+        client = Mock()
+        client.match.side_effect = [{'status': 'ok', 'candidates': []}, {'status': 'ok', 'candidates': []}]
+        inputs = [{'path': 'Original label.cbz', 'embedded': {}}]
+
+        match_with_fallbacks(client, KEY, asset, {'labels': ['Original label']}, inputs, {})
+
+        client.match.assert_called_with(KEY, [{'path': 'Printed series - T4.cbz', 'embedded': {}}], identity={})
+
     def test_worker_keeps_fallback_provenance_without_accepting_a_conflicting_number(self):
         asset = {'sha256': KEY, 'origins': ['source'], 'printed': {'status': 'ok', 'asset': KEY, 'pages': [
             {'page': 1, 'fields': {'series': 'Printed series', 'volume_number': '4', 'confidence': .9}},

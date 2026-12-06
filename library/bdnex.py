@@ -224,6 +224,8 @@ def printed_series_queries(asset: dict[str, Any], key: str) -> list[str]:
 def _series_query(series: Any, number: Any) -> str:
     if not isinstance(series, str) or not series.strip():
         return ''
+    if type(number) is int:
+        number = str(number)
     if not number:
         return series.strip()
     if isinstance(number, str) and re.fullmatch(r'[0-9]{1,4}', number.strip()):

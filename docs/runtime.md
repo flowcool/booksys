@@ -220,6 +220,7 @@ For adult reclassification, use the same commands with `--adult` after
 to list the moves and holds. The adult journal uses
 `.booksys/reading-adult-relocation.yaml`. Keep the prior naming journal.
 If a CBZ needs the adult rating, the manifest marks it with `tag_adult`.
+An existing periodical stays at the same path under `periodicals/`.
 Allow space for one new CBZ per marked entry. Keep the original file and
 the proof under `.booksys/reading-adult-files/` for rollback. Pause Komga
 and other writers until the post-apply preview passes for the same manifest.

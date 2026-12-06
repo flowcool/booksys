@@ -39,7 +39,7 @@ class BusinessStages:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
                 references = read_references(self.catalog.directory)
-            for obligation in self.obligations(state, key, now=now, references=references):
+            for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
                 if (obligation.stage == 'metadata' and prior.get('outcome') == 'retry' and failures
@@ -71,7 +71,8 @@ class BusinessStages:
 
     @staticmethod
     def obligations(state: dict[str, Any], key: str, *, now: datetime,
-                    references: dict[str, dict[str, Any]] | None = None) -> list[Obligation]:
+                    references: dict[str, dict[str, Any]] | None = None,
+                    providers: Providers | None = None) -> list[Obligation]:
         """One domain policy for discovery and atomic completion successors."""
         asset = state['assets'][key]
         result: list[Obligation] = []
@@ -103,13 +104,18 @@ class BusinessStages:
             status != 'identified' and (changed or due <= now or method_changed)))
         if not webtoon and status == 'private':
             from library.asset_evidence import bind_evidence
-            from library.private_units import file_evidence_digest
+            from library.private_units import bound_album, file_evidence_digest, private_evidence_digest
             from library.reading_adult import adult_origin
 
             inputs = bind_evidence(state, key)
-            private_input = file_evidence_digest(asset, inputs)
             adult = adult_origin({oid: state['origins'][oid] for oid in asset['origins']})
-            changed = not adult or private_input != recorded.get('private_evidence', {}).get('file_input')
+            prior_evidence = recorded.get('private_evidence', {})
+            prior_album = prior_evidence.get('album', {})
+            # Discovery checks the shared cache. Successors without a cache reader retain the recorded proof.
+            album = (bound_album(asset, inputs, providers.cached_page)
+                     if providers is not None and has_valid_origin and adult else prior_album)
+            private_input = private_evidence_digest(file_evidence_digest(asset, inputs), album)
+            changed = not adult or private_input != private_evidence_digest(prior_evidence.get('file_input'), prior_album)
             metadata_due = has_valid_origin and changed
         if not webtoon and status == 'identified':
             from library.work_enrichment import series_family_album

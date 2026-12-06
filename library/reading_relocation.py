@@ -46,6 +46,10 @@ class Move:
     mtime_ns: int
     tag_adult: bool = False
 
+    @property
+    def in_place(self) -> bool:
+        return self.source == self.target
+
     @classmethod
     def parse(cls, raw: dict[str, Any], *, adult: bool = False) -> Move:
         from library.reading import HASH
@@ -73,9 +77,13 @@ class Move:
                     or '..' in path.parts or path.suffix != '.cbz'
                     or any(part.startswith('.') for part in path.parts)):
                 raise LibraryError('Invalid reading relocation path')
+        source_root, target_root = (Path(raw[field]).parts[0] for field in ('source', 'target'))
+        if adult and source_root == FAMILY_ROOTS['Periodical']:
+            if raw['source'] != raw['target'] or not raw.get('tag_adult') or raw['alias'] == raw['issue']:
+                raise LibraryError('Adult periodical relocation requires an in-place rating update')
+            return cls(**raw)
         if path_key(raw['source']) == path_key(raw['target']):
             raise LibraryError('Relocation paths must be distinct')
-        source_root, target_root = (Path(raw[field]).parts[0] for field in ('source', 'target'))
         valid_roots = (source_root != ADULT_ROOT and target_root == ADULT_ROOT if adult
                        else source_root == target_root)
         if not valid_roots or raw['alias'] == raw['issue']:
@@ -93,9 +101,9 @@ def moves_from(data: Any, *, adult: bool = False) -> list[Move]:
     if not isinstance(data['moves'], list) or not data['moves'] or any(not isinstance(x, dict) for x in data['moves']):
         raise LibraryError('Reading relocation requires exact entries')
     moves = [Move.parse(raw, adult=adult) for raw in data['moves']]
-    names = {path_key(name) for move in moves for name in (move.source, move.target)}
+    names = [path_key(move.source) for move in moves] + [path_key(move.target) for move in moves if not move.in_place]
     aliases = [move.alias for move in moves if move.alias]
-    if (len(names) != 2 * len(moves) or len({move.asset for move in moves}) != len(moves)
+    if (len(set(names)) != len(names) or len({move.asset for move in moves}) != len(moves)
             or len({move.issue for move in moves}) != len(moves) or len(set(aliases)) != len(aliases)):
         raise LibraryError('Reading relocation has overlapping paths or assets')
     return moves
@@ -131,7 +139,8 @@ class ReadingRelocation:
         if state['phase'] != 'complete':
             from library.primitives import LibraryLockBusy
             raise LibraryLockBusy('Reading relocation is in progress')
-        return {move.issue: (move.target, move.alias) for move in self.verify_plan(state['plan'], records)}
+        return {move.issue: (move.target, move.alias) for move in self.verify_plan(state['plan'], records)
+                if not move.in_place}
 
     def verify_plan(self, plan: dict[str, Any], records: dict[str, Record]) -> list[Move]:
         moves = moves_from(plan, adult=self.adult)
@@ -152,15 +161,20 @@ class ReadingRelocation:
                 raise LibraryError('Relocation does not match the finalized publication receipt')
             if move.alias in records or (self.adult and move.alias != previous.get(move.issue, ('', ''))[1]):
                 raise LibraryError('Relocation alias is already reserved')
+            if move.in_place:
+                continue
             series_key = (move.alias or move.issue).partition(':')[0]
             folder = path_key(Path(move.target).parent.as_posix())
             if Path(move.target).parent.name != '_oneshots' and folders.setdefault(folder, series_key) != series_key:
                 raise LibraryError('Relocation series would share one folder')
             if series.setdefault(series_key, folder) != folder:
                 raise LibraryError('Relocation series has conflicting folders')
-        old_targets = {path_key(row['target']) for row in records.values()}
-        old_targets.update(path_key(target) for target, _ in previous.values())
-        if any(path_key(move.target) in old_targets for move in moves):
+        old_targets: dict[str, set[str]] = defaultdict(set)
+        for key, row in records.items():
+            old_targets[path_key(row['target'])].add(key)
+        for key, (target, _) in previous.items():
+            old_targets[path_key(target)].add(key)
+        if any(old_targets[path_key(move.target)] - ({move.issue} if move.in_place else set()) for move in moves):
             raise LibraryError('Relocation target is reserved by a publication')
         return moves
 
@@ -209,13 +223,22 @@ class ReadingRelocation:
                     continue
                 if row['pending']:
                     raise LibraryError('Publication receipt is pending')
+                self.collision(source)
+                for directory in (source.parent.parent, source.parent):
+                    self.publisher.directory(directory)
+                info = source.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise LibraryError('Reading source is not a regular file')
+                tag_adult = False
                 if self.adult:
-                    if Path(current).parts[0] in (ADULT_ROOT, FAMILY_ROOTS['Periodical']):
-                        if not has_adult_rating(source):
+                    source_root = Path(current).parts[0]
+                    tag_adult = not has_adult_rating(source)
+                    if source_root == ADULT_ROOT or (source_root == FAMILY_ROOTS['Periodical'] and not tag_adult):
+                        if tag_adult:
                             raise LibraryError('Adult reading CBZ has no exact adult rating')
                         unchanged.append(current)
                         continue
-                    target = adult_relocation_target(current)
+                    target = current if source_root == FAMILY_ROOTS['Periodical'] else adult_relocation_target(current)
                     alias = prior_alias
                 else:
                     book = describe_asset(catalogue, row['asset'], asset, allow_integrals=True,
@@ -229,28 +252,22 @@ class ReadingRelocation:
                     if Path(current).parts[0] != Path(target).parts[0]:
                         raise LibraryError('Use the adult relocation for a root change')
                     alias = book.issue_key if key != book.issue_key else ''
-                self.collision(source)
                 self.collision(self.publisher.root / target)
-                for directory in (source.parent.parent, source.parent):
-                    self.publisher.directory(directory)
-                info = source.lstat()
-                if not stat.S_ISREG(info.st_mode):
-                    raise LibraryError('Reading source is not a regular file')
-                if current == target:
+                if current == target and not tag_adult:
                     if alias:
                         raise LibraryError('An alias without a move requires separate review')
                     unchanged.append(current)
                     continue
-                if path_key(target) in occupied or self.exists(self.publisher.root / target):
+                if current != target and (path_key(target) in occupied or self.exists(self.publisher.root / target)):
                     raise LibraryError('Destination is already occupied or reserved')
                 folder = Path(target).parent
                 run = (alias or key).partition(':')[0]
-                if self.adult and folder.name != ONE_SHOTS:
+                if self.adult and current != target and folder.name != ONE_SHOTS:
                     if adult_folders.get(path_key(str(folder)), run) != run:
                         raise LibraryError('Relocation series would share one folder')
                 move = Move(row['asset'], key, alias, row['sha256'], current, target,
                             sha256(source), info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns,
-                            self.adult and not has_adult_rating(source))
+                            tag_adult)
                 self.file(source, move)
                 moves.append(move)
             except (LibraryError, OSError) as exc:
@@ -260,6 +277,8 @@ class ReadingRelocation:
         folders: dict[str, set[str]] = defaultdict(set)
         runs: dict[str, set[str]] = defaultdict(set)
         for move in moves:
+            if move.in_place:
+                continue
             run = (move.alias or move.issue).partition(':')[0]
             folder = Path(move.target).parent
             if folder.name != '_oneshots':
@@ -345,6 +364,21 @@ class ReadingRelocation:
             source, target = target, source
         if move.tag_adult:
             retained, tagged, _ = self.tag_paths(move)
+            if move.in_place:
+                tagged_now = self.in_place_tagged(move)
+                if rollback:
+                    if tagged_now:
+                        self.replace_tag(retained, target, self.tag_proof(move), move)
+                    unfinished = tagged.with_suffix('.tagged.swap')
+                    if self.exists(unfinished):
+                        self.remove(unfinished, self.tag_proof(move))
+                elif not tagged_now:
+                    self.transfer(source, retained, move, keep_source=True)
+                    self.replace_tag(tagged, target, move, self.prepare_tag(move))
+                if self.exists(retained):
+                    sync_dir(retained.parent)
+                sync_dir(target.parent)
+                return
             if rollback:
                 if self.exists(retained):
                     self.transfer(retained, target, move, keep_source=True)
@@ -359,6 +393,25 @@ class ReadingRelocation:
                     self.remove(source, move)
             return
         self.transfer(source, target, move)
+
+    def in_place_tagged(self, move: Move) -> bool:
+        path = self.publisher.root / move.source
+        if path.lstat().st_ino == move.inode:
+            self.file(path, move)
+            return False
+        self.file(path, self.tag_proof(move))
+        retained, _, _ = self.tag_paths(move)
+        self.file(retained, move)
+        return True
+
+    def replace_tag(self, source: Path, target: Path, current: Move, replacement: Move) -> None:
+        # Keep the journal files and atomically replace the reader-facing name.
+        staging = source.with_suffix(source.suffix + '.swap')
+        self.transfer(source, staging, replacement, keep_source=True)
+        self.file(target, current)
+        check_effect()
+        os.replace(staging, target)
+        self.file(target, replacement)
 
     def transfer(self, source: Path, target: Path, move: Move, *, keep_source: bool = False) -> None:
         self.collision(target)
@@ -470,6 +523,11 @@ class ReadingRelocation:
             originals.append(retained)
             if self.exists(proof):
                 self.file(tagged, self.tag_proof(move))
+            if move.in_place:
+                if self.exists(retained):
+                    self.file(retained, move)
+                self.in_place_tagged(move)
+                return
             if self.exists(new):
                 self.file(new, self.tag_proof(move))
         else:
@@ -506,12 +564,16 @@ class ReadingRelocation:
                     if state is not None and state['phase'] in ('moving', 'rolling-back'):
                         raise LibraryError('Resume the recorded relocation before preview')
                     self.collision(target)
-                    self.file(source, self.tag_proof(move) if move.tag_adult and moved else move)
+                    if move.in_place and moved:
+                        if not self.in_place_tagged(move):
+                            raise LibraryError('Adult rating update differs from the completed journal')
+                    else:
+                        self.file(source, self.tag_proof(move) if move.tag_adult and moved else move)
                     if self.adult:
                         expected_rating = moved or not move.tag_adult
                         if has_adult_rating(source) != expected_rating:
                             raise LibraryError('Adult rating differs from the approved move')
-                    if self.exists(target):
+                    if not move.in_place and self.exists(target):
                         raise LibraryError('Relocation target already exists')
                 if action == 'preview':
                     return {'status': 'verified', 'moves': len(moves), 'sha256': digest}
@@ -524,8 +586,12 @@ class ReadingRelocation:
                     old, new = (self.publisher.root / name for name in (move.source, move.target))
                     source, target = (new, old) if rollback else (old, new)
                     self.collision(target)
-                    self.file(target, self.tag_proof(move) if move.tag_adult and not rollback else move)
-                    if self.exists(source):
+                    if move.in_place and not rollback:
+                        if not self.in_place_tagged(move):
+                            raise LibraryError('Adult rating update differs from the completed journal')
+                    else:
+                        self.file(target, self.tag_proof(move) if move.tag_adult and not rollback else move)
+                    if not move.in_place and self.exists(source):
                         raise LibraryError('Completed relocation has an unexpected source file')
                 return {'status': state['phase'], 'moves': len(moves), 'sha256': digest}
             if state is not None and state['phase'] == 'rolling-back' and not rollback:

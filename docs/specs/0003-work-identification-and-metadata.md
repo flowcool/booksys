@@ -223,7 +223,8 @@ The running implementation is not evidence that this accepted change is delivere
     Apply the same work and edition checks to every candidate.
 24. Private adult units (Florent, 2026-12-05). Use the private status for
     chapters, extracts and image compilations from BD_X18. Record `chapter` or
-    `extract`. Require a clear marker on a file label or an opening page.
+    `extract`. A clear marker, or the page-count proof below, is required.
+    Read the marker on a file label or an opening page.
     The page count can prove an extract when it is at most 40% of the count
     of the exact album named by the file. Require at least 40 pages in the
     album for this comparison. Keep uncertain cases in review. Retain the

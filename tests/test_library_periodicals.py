@@ -33,7 +33,40 @@ class NoProviders:
         raise AssertionError(f'Unexpected provider access: {name}')
 
 
+def adult_issue(label, embedded):
+    store = Snapshot(embedded)
+    store.state['assets'][KEY]['origins'] = ['adult']
+    path = 'telegram-archive/BD_X18/' + label
+    store.state['origins']['adult'] = {'sha256': KEY, 'path': path, 'source': 'external:' + path,
+                                       'telegram': {'channel': 1235693416, 'topic': None, 'original_name': label}}
+    return store
+
+
 class PeriodicalTests(unittest.TestCase):
+    def test_adult_periodical_respects_embedded_issue_and_special_marker(self):
+        cases = (
+            ("L'Immanquable - HS03 - Juillet 2021.cbz", {'Series': 'L’Immanquable Hors-série'}, 'periodical'),
+            ("L'Immanquable - N_03 - Juillet 2021.cbz", {'Series': 'L’Immanquable Hors-série'}, 'review'),
+            ('Penthouse BD - N_15 - Mars 1997.cbz', {'Number': '16'}, 'review'),
+        )
+        for label, embedded, status in cases:
+            with self.subTest(label=label, embedded=embedded):
+                store = adult_issue(label, embedded)
+
+                state = prepare_enrichment(store, KEY, NoProviders(), [])
+
+                self.assertEqual(state['assets'][KEY]['work_result']['status'], status)
+
+    def test_explicit_album_reference_keeps_adult_periodical(self):
+        label = 'Penthouse BD - N_15 - Mars 1997.cbz'
+        store = adult_issue(label, {})
+
+        state = prepare_enrichment(store, KEY, NoProviders(), [('openlibrary', 'OL123M')])
+
+        result = state['assets'][KEY]['work_result']
+        self.assertEqual(result['status'], 'periodical')
+        self.assertEqual(result['work'], {'series': 'BD Penthouse Comix', 'number': '15'})
+
     @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
     def test_adult_periodical_requires_issue_and_date_or_bound_issn(self):
         from unittest.mock import Mock

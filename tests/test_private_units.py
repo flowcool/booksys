@@ -24,6 +24,40 @@ def snapshot(label, *, pages=22, web=None, adult=True):
 
 
 class PrivateUnitsTests(unittest.TestCase):
+    def test_later_exact_album_reopens_a_private_chapter(self):
+        album = 'https://www.bedetheque.com/BD-Example-9.html'
+        state = snapshot('A story - Chapitre 3.cbz', pages=48, web=album)
+        store, providers, tasks = Mock(), Mock(spec=Providers), Mock()
+        store.result_set.return_value = state
+        store.working_set.return_value = state
+        providers.bdnex = None
+        providers.events = []
+        providers.get.return_value = {'status': 'no_match'}
+        providers.cached_page.return_value = {'status': 'no_match'}
+        stage = BusinessStages(store, Mock(), Mock(), providers)
+        when = datetime(2026, 12, 5, tzinfo=timezone.utc)
+
+        prepare_enrichment(store, KEY, providers, [])
+        asset = state['assets'][KEY]
+        self.assertEqual(asset['work_result']['status'], 'private')
+        asset['stage_metadata'] = {'method': METHODS['metadata'], 'evidence': evidence_version(asset),
+                                   'next_at': (when + timedelta(days=7)).isoformat()}
+
+        def metadata():
+            tasks.reset_mock()
+            stage.discover(tasks, now=when, keys=[KEY])
+            return [call.args[0] for call in tasks.discover.call_args_list if call.args[0].stage == 'metadata']
+
+        self.assertEqual(metadata(), [])
+        providers.cached_page.side_effect = lambda url: (
+            {'status': 'ok', 'body': ('<link rel="canonical" href="' + album + '"><dl class="bdt-sheet">'
+                                     '<dt>Identifiant</dt><dd>9</dd><dt>Planches</dt><dd>80</dd></dl>')}
+            if url == album else {'status': 'no_match'})
+        self.assertEqual([item.due_at for item in metadata()], [when])
+
+        prepare_enrichment(store, KEY, providers, [])
+        self.assertNotEqual(asset['work_result']['status'], 'private')
+
     def test_isbn_replay_is_immediately_due_once_without_an_album_reference(self):
         state = snapshot('Original label.cbz', adult=False)
         asset = state['assets'][KEY]
@@ -87,9 +121,10 @@ class PrivateUnitsTests(unittest.TestCase):
                 store.result_set.return_value = state
                 providers.bdnex = None
                 providers.events = []
-                providers.get.side_effect = lambda url, **kw: (
-                    {'status': 'ok', 'body': body} if url == album and kw.get('cached_only')
+                providers.cached_page.side_effect = lambda url: (
+                    {'status': 'ok', 'body': body} if url == album
                     else {'status': 'unavailable'})
+                providers.get.return_value = {'status': 'unavailable'}
                 prepare_enrichment(store, KEY, providers, [])
                 result = state['assets'][KEY]['work_result']
                 self.assertEqual(result.get('reason_code') == 'extract', expected_extract)

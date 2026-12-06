@@ -27,6 +27,7 @@ ADULT_TITLES = {
     'bd penthouse comix': 'BD Penthouse Comix',
     'penthouse bd': 'BD Penthouse Comix',
     'la poudre aux reves': 'La Poudre aux Rêves',
+    words(IMMANQUABLE_SPECIAL): IMMANQUABLE_SPECIAL,
     'l immanquable': IMMANQUABLE_SPECIAL,
 }
 ADULT_ISSNS = {'La Poudre aux Rêves': '1579-931X'}
@@ -68,10 +69,10 @@ def adult_periodical_result(asset: dict[str, Any], evidence: dict[str, Any]) -> 
             dates(name, label['source'])
     embedded = evidence['embedded']
     embedded_series = words(str(embedded.get('Series') or ''))
+    source = 'embedded:' + asset['sha256']
     if embedded_title := ADULT_TITLES.get(embedded_series):
-        source = 'embedded:' + asset['sha256']
         claim('series', embedded_title, source)
-        issue(embedded.get('Number'), source)
+    issue(embedded.get('Number'), source)
     for page in qualified_opening_readings(asset):
         fields = page['fields']
         printed_title = next((ADULT_TITLES[alias] for field in ('series', 'title')

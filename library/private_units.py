@@ -56,6 +56,10 @@ def file_evidence_digest(asset: dict[str, Any], evidence: dict[str, Any]) -> str
                    **{key: asset.get(key) for key in ('embedded', 'printed', 'overrides', 'pages')}})
 
 
+def private_evidence_digest(file_input: str | None, album: dict[str, Any]) -> str:
+    return digest({'file_input': file_input, 'album': album})
+
+
 def _album_pages(body: str, edition: str) -> int | None:
     soup = BeautifulSoup(body, 'html.parser')
     canonical = soup.select_one('link[rel="canonical"][href]')
@@ -72,7 +76,7 @@ def _album_pages(body: str, edition: str) -> int | None:
 
 
 def bound_album(asset: dict[str, Any], evidence: dict[str, Any],
-                get: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+                cached_page: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
     url = evidence.get('web')
     pages = asset.get('pages')
     if not isinstance(url, str) or type(pages) is not int or pages <= 0 or not (edition := bedetheque_album_id(url)):
@@ -81,17 +85,16 @@ def bound_album(asset: dict[str, Any], evidence: dict[str, Any],
         url = reference_url(url)
     except LibraryError:
         return {}
-    cached = get(url, cached_only=True)
+    cached = cached_page(url)
     count = _album_pages(cached.get('body', ''), edition) if cached.get('status') == 'ok' else None
     return {'url': url, 'edition_ref': edition, 'pages': count} if count is not None else {}
 
 
 def private_result(asset: dict[str, Any], evidence: dict[str, Any],
-                   get: Callable[..., dict[str, Any]]) -> dict[str, Any] | None:
+                   album: dict[str, Any]) -> dict[str, Any] | None:
     markers = unit_markers(asset, evidence)
     if markers is None:
         return None
-    album = bound_album(asset, evidence, get)
     pages = asset.get('pages')
     if type(pages) is not int or pages <= 0:
         return None
