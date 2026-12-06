@@ -5,8 +5,12 @@ No provider response establishes an operator decision or an exact edition.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
 import re
+from threading import Lock
 import unicodedata
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -123,6 +127,23 @@ def parse_series_search(body: str) -> list[SeriesReference]:
         if reference and label:
             results[reference] = SeriesReference(reference, label, url)
     return list(results.values())
+
+
+# Allow a few older digests alongside the 27 alphabet index pages.
+_SERIES_SEARCH_CACHE_SIZE = 32
+_series_search_cache: OrderedDict[bytes, tuple[SeriesReference, ...]] = OrderedDict()
+_series_search_cache_lock = Lock()
+
+
+def _series_search_references(body: str) -> tuple[SeriesReference, ...]:
+    digest = sha256(body.encode('utf-8', errors='surrogatepass')).digest()
+    with _series_search_cache_lock:
+        if digest not in _series_search_cache:
+            _series_search_cache[digest] = tuple(parse_series_search(body))
+            if len(_series_search_cache) > _SERIES_SEARCH_CACHE_SIZE:
+                _series_search_cache.popitem(last=False)
+        _series_search_cache.move_to_end(digest)
+        return _series_search_cache[digest]
 
 
 def provenance(url: str, retrieved_at: str) -> dict[str, str]:
@@ -294,7 +315,7 @@ def normalized_work_label(value: str) -> str:
     return ' '.join(re.findall(r'[^\W_]+', value))
 
 
-def select_series(references: list[SeriesReference], query: str) -> list[SeriesReference]:
+def select_series(references: Sequence[SeriesReference], query: str) -> list[SeriesReference]:
     exact = [row for row in references if normalized_work_label(row.label) == normalized_work_label(query)]
     if exact:
         return exact
@@ -316,7 +337,7 @@ def discover(source: Any, query: str, *, max_series: int = 3) -> DiscoveryResult
     page = source.get(BASE + '/bandes_dessinees_' + letter + '.html')
     if page.status != 'ok':
         return DiscoveryResult(page.status, reason=page.reason)
-    references = parse_series_search(page.body)
+    references = _series_search_references(page.body)
     if not references:
         return DiscoveryResult('unexpected_response', reason='Public series index has no reference rows')
     plausible = select_series(references, query)
