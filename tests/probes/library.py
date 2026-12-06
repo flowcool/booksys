@@ -5,7 +5,6 @@ reader is required, never skipped.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
@@ -35,10 +34,10 @@ def rar_bytes(name: str, content: bytes) -> bytes:
             + header(0x74, 0x8000, body) + content + header(0x7b, 0, b''))
 
 
-def worker(path: Path, operation: str, workdir: Path, *, request: dict | None = None) -> dict:
+def inspect(path: Path, workdir: Path) -> dict:
     workdir.mkdir()
     process = subprocess.run([sys.executable, '-m', 'library.reader_worker', str(path),
-                              path.suffix, operation, str(workdir)], input=json.dumps(request or {}).encode(),
+                              path.suffix, 'validate', str(workdir)],
                              capture_output=True, timeout=90, check=True)
     result = json.loads(process.stdout)
     assert result['input_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest(), result
@@ -74,6 +73,7 @@ with tempfile.TemporaryDirectory() as directory:
     png = buffer.getvalue()
     from library.cover_confirmation import compare
     from library import decode
+    from library.transform import transform_archive
     decode.WORK_ROOT = str(root)
     import random
     from PIL import ImageDraw
@@ -106,20 +106,22 @@ with tempfile.TemporaryDirectory() as directory:
     with pikepdf.open(embedded_pdf) as document:
         embedded_jpeg = next(iter(document.pages[0].Resources.XObject.values())).read_raw_bytes()
     inspections, transforms = {}, {}
-    xml = base64.b64encode(b'<ComicInfo><Title>Synthetic</Title></ComicInfo>').decode()
+    xml = b'<ComicInfo><Title>Synthetic</Title></ComicInfo>'
     for case, source in {'.cbz': cbz, '.cbr': cbr, '.pdf': pdf, 'embedded.pdf': embedded_pdf}.items():
         before = source.read_bytes()
         suffix = source.suffix
-        inspection = worker(source, 'validate', root / (case + '-validate'))
+        inspection = inspect(source, root / (case + '-validate'))
         assert inspection['status'] == 'validated' and inspection['pages'] == 1, inspection
         inspections[case] = inspection
         workdir = root / (case + '-transform')
         output = workdir / 'book.cbz'
-        transform = worker(source, 'transform', workdir, request={'comicinfo': xml})
+        workdir.mkdir()
+        transform = transform_archive(source, workdir, xml, inspection['input_sha256'])
+        assert transform['source_asset_sha256'] == inspection['input_sha256']
         assert transform['status'] == 'validated', transform
         assert transform['artifact_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
         with zipfile.ZipFile(output) as archive:
-            assert archive.read('ComicInfo.xml') == base64.b64decode(xml)
+            assert archive.read('ComicInfo.xml') == xml
             if suffix == '.pdf':
                 page_bytes = archive.read(transform['page_manifest'][0]['name'])
                 if source == embedded_pdf:
@@ -127,7 +129,7 @@ with tempfile.TemporaryDirectory() as directory:
                 else:
                     with Image.open(io.BytesIO(page_bytes)) as page_image:
                         assert page_image.format == 'JPEG' and page_image.size == (1250, 417)
-        readback = worker(output, 'validate', root / (case + '-readback'))
+        readback = inspect(output, root / (case + '-readback'))
         assert readback['status'] == 'validated' and readback['pages'] == 1, readback
         assert readback['page_manifest'] == transform['page_manifest'], (readback, transform)
         assert readback['embedded']['Title'] == 'Synthetic', readback
@@ -140,7 +142,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Malformed content must fail closed through the actual image reader.
     broken = root / 'broken.cbr'
     broken.write_bytes(cbr.read_bytes().replace(png, b'x' * len(png)))
-    assert worker(broken, 'validate', root / 'broken-validate')['status'] == 'rejected'
+    assert inspect(broken, root / 'broken-validate')['status'] == 'rejected'
     for source, case in ((pdf, '.pdf'), (embedded_pdf, 'embedded.pdf')):
         active = root / ('active-' + source.name)
         with pikepdf.open(source) as document:
@@ -149,10 +151,11 @@ with tempfile.TemporaryDirectory() as directory:
         # Validation only counts pages with pikepdf. Poppler extracts images or
         # rasterizes page content; neither conversion path executes OpenAction.
         # The CBZ retains only page images and ComicInfo, never PDF actions.
-        active_result = worker(active, 'validate', root / (case + '-active-validate'))
+        active_result = inspect(active, root / (case + '-active-validate'))
         assert active_result['status'] == 'validated' and active_result['pages'] == 1, active_result
         workdir = root / (case + '-active-transform')
-        active_transform = worker(active, 'transform', workdir, request={'comicinfo': xml})
+        workdir.mkdir()
+        active_transform = transform_archive(active, workdir, xml, active_result['input_sha256'])
         assert active_transform['status'] == 'validated', active_transform
         assert active_transform['page_manifest'] == transforms[case]['page_manifest'], active_transform
         with zipfile.ZipFile(workdir / 'book.cbz') as archive:
