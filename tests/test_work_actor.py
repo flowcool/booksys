@@ -9,6 +9,15 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock, patch
+
+from library.admission import projection
+from library.catalog import Catalog
+from library.primitives import digest
+from library.stage_model import METHODS
+from library.stage_runtime import StageRuntime
+from library.work_actor import WorkActor
 
 T0 = datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -41,6 +50,102 @@ class WorkActorTests(unittest.TestCase):
     def state(self, stage: str, item: str) -> str:
         with self.store._database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
+
+    def copies_actor(self, execute: Mock) -> WorkActor:
+        runtime = StageRuntime(self.dir, self.dir / 'reception', self.dir / 'collector',
+                               providers=Mock(), client=None, browser=None, isolated=True)
+        self.enterContext(patch.object(runtime.business, 'execute', execute))
+        actor: WorkActor = runtime.actor('copies')
+        actor.clock = None  # Use the replay timestamps for both claims and deferrals.
+        self.addCleanup(actor.work.close)
+        return actor
+
+    def copies_asset(self, state: dict[str, Any], key: str, *, validated_origin: bool = True) -> None:
+        state['assets'][key] = {'sha256': key, 'status': 'validated', 'size': 100, 'format': 'cbz', 'origins': []}
+        if validated_origin:
+            self.copies_origin(state, key, key)
+
+    def copies_origin(self, state: dict[str, Any], key: str, checksum: str, *, fid: int = 1) -> str:
+        source = 'https://example.invalid/' + key
+        oid = digest({'source': source, 'pid': 1, 'fid': fid})
+        state['origins'][oid] = {'source': source, 'pid': 1, 'fid': fid, 'path': f'{key}-{fid}.cbz',
+                                 'sha256': checksum, 'availability': 'validated'}
+        if oid not in state['assets'][key]['origins']:
+            state['assets'][key]['origins'].append(oid)
+        return oid
+
+    def enqueue_copy(self, state: dict[str, Any], key: str, *, now: datetime) -> None:
+        self.work.add('copies', key, input_rev=projection(state, key)['signature'], method=METHODS['copies'], now=now)
+
+    def test_waiting_copies_claims_are_bounded_and_backlog_drains(self) -> None:
+        catalog = Catalog(self.store.directory, store=self.store)
+        state = catalog.read()
+        waiting = '0' * 64
+        backlog = [f'{index:064x}' for index in range(1, 43)]
+        self.copies_asset(state, waiting, validated_origin=False)
+        for key in backlog:
+            self.copies_asset(state, key)
+        catalog.save(state, expected=state['revision'])
+        self.enqueue_copy(state, waiting, now=T0 - timedelta(minutes=1))
+        for key in backlog:
+            self.enqueue_copy(state, key, now=T0)
+
+        execute = Mock(return_value='done')
+        actor = self.copies_actor(execute)
+        with patch('library.stage_runtime.require_nas'), patch.object(actor, 'report'):
+            for offset in range(0, 3600, 30):
+                actor.step(now=T0 + timedelta(seconds=offset))
+
+        claims = [at for at, _, target, _ in self.work.events('copies', waiting, limit=250) if target == 'claimed']
+        counts = self.work.counts('copies')['copies']
+        self.assertEqual((len(claims), counts.get('done', 0)), (12, 42))
+        self.assertEqual(counts, {'done': 42, 'waiting': 1})
+        self.assertEqual([call.args[0].entity for call in execute.call_args_list], backlog)
+
+    def test_waiting_copy_rechecks_current_origin_after_restart(self) -> None:
+        self.enterContext(patch('library.stage_runtime.require_nas'))
+        catalog = Catalog(self.store.directory, store=self.store)
+        key, replacement = 'a' * 64, 'b' * 64
+        state = catalog.read()
+        self.copies_asset(state, key, validated_origin=False)
+        catalog.save(state, expected=state['revision'])
+        self.enqueue_copy(state, key, now=T0)
+        execute = Mock(return_value='done')
+        actor = self.copies_actor(execute)
+        self.assertEqual(actor.step(now=T0), 'intake_pending')
+
+        state = catalog.read()
+        oid = self.copies_origin(state, key, key)
+        catalog.save(state, expected=state['revision'])
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=1)), 'idle')
+
+        # The origin becomes invalid again before the next claim.
+        state = catalog.read()
+        state['origins'][oid]['availability'] = 'rejected'
+        catalog.save(state, expected=state['revision'])
+        actor.work.close()
+        actor = self.copies_actor(execute)
+        self.assertEqual(actor.step(now=T0 + timedelta(seconds=299)), 'idle')
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=5)), 'intake_pending')
+
+        # The same download slot now holds a validated file with a different hash.
+        state = catalog.read()
+        self.copies_asset(state, replacement, validated_origin=False)
+        state['assets'][replacement]['origins'].append(oid)
+        self.copies_origin(state, key, replacement)
+        catalog.save(state, expected=state['revision'])
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=10)), 'intake_pending')
+
+        state = catalog.read()
+        self.copies_origin(state, key, key, fid=2)
+        catalog.save(state, expected=state['revision'])
+        self.enqueue_copy(state, key, now=T0 + timedelta(minutes=11))  # Rediscovery of the same revision.
+        self.assertEqual(actor.step(now=T0 + timedelta(seconds=899)), 'idle')
+        execute.assert_not_called()
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=15)), 'done')
+        execute.assert_called_once()
+        self.assertEqual((execute.call_args.args[0].entity, execute.call_args.args[0].attempts), (key, 1))
+        self.assertEqual(self.state('copies', key), 'done')
 
     def test_routing_prerequisites_wait_one_hour_before_reclaim(self) -> None:
         from library.work_actor import WorkActor
