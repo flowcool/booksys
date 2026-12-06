@@ -5,6 +5,7 @@ reader is required, never skipped.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -21,6 +22,9 @@ import zlib
 import pikepdf
 from PIL import Image, ImageDraw, ImageFont
 
+from library.primitives import sync_dir
+from library.transform import readback_archive
+
 
 def rar_bytes(name: str, content: bytes) -> bytes:
     # Minimal stored RAR4, generated from synthetic bytes (no captured archive).
@@ -34,13 +38,31 @@ def rar_bytes(name: str, content: bytes) -> bytes:
             + header(0x74, 0x8000, body) + content + header(0x7b, 0, b''))
 
 
-def inspect(path: Path, workdir: Path) -> dict:
+def worker(path: Path, operation: str, workdir: Path, *, request: dict | None = None) -> dict:
     workdir.mkdir()
     process = subprocess.run([sys.executable, '-m', 'library.reader_worker', str(path),
-                              path.suffix, 'validate', str(workdir)],
+                              path.suffix, operation, str(workdir)], input=json.dumps(request or {}).encode(),
                              capture_output=True, timeout=90, check=True)
-    result = json.loads(process.stdout)
+    return json.loads(process.stdout)
+
+
+def inspect(path: Path, workdir: Path) -> dict:
+    result = worker(path, 'validate', workdir)
     assert result['input_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest(), result
+    return result
+
+
+def convert(path: Path, workdir: Path, xml: bytes) -> dict:
+    result = worker(path, 'transform', workdir, request={'comicinfo': base64.b64encode(xml).decode()})
+    assert result['status'] == 'validated', result
+    assert 'input_sha256' not in result and 'artifact_sha256' not in result, result
+    result['xml_sha256'] = hashlib.sha256(xml).hexdigest()
+    output = workdir / 'book.cbz'
+    with output.open('rb') as stream:
+        os.fsync(stream.fileno())
+    sync_dir(workdir)
+    readback_archive(output, result)
+    assert result['artifact_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
     return result
 
 
@@ -73,7 +95,6 @@ with tempfile.TemporaryDirectory() as directory:
     png = buffer.getvalue()
     from library.cover_confirmation import compare
     from library import decode
-    from library.transform import transform_archive
     decode.WORK_ROOT = str(root)
     import random
     from PIL import ImageDraw
@@ -115,11 +136,7 @@ with tempfile.TemporaryDirectory() as directory:
         inspections[case] = inspection
         workdir = root / (case + '-transform')
         output = workdir / 'book.cbz'
-        workdir.mkdir()
-        transform = transform_archive(source, workdir, xml, inspection['input_sha256'])
-        assert transform['source_asset_sha256'] == inspection['input_sha256']
-        assert transform['status'] == 'validated', transform
-        assert transform['artifact_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
+        transform = convert(source, workdir, xml)
         with zipfile.ZipFile(output) as archive:
             assert archive.read('ComicInfo.xml') == xml
             if suffix == '.pdf':
@@ -154,9 +171,7 @@ with tempfile.TemporaryDirectory() as directory:
         active_result = inspect(active, root / (case + '-active-validate'))
         assert active_result['status'] == 'validated' and active_result['pages'] == 1, active_result
         workdir = root / (case + '-active-transform')
-        workdir.mkdir()
-        active_transform = transform_archive(active, workdir, xml, active_result['input_sha256'])
-        assert active_transform['status'] == 'validated', active_transform
+        active_transform = convert(active, workdir, xml)
         assert active_transform['page_manifest'] == transforms[case]['page_manifest'], active_transform
         with zipfile.ZipFile(workdir / 'book.cbz') as archive:
             assert set(archive.namelist()) == {active_transform['page_manifest'][0]['name'], 'ComicInfo.xml'}
