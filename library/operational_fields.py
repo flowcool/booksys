@@ -316,7 +316,11 @@ ASSET_CHILD_FIELDS = (
 def entity_columns(kind: str) -> str:
     result=['payload',*(name for name,_,_ in FIELDS[kind])]
     if kind=='assets':
-        result.extend(f'(SELECT {column} FROM {table} WHERE asset=assets.id)' for table,column,_,_ in ASSET_CHILD_FIELDS)
+        # assets.id uses C. Match the child primary keys' database-default collation.
+        result.extend(
+            f'(SELECT {column} FROM {table} WHERE asset=assets.id COLLATE pg_catalog."default")'
+            for table,column,_,_ in ASSET_CHILD_FIELDS
+        )
     return ','.join(result)
 
 
