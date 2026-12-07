@@ -1,6 +1,6 @@
 FROM ghcr.io/thephaseless/byparr@sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b AS qualified-python
 
-FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS dependencies
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS dependencies
 COPY --from=qualified-python /home/byparr/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu /opt/python
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev l
     && pip install --no-cache-dir uv==0.9.9 \
     && CC=gcc LDSHARED='gcc -shared' uv sync --frozen --no-dev --no-install-project --python /opt/python/bin/python3.14
 
-FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS application
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS application
 ARG BOOKSYS_REVISION
 LABEL org.opencontainers.image.revision=$BOOKSYS_REVISION
 WORKDIR /app
