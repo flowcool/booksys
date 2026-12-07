@@ -96,6 +96,8 @@ class ReleasePublicationTests(unittest.TestCase):
         push, sign, verify = [call.args for call in run.call_args_list]
         self.assertEqual(push[-1], "docker://" + self.target)
         self.assertIn("--preserve-digests", push)
+        retry_flag = push.index("--retry-times")
+        self.assertEqual(push[retry_flag + 1], "2")
         self.assertEqual(sign, ("cosign", "sign", "--yes", self.target))
         self.assertEqual(verify[-1], self.target)
         self.assertEqual([call.args for call in read.call_args_list],
