@@ -113,7 +113,12 @@ class Catalog:
                         continue
                 updates[ident] = copy.deepcopy(record)
             if state.media_omitted:
+                from library.content_screen import excluded
+
+                covers = (state.conflict or {}).get('covers', {}).get(kind, {})
                 for ident, record in updates.items():
+                    if excluded(record) and ident in covers:
+                        continue  # Store.commit can retain this attachment by reference.
                     if 'cover' not in record and 'cover' not in before.get(ident, {}):
                         retained = self._store.get(kind, ident)
                         if retained is not None and 'cover' in retained:

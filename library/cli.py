@@ -131,7 +131,12 @@ def run(args: argparse.Namespace) -> Any:
             refs.append(tuple(source.split(':', 1)))
         providers = Providers(args.state / 'library-provider-cache')
         state = enrich(store, args.asset, providers, refs)
-        return {'status': 'enriched', 'identity': state['assets'][args.asset].get('work_result')}
+        from library.content_screen import REASON, excluded
+
+        asset = state['assets'][args.asset]
+        if excluded(asset):
+            return {'status': 'excluded', 'reason': REASON}
+        return {'status': 'enriched', 'identity': asset.get('work_result')}
     if args.command == 'requeue-series':
         from library.series_evidence import requeue_series
 

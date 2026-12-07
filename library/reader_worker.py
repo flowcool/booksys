@@ -428,7 +428,9 @@ def main() -> None:
                     expected = {'name': '000001.jpg', 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
                     destination.write_bytes(data)
                 else:
-                    if expected is None or request['reader_policy'] != READER_POLICY:
+                    # v4 raised the size limit without changing v3 page order. For an
+                    # unversioned manifest, the current reader proves the order below.
+                    if expected is None or request['reader_policy'] not in (None, 'single-comic-3', READER_POLICY):
                         raise PendingFile('Cover archive manifest unavailable or policy drift')
 
                     def first_member(name: str, data: bytes) -> None:

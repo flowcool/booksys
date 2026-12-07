@@ -233,6 +233,30 @@ python3 -I ops/library_funnel.py --psql-command '<read-only psql wrapper>' \
 to the registered origins. `--dsn-file F --schema S` uses a read-only psycopg
 transaction instead of a psql command.
 
+### Protective text screen report
+
+Run the funnel from the checkout with the read-only PostgreSQL wrapper and the
+authoritative reading publication journal. The journal argument can be
+`/dev/stdin` when the journal is streamed from the reading mount. The command
+reads no media. Standard output contains only the asset IDs of matching
+confirmed publications.
+
+```bash
+umask 077
+python -m ops.library_funnel --psql-command <read-only-psql-wrapper> \
+  --screen-journal <reading-root>/.booksys/reading.yaml \
+  --output <private-directory>/cohorts.json > <private-directory>/published.ids
+```
+
+The optional output file starts with mode 600. It records counts and IDs per
+source. Held assets have a holding admission or a private work result. Queued
+assets have a ready, claimed, waiting or blocked evidence, metadata, copies or
+reading task. Published assets have a confirmed publication receipt. Cohorts
+can overlap. One asset can belong to more than one source. The database read
+uses a single snapshot. The journal reflects the time it was read. The report
+also counts receipts whose catalogue record is missing. For those receipts
+the screen can use only the retained reading path.
+
 ## Operational schema 2 conversion
 
 Stage workers and the library CLI verify the PostgreSQL authority and schema at

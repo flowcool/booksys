@@ -274,7 +274,7 @@ class CandidateConcordanceTests(unittest.TestCase):
         from library.metadata import prepare_enrichment
         key = 'a'*64
         class Snapshot:
-            def result_set(self, *_):
+            def result_set(self, *_, media=True):
                 return {'assets': {key: {'sha256': key, 'origins': ['file'], 'embedded': {}}},
                         'origins': {'file': {'sha256': key, 'source': 'external:fixture',
                                            'path': 'Sky Patrol tome 3 The Silent Island.cbz'}}}

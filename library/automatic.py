@@ -51,6 +51,11 @@ def identification_replay(state: dict[str, Any], key: str) -> bool:
     outcome = asset.get('work_result', {})
     if outcome.get('status') not in (None, 'review', 'no_match'):
         return False
+    if outcome.get('reason_code') == 'printed_isbn_label_conflict':
+        return True
+    cover = outcome.get('evidence', {}).get('cover_confirmation', {})
+    if cover.get('reason') == 'extraction_unavailable' and cover.get('order_policy') in (None, 'single-comic-3'):
+        return True
     inputs = bind_evidence(state, key)
     if adult_origin({oid: state['origins'][oid] for oid in asset['origins']}) and (
             adult_periodical_result(asset, inputs) is not None or unit_markers(asset, inputs) or inputs.get('web')):

@@ -10,6 +10,7 @@ from library.admission import AdmissionPublisher, eligible, projection
 from library.reader_selection import copies_signature
 from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
+from library import content_screen
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
 from library.primitives import LibraryError, digest
@@ -42,7 +43,8 @@ class BusinessStages:
             for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
-                if (obligation.stage == 'metadata' and prior.get('outcome') == 'retry' and failures
+                if (obligation.stage == 'metadata' and not obligation.input_revision.startswith(content_screen.METHOD + ':')
+                        and prior.get('outcome') == 'retry' and failures
                         and prior.get('method') == obligation.method
                         and prior.get('evidence') == evidence_version(state['assets'][key])):
                     from library.dependency_recovery import DependencyRecovery
@@ -76,6 +78,12 @@ class BusinessStages:
         """One domain policy for discovery and atomic completion successors."""
         asset = state['assets'][key]
         result: list[Obligation] = []
+        if content_screen.excluded(asset):
+            return result
+        origins = content_screen.linked_origins(state, key)
+        if content_screen.matches(asset, origins):
+            revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
+            return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         has_valid_origin = any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins'])
         if not has_valid_origin and (asset.get('admission') or {}).get('status') != 'classified':
             return []
@@ -121,7 +129,8 @@ class BusinessStages:
             from library.work_enrichment import series_family_album
 
             # A classified copy can refresh catalogue fields even when its source file is unavailable.
-            method_changed = prior.get('method') not in ('metadata-step-v15-series-origin', METHODS['metadata'])
+            method_changed = prior.get('method') not in ('metadata-step-v15-series-origin',
+                                                        'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, recorded))
         if metadata_due:
@@ -152,10 +161,17 @@ class BusinessStages:
 
             return execute(self.catalog, self.reception, task, now)
         if task.stage == 'metadata':
+            if task.input_revision.startswith(content_screen.METHOD + ':'):
+                state = self.catalog.result_set('identify', {'assets': [task.entity]}, media=False)
+                if task.entity in state['assets'] and content_screen.apply(state, task.entity):
+                    return StepResult('done', prepared=self.catalog.prepare(state))
+                return StepResult('done')
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment
             state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception)
             asset = state['assets'][task.entity]
+            if content_screen.excluded(asset):
+                return StepResult('done', prepared=self.catalog.prepare(state))
             events = [event for event in self.providers.events[start:]
                       if not (event.get('dependency') == 'bdnex'
                               and asset.get('work_result', {}).get('status') == 'identified')]
@@ -201,6 +217,9 @@ class BusinessStages:
                 return StepResult('defer', due_at=due, prepared=prepared, diagnostic=diagnostic, successors=successors)
             return StepResult(outcome, prepared=prepared, diagnostic=diagnostic, successors=successors)
         if task.stage == 'copies':
+            state = self.catalog.result_set('admit', {'assets': [task.entity]}, media=False)
+            if task.entity in state['assets'] and content_screen.apply(state, task.entity):
+                return StepResult('done', prepared=self.catalog.prepare(state))
             from library.store import PreparedResult
             copy_results: list[PreparedResult]=[]
             writer = AdmissionPublisher(self.catalog, self.reception, self.library,
@@ -219,6 +238,9 @@ class BusinessStages:
         """
         asset_id = task.entity
         if task.stage == 'copies':
+            state = self.catalog.result_set('admit', {'assets': [asset_id]}, media=False)
+            if asset_id in state['assets'] and content_screen.apply(state, asset_id):
+                return StepResult('done', prepared=self.catalog.prepare(state))
             pending_results: list[Any]=[]
             writer=AdmissionPublisher(self.catalog,self.reception,self.library,capacity=self.capacity,isolated=self.isolated,lab=not self.isolated,local_recovery=True,prepared=pending_results)
             writer.reconcile(asset=asset_id)

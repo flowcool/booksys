@@ -337,6 +337,8 @@ def retain_series(current: dict[str, Any], previous: dict[str, Any]) -> None:
 
 
 def requeue_series(catalog: Catalog, method: str, *, apply_changes: bool) -> dict[str, Any]:
+    from library.content_screen import blocked
+
     if not re.fullmatch(r'[a-z][a-z0-9-]{0,100}', method):
         raise LibraryError('Invalid series identification method')
     with catalog.backend()._database.connection() as db:
@@ -349,6 +351,8 @@ def requeue_series(catalog: Catalog, method: str, *, apply_changes: bool) -> dic
     updated = []
     for key in ids:
         state = catalog.result_set('identify', {'assets': [key]}, media=False)
+        if blocked(state, key):
+            continue
         asset = state['assets'][key]
         result = asset.get('work_result', {})
         if result.get('status') != STATUS or result.get('identification_method') != method:

@@ -81,6 +81,26 @@ class PrivateUnitsTests(unittest.TestCase):
         asset['stage_metadata'].update(method=replay.method, evaluation=replay.input_revision)
         self.assertEqual(metadata(), [])
 
+    def test_accented_episode_in_opening_text_uses_one_metadata_replay(self):
+        state = snapshot('A story.cbz')
+        asset = state['assets'][KEY]
+        now = datetime(2026, 12, 7, tzinfo=timezone.utc)
+        asset.update(work_result={'status': 'review'}, printed={'asset': KEY, 'status': 'ok', 'pages': [
+            {'page': 1, 'fields': {'title': 'E\u0301pisode 14', 'page_role': 'title page', 'confidence': .98}},
+        ]})
+        asset['stage_metadata'] = {'method': 'metadata-step-v16-identification-fallbacks',
+                                   'evidence': evidence_version(asset),
+                                   'next_at': (now + timedelta(days=7)).isoformat()}
+        replay, = [item for item in BusinessStages.obligations(state, KEY, now=now) if item.stage == 'metadata']
+        self.assertEqual(replay.due_at, now)
+        store, providers = Mock(), Mock(spec=Providers)
+        store.result_set.return_value = state
+        prepare_enrichment(store, KEY, providers, [])
+        self.assertEqual(asset['work_result']['reason_code'], 'chapter')
+        self.assertEqual(asset['work_result']['private_evidence']['markers'][0]['number'], '14')
+        self.assertEqual(projection(state, KEY)['status'], 'holding')
+        self.assertNotIn('metadata', [item.stage for item in BusinessStages.obligations(state, KEY, now=now)])
+
     def test_explicit_chapter_stays_private_and_only_new_evidence_reopens_it(self):
         state = snapshot('A story - Chapitre 3.cbz')
         store, providers = Mock(), Mock(spec=Providers)

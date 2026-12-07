@@ -421,6 +421,30 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b'edited CBZ')
         self.assertEqual(self.publisher.journal.read_bytes(), recorded)
 
+    def test_screened_publication_clears_the_temporary_copy(self) -> None:
+        from contextlib import contextmanager
+        from dataclasses import replace
+        from collections.abc import Iterator
+
+        from library.content_screen import ScreenedPublication
+
+        book = self.candidate()
+        temporary = self.publisher.temporary(book)
+        relative = 'bd/Old series/Old series v01 - The first.cbz'
+
+        @contextmanager
+        def screened() -> Iterator[None]:
+            self.assertTrue(temporary.is_file())
+            raise ScreenedPublication()
+            yield
+
+        with self.assertRaises(ScreenedPublication):
+            self.publisher.publish(replace(book, exposure=screened), relative)
+
+        self.assertFalse(temporary.exists())
+        self.assertFalse((self.root / relative).exists())
+        self.assertEqual(self.publisher.records(), {})
+
     def test_uncertain_initial_link_does_not_retry_or_hold_other_issues(self) -> None:
         from unittest.mock import patch
 
@@ -433,7 +457,7 @@ class ReadingPublicationTests(unittest.TestCase):
             self.assertEqual(link.call_count, 1)
         self.assertFalse((self.root / relative).exists())
         self.assertTrue(self.publisher.records()[book.issue_key]['pending'])
-        self.assertTrue(self.publisher.temporary(book).is_file())
+        self.assertFalse(self.publisher.temporary(book).exists())
 
         other = self.candidate(b'next issue', asset='b', issue='2')
         next_target = 'bd/Old series/Old series v02 - The first.cbz'
@@ -485,11 +509,14 @@ class ReadingPublicationTests(unittest.TestCase):
         self.publisher.publish(first, 'bd/Old series/Old series v01 - The first.cbz')
         records = self.publisher.records()
         catalog = Mock()
-        catalog.backend.return_value.get.return_value = {'work_result': {
+        asset = {'work_result': {
             'status': 'identified',
             'work': {'family': 'BD', 'series': 'Old series', 'number': '01',
                      'title': 'A different edition'},
         }, 'reader_selection': {'review': True}}
+        catalog.backend.return_value.working_set.return_value = {
+            'assets': {'b' * 64: asset}, 'origins': {},
+        }
         with patch('library.reading.verify_admission', side_effect=AssertionError('unexpected admission')):
             selected = select_candidate(catalog, self.root.parent, 'b' * 64, records,
                                         require_selection=True)
@@ -515,7 +542,7 @@ class ReadingPublicationTests(unittest.TestCase):
         destination = self.root / target
         self.assertEqual(destination.read_bytes(), b'first')
         destination.unlink()
-        self.assertEqual(self.publisher.temporary(book).stat().st_nlink, 1)
+        self.assertFalse(self.publisher.temporary(book).exists())
         self.assertEqual(self.publisher.publish(book, target), 'uncertain')
         self.assertFalse(destination.exists())
         self.assertTrue(self.publisher.records()[book.issue_key]['pending'])
@@ -1010,6 +1037,63 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(outcome, 'retry')
                     self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
                     self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
+
+    def test_alternate_copy_failures_wait_and_reopen_when_selection_clears(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from library.admission import AdmissionPublisher
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        cases = (('pages_differ', False, True), ('work_unconfirmed', False, True),
+                 ('pages_differ', True, True), ('work_unconfirmed', False, False))
+        for reason, retained, failed in cases:
+            with self.subTest(reason=reason, retained=retained, failed=failed), TemporaryDirectory() as folder:
+                base = Path(folder)
+                catalog, reception, _, asset_id = setup_library(base, self)
+                library, reading = base / 'library', base / 'reading'
+                reading.mkdir(mode=0o755)
+                publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['work_result'] = {'status': 'identified', 'work': {
+                    'family': 'BD', 'series': 'Waiting series', 'number': 4, 'title': 'First title'}}
+                catalog.save(state, expected=state['revision'])
+                cutoff = datetime.now(timezone.utc) + timedelta(days=(reason == 'pages_differ'))
+                operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                state['assets'][asset_id]['reader_selection'] = {'review': reason, 'signature': operation['signature']}
+                catalog.save(state, expected=state['revision'])
+                service = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
+                self.addCleanup(service.close)
+                work = service.work
+                now = datetime.now(timezone.utc)
+                if failed:
+                    suffix = ':backfill' if reason == 'pages_differ' else ''
+                    work.add('reading', asset_id, input_rev=operation['id'],
+                             method=f'reading-copy-v4:{cutoff.isoformat()}{suffix}', now=now)
+                    old = work.claim_item('reading', asset_id, 'old', now=now)
+                    assert old is not None
+                    work.fail(old, 'LibraryError: Reading issue has an unresolved alternate copy', now=now)
+                else:
+                    self.assertEqual(service.step(), 'defer')
+
+                for _ in range(2):
+                    self.assertEqual(service.step(), 'idle')
+                with catalog.backend()._database.connection() as db:
+                    row = db.execute("SELECT state, attempts, wait_reason FROM work_items WHERE stage='reading'").fetchone()
+                self.assertEqual(row, ('blocked', 0, 'reading_alternate_copy_selection'))
+                self.assertFalse(publisher.records())
+
+                state = catalog.working_set('admit', {'assets': [asset_id]})
+                asset = state['assets'][asset_id]
+                if retained:
+                    del asset['admission']
+                    asset['reader_selection'] = {'duplicate_of': 'b' * 64, 'journal': 'c' * 64}
+                else:
+                    asset.pop('reader_selection')
+                catalog.save(state, expected=state['revision'])
+                self.assertEqual(service.step(), 'done')
+                self.assertEqual(asset_id in {record['asset'] for record in publisher.records().values()}, not retained)
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone

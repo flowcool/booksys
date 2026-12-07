@@ -16,6 +16,7 @@ import yaml
 from booksys_core.errors import ResultInputsChanged
 from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
+from library import content_screen
 from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
@@ -35,7 +36,7 @@ def work_fields(state: dict[str, Any], key: str) -> dict[str, Any] | None:
 
 
 def eligible(state: dict[str, Any], key: str) -> bool:
-    return eligible_asset(state['assets'][key])
+    return eligible_asset(state['assets'][key]) and not content_screen.blocked(state, key)
 
 
 def eligible_asset(asset: dict[str, Any]) -> bool:
@@ -335,11 +336,17 @@ class AdmissionRecovery(Publisher):
         self.transition(op, 'interrupted')
 
     def reconcile_operation(self, op: dict[str, Any]) -> None:
-        target = self.target_path(op['target'])
         if op['phase'] == 'interrupted':
             return
+        state = self.store.working_set('admit', {'assets': [op['asset']]}, media=False)
+        if op['asset'] in state['assets'] and content_screen.blocked(state, op['asset']):
+            # Never complete an old copy intent for screened material. Retain its bytes.
+            if op['phase'] not in ('committed', 'capacity_aborted'):
+                self.transition(op, 'interrupted')
+            return
+        target = self.target_path(op['target'])
         if op['phase'] == 'committed':
-            current = (self.store.get('assets', op['asset']) or {}).get('admission', {})
+            current = state['assets'].get(op['asset'], {}).get('admission', {})
             if current.get('operation') == op['id']:
                 self.verify_committed(target, {**op, 'operation': op['id']})
             return
@@ -366,7 +373,8 @@ class AdmissionRecovery(Publisher):
             self.prepare_parent(target)
             private_tree(self.root)
             self.capacity.check(self.root, 0)
-            rename_atomic(stage, target, private_root=self.root)
+            with content_screen.publication_clear(self.store, op['asset']):
+                rename_atomic(stage, target, private_root=self.root)
         status = op.get('status')
         previous = op.get('previous')
         recover_stale = (op['phase'] == 'published' and bool(op.get('conflict'))
@@ -515,7 +523,7 @@ class AdmissionPublisher(AdmissionRecovery):
         for op in sorted(operations, key=lambda value: (value['phase'] == 'committed', value['created_at'])):
             self.reconcile_operation(op)
         entries = (self.store.records('assets') if asset is None
-                   else [(asset, self.store.get('assets', asset) or {})])
+                   else [(asset, self.store.backend().get('assets', asset, media=False) or {})])
         for key, entry in entries:
             current = entry.get('admission')
             if current and not any(op['id'] == current['operation'] and op['asset'] == key for op in operations):
@@ -530,8 +538,10 @@ class AdmissionPublisher(AdmissionRecovery):
             if self.prepared:
                 return dict(self.prepared[-1].completions[-1].value)
             while True:
-                state = self.store.result_set('admit', {'assets': [key]})
-                if not eligible(state, key):
+                state = self.store.result_set('admit', {'assets': [key]}, media=False)
+                if content_screen.blocked(state, key):
+                    raise content_screen.ScreenedPublication()
+                if not eligible_asset(state['assets'][key]):
                     raise LibraryError('Asset is not eligible for work admission')
                 asset = state['assets'][key]
                 desired = current_projection(state, key, self.store.directory)
@@ -607,7 +617,8 @@ class AdmissionPublisher(AdmissionRecovery):
             self.transition(op, 'verified')
             if fingerprint(cbz) != installed_identity:
                 raise LibraryError('Staged CBZ changed before publication')
-            rename_atomic(stage, target, private_root=self.root)
+            with content_screen.publication_clear(self.store, op['asset']):
+                rename_atomic(stage, target, private_root=self.root)
             self.fault('after_substitution', op)
             self.transition(op, 'published')
             self.commit(op, verified_cbz=verified_cbz)

@@ -97,7 +97,7 @@ class AuthorTitleTests(unittest.TestCase):
                                           'publisher': None, 'volume_number': None, 'isbn_visible': [],
                                           'confidence': .95, 'page_role': 'cover', **printed},
                 }])
-            snapshot = SimpleNamespace(result_set=lambda *args: deepcopy(state))
+            snapshot = SimpleNamespace(result_set=lambda *args, media=True: deepcopy(state))
             providers = Providers(self.original if cover is None else cover, credit=credit,
                                   candidates=[ROW] if candidates is None else candidates,
                                   page_title=page_title, original_candidates=original_candidates)

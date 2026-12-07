@@ -428,8 +428,29 @@ def _search_bookys_heading(state: dict[str, Any], asset_id: str, client: BDneXCl
 
 def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]], *, reception: Path | None = None) -> dict[str, Any]:
-    state = store.result_set('identify', {'assets': [asset_id]})
+    from library import content_screen
+
+    state = store.result_set('identify', {'assets': [asset_id]}, media=False)
+    if content_screen.apply(state, asset_id):
+        return state
+    before = dict(state['assets'][asset_id])
+    try:
+        _enrich_asset(store, state, asset_id, providers, references, reception=reception)
+    except content_screen.ScreenedContent:
+        # Keep the retained record. Do not retain the text that triggered the decision.
+        if isinstance(state, WorkingState):
+            before = dict(state.original['assets'][asset_id])
+        state['assets'][asset_id] = before
+        content_screen.exclude(state['assets'][asset_id])
+    return state
+
+
+def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, providers: Providers,
+                  references: list[tuple[str, str]], *, reception: Path | None) -> dict[str, Any]:
+    from library import content_screen
+
     asset = state['assets'][asset_id]
+    origins = content_screen.linked_origins(state, asset_id)
     previous = asset.get('work_result', {})
     from library.asset_evidence import bind_evidence
     from library.evidence_stage import accepted_identity, current_barcode
@@ -444,6 +465,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         asset['printed'] = printed_evidence(asset_id, barcode, [])
     cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
     _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
+    content_screen.check_catalogue(asset, origins, ())
     result = asset['work_result']
     if result['status'] in ('private', 'periodical') or result.get('reason_code') == 'periodical_issue_uncertain':
         return state
@@ -459,10 +481,13 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         add_assertions(asset, response)
         if response['status'] == 'ok' and not enrich_printed_isbn_album(
                 state, asset_id, code, response['candidate'], providers):
+            content_screen.check_catalogue(asset, origins, ())
             return state  # Keep the asset in review when its own labels conflict.
+    content_screen.check_catalogue(asset, origins, ())
     from library.series_evidence import apply
 
     apply(state, asset_id, providers, previous=previous)
+    content_screen.check_catalogue(asset, origins, ())
     result = asset['work_result']
     if (not accepted and result['status'] in ('review', 'no_match')
             and result.get('collection') != 'webtoon'
@@ -476,12 +501,16 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
         queries = label_hint_queries(asset, labels, directory, before_request=verify_inputs)
         if queries:
             enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
+            content_screen.check_catalogue(asset, origins, ())
     return state
 
 
 def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
                    references: list[tuple[str, str]], *, cover_source: CoverSource | None) -> dict[str, Any]:
     asset = state['assets'][asset_id]
+    from library import content_screen
+
+    origins = content_screen.linked_origins(state, asset_id)
     from library.webtoons import webtoon_result
     webtoon = webtoon_result(state, asset_id)
     if webtoon is not None:
@@ -498,9 +527,6 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     from library.reading_adult import adult_origin
     evidence = bind_evidence(state, asset_id)
     periodical = periodical_result(evidence)
-    if periodical is not None:
-        asset['work_result'] = periodical
-        return state
     previous = asset.get('work_result', {})
     adult = adult_origin({oid: state['origins'][oid] for oid in asset.get('origins', [])})
     if adult and previous.get('status') != 'series_identified':
@@ -517,6 +543,9 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
         if exclusive is not None:
             asset['work_result'] = exclusive
             return state
+    if periodical is not None:
+        asset['work_result'] = periodical
+        return state
     from library.author_title import existing_title_anchor, title_queries
     from library.bdnex import identity_for, inputs_for, match_with_fallbacks
     from library.bdnex_protocol import digest
@@ -528,7 +557,7 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     label_titles = any('label' in sources for sources in titles.values())
     title_fallback = bool(titles) and not label_titles
     if client is not None and titles and marked_creator:
-        enrich_author_title(asset, evidence, providers, client, titles, cover_source, marked_creator=True)
+        enrich_author_title(asset, evidence, providers, client, titles, cover_source, marked_creator=True, origins=origins)
         return state
     inputs = inputs_for(state, asset_id) if client is not None or asset.get('bdnex', {}).get('decision_input') else []
     identity = identity_for(state, asset_id) if inputs else {}
@@ -561,11 +590,12 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
             response = match_with_fallbacks(client, asset_id, asset, evidence, inputs, identity)
             if 'decision' in response:
                 response = {**response, 'decision_input': decision_input}
+            content_screen.check_catalogue(asset, origins, response.get('candidates') or [])
             asset['bdnex'] = response
             if titles:
                 unanchored = response['status'] == 'ok' and not existing_title_anchor(evidence, response['candidates'])
                 if label_titles and unanchored:
-                    enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+                    enrich_author_title(asset, evidence, providers, client, titles, cover_source, origins=origins)
                     return state
                 title_fallback = title_fallback and unanchored
             if response['status'] == 'ok':
@@ -652,7 +682,7 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
                            for candidate in candidates}.values())
     enrich_work(state, asset_id, providers, candidates, exact_page_attempts=exact_page_attempts, cover_source=cover_source)
     if title_fallback and client is not None and asset['work_result']['status'] != 'identified':
-        enrich_author_title(asset, evidence, providers, client, titles, cover_source)
+        enrich_author_title(asset, evidence, providers, client, titles, cover_source, origins=origins)
     return state
 
 
@@ -660,4 +690,6 @@ def enrich(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]]) -> dict[str, Any]:
     state = prepare_enrichment(store, asset_id, providers, references)
     store.save(state, expected=state['revision'])
-    return store.working_set('identify', {'assets': [asset_id]})
+    from library.content_screen import excluded
+
+    return store.working_set('identify', {'assets': [asset_id]}, media=not excluded(state['assets'][asset_id]))

@@ -238,7 +238,7 @@ class IdentityTests(unittest.TestCase):
         decision = {'status': 'selected', 'edition_ref': '123', 'reason': 'strong'}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:
@@ -300,7 +300,7 @@ class IdentityTests(unittest.TestCase):
                                       'parent_origin': parent, 'source': source}}}
 
                 class Snapshot:
-                    def result_set(self, *args: Any) -> dict[str, Any]:
+                    def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                         return deepcopy(state)
 
                 class Local:
@@ -344,7 +344,7 @@ class IdentityTests(unittest.TestCase):
                  'origins': {'o': {'sha256': key, 'path': filename}}}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:
@@ -486,7 +486,7 @@ class IdentityTests(unittest.TestCase):
                  'origins': {'o': {'sha256': key, 'path': 'Old title.cbz'}}}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:
@@ -538,7 +538,7 @@ class IdentityTests(unittest.TestCase):
         state = {'assets': {key: {'sha256': key, 'origins': [], 'work_result': {'status': 'identified'}}}, 'origins': {}}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:
@@ -558,7 +558,7 @@ class IdentityTests(unittest.TestCase):
                  'origins': {'o': {'sha256': key, 'path': 'The exact title.cbz'}}}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:
@@ -595,7 +595,7 @@ class IdentityTests(unittest.TestCase):
             'origins': {'o': {'sha256': key, 'path': '/storage/Nains T01.cbz'}}}
 
         class Snapshot:
-            def result_set(self, *args: Any) -> dict[str, Any]:
+            def result_set(self, *args: Any, media: bool = True) -> dict[str, Any]:
                 return deepcopy(state)
 
         class Local:

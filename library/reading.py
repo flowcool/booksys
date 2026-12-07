@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Literal, TypedDict, cast
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
+from library import content_screen
 from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
@@ -46,6 +48,17 @@ class ReadingFamilyUnconfirmed(LibraryError):
     """The accepted work does not yet have a readable comic family."""
 
 
+UNRESOLVED_ALTERNATE_COPY = 'Reading issue has an unresolved alternate copy'
+
+
+class ReadingSelectionPending(LibraryError):
+    """Choose a reading copy before publishing an alternate."""
+
+
+class ReadingPeriodicalConflict(LibraryError):
+    """Another asset already owns this adult periodical issue."""
+
+
 class Entry(TypedDict):
     asset: str
     sha256: str
@@ -72,17 +85,23 @@ def reservation(records: dict[str, Record], asset: str, issue_key: str = '') -> 
 def named_reservation(records: dict[str, Record], book: Candidate,
                       locations: dict[str, tuple[str, str]],
                       legacy_keys: dict[str, str]) -> Record | None:
+    def verify(prior: Record | None) -> Record | None:
+        if (prior is not None and prior['asset'] != book.asset and book.family == 'Periodical'
+                and book.naming().is_adult):
+            raise ReadingPeriodicalConflict('Adult periodical issue is reserved for a different asset')
+        return prior
+
     prior = reservation(records, book.asset, book.issue_key)
     if prior is not None:
-        return prior
+        return verify(prior)
     for key, (_, alias) in locations.items():
         if alias == book.issue_key:
-            return records[key]
+            return verify(records[key])
     legacy = book.legacy_issue_key
     if legacy == book.issue_key:
-        return next((records[key] for key, fallback in legacy_keys.items() if fallback == legacy), None)
+        return verify(next((records[key] for key, fallback in legacy_keys.items() if fallback == legacy), None))
     if legacy not in locations or not locations[legacy][1]:
-        return records.get(legacy)
+        return verify(records.get(legacy))
     return None
 
 
@@ -147,6 +166,7 @@ class Candidate:
     integral: bool = False
     name: ReadingName | None = None
     source_identity: FileIdentity | None = None
+    exposure: Callable[[], AbstractContextManager[None]] = field(default=nullcontext, compare=False, repr=False)
 
     def naming(self) -> ReadingName:
         if self.name is not None:
@@ -232,9 +252,12 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if prior is not None:
         return prior
     store = catalog.backend()
-    asset = store.get('assets', asset_id, media=False)
+    state = store.working_set('publish', {'assets': [asset_id]}, media=False)
+    asset = state['assets'].get(asset_id)
     if asset is None:
         raise LibraryError('Asset is not eligible for reading publication')
+    if content_screen.blocked(state, asset_id):
+        raise content_screen.ScreenedPublication()
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
@@ -247,7 +270,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if operation and admission.get('operation') != operation:
         raise LibraryError('Reading admission changed after discovery')
     if require_selection and selection.get('review'):
-        raise LibraryError('Reading issue has an unresolved alternate copy')
+        raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
     status = 'periodical' if book.family == 'Periodical' else 'classified'
     if admission.get('status') != status or selection.get('duplicate_of'):
         raise LibraryError('Reading publication requires a classified issue without a conflict')
@@ -268,7 +291,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise LibraryError('Committed reading CBZ is missing or invalid')
     identity = fingerprint(source)
     recorded = admission.get('transformation', {}).get('installed_file_identity')
-    return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None)
+    return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None,
+                   exposure=lambda: content_screen.publication_clear(catalog, asset_id))
 
 
 def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:
@@ -299,8 +323,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     title = title if isinstance(title, str) else ''
     series = series if isinstance(series, str) else ''
     integral = fields.get('integral')
+    adult_periodical = False
     if status == 'periodical':
-        from library.periodicals import ADULT_TITLES, PERIODICAL_TITLES
+        from library.periodicals import ADULT_FILE_METHOD, ADULT_TITLES, PERIODICAL_TITLES
 
         adult_periodical = series in ADULT_TITLES.values()
         if (work.get('reason_code') != 'periodical_file_evidence'
@@ -310,9 +335,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if adult_periodical:
             qualified = work.get('periodical_qualification') or {}
             month = qualified.get('month')
-            if (not (month or qualified.get('issn')) or
-                    (month and proof.get('month') not in (None, month))):
-                raise LibraryError('Adult periodical requires a qualified date or ISSN')
+            if ((qualified.get('method') != ADULT_FILE_METHOD and not (month or qualified.get('issn')))
+                    or (month and proof.get('month') not in (None, month))):
+                raise LibraryError('Adult periodical requires qualified file evidence')
             if month:
                 proof = {**proof, 'month': month}
         family = 'Periodical'
@@ -321,6 +346,8 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     elif 'month' in proof:
         raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
     adult = is_adult_asset(catalog, asset)
+    if adult_periodical and not adult:
+        raise LibraryError('Adult periodical requires a qualified adult source')
     if not adult and 'adult' in conflicts:
         # Spec 0003: hold a conflicting category for review; never publish it in a general root.
         raise LibraryError('Adult classification conflict is held for review')
@@ -611,37 +638,35 @@ class ReadingPublisher:
                 if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
                     raise LibraryError('Committed admission CBZ digest changed')
                 records[book.issue_key]['sha256'] = artifact
-            except Exception:
+                self.guard()
+                self.directory(target.parent.parent, create=True)
+                self.directory(target.parent, create=True)
+                if target.exists() or target.is_symlink():
+                    raise LibraryError('Unmanaged reading target already exists')
+                with book.exposure():
+                    if keys is not None:
+                        atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
+                    records[book.issue_key]['pending'] = True
+                    self.save(records)
+                    self.guard()
+                    self.directory(target.parent.parent)
+                    self.directory(target.parent)
+                    check_effect()
+                    if fingerprint(temporary) != installed_identity:
+                        raise LibraryError('Reading CBZ changed before installation')
+                    try:
+                        os.link(temporary, target)
+                    except FileExistsError as exc:
+                        raise LibraryError('Unmanaged reading target already exists') from exc
+                    sync_dir(target.parent)
+                    # Adding a hard link changes ctime. The installed name must keep the
+                    # verified device, inode, size and mtime.
+                    if fingerprint(target)[:4] != installed_identity[:4]:
+                        raise LibraryError('Installed reading CBZ changed')
+                    records[book.issue_key]['pending'] = False
+                    self.save(records)
+            finally:
                 self.clear_temporary(book)
-                raise
-            self.guard()
-            self.directory(target.parent.parent, create=True)
-            self.directory(target.parent, create=True)
-            if target.exists() or target.is_symlink():
-                self.clear_temporary(book)
-                raise LibraryError('Unmanaged reading target already exists')
-            if keys is not None:
-                atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
-            records[book.issue_key]['pending'] = True
-            self.save(records)
-            self.guard()
-            self.directory(target.parent.parent)
-            self.directory(target.parent)
-            check_effect()
-            if fingerprint(temporary) != installed_identity:
-                raise LibraryError('Reading CBZ changed before installation')
-            try:
-                os.link(temporary, target)
-            except FileExistsError as exc:
-                raise LibraryError('Unmanaged reading target already exists') from exc
-            sync_dir(target.parent)
-            # Adding a hard link changes ctime. The installed name must keep the
-            # verified device, inode, size and mtime.
-            if fingerprint(target)[:4] != installed_identity[:4]:
-                raise LibraryError('Installed reading CBZ changed')
-            records[book.issue_key]['pending'] = False
-            self.save(records)
-            self.clear_temporary(book)
             return 'published'
 
     def temporary(self, book: Candidate) -> Path:

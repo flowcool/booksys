@@ -1,0 +1,110 @@
+from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from library.admission import AdmissionPublisher
+from library.business_stages import BusinessStages
+from library.content_screen import matches
+from library.metadata import prepare_enrichment
+from library.primitives import LibraryError, empty, telegram_origin_folder, telegram_origin_id
+from library.stage_model import Task
+from library.reading import select_candidate
+from ops.library_screen import QUERY, measure
+from tests.postgres_fixture import create_catalog
+
+
+class NoProviders:
+    events = ()
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Unexpected provider access: {name}")
+
+
+class ContentScreenTests(unittest.TestCase):
+    def test_existing_adult_issue_is_excluded_before_copy_or_identification(self):
+        key = "a" * 64
+        oid = telegram_origin_id(1235693416, 1)
+        path = str(telegram_origin_folder(1235693416, 1) / "sample.cbz")
+        state = empty()
+        state["origins"][oid] = {
+            "source": "external:" + path, "path": path, "sha256": key,
+            "pid": None, "fid": None, "availability": "validated", "size": 1,
+            "telegram": {"channel": 1235693416, "topic": None, "message": 1, "original_name": "sample.cbz", "sha256": key, "caption": "Notice\nSample_marker"},
+        }
+        state["assets"][key] = {
+            "sha256": key, "status": "validated", "size": 1, "format": "cbz", "origins": [oid],
+            "disposition": "pending", "embedded": {"Series": "BD Penthouse Comix", "Number": "15"},
+        }
+        stamp = datetime(2026, 12, 7, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = create_catalog(self, root / "state", state)
+            with patch("library.content_screen.LATIN", re.compile(r"\bsample marker\b")):
+                current = catalog.working_set("identify", {"assets": [key]}, media=False)
+                obligations = BusinessStages.obligations(current, key, now=stamp)
+                self.assertEqual([item.stage for item in obligations], ["metadata"])
+                with self.assertRaisesRegex(LibraryError, "minor_sexual_content"):
+                    select_candidate(catalog, root / "library", key, {})
+                publisher = AdmissionPublisher(catalog, root / "reception", root / "library", isolated=True)
+                with self.assertRaisesRegex(LibraryError, "minor_sexual_content"):
+                    publisher.publish_asset(key)
+                task = Task(obligations[0].key, "metadata", key, obligations[0].input_revision,
+                            obligations[0].method, None, stamp.isoformat())
+                result = BusinessStages(catalog, root / "reception", root / "library", NoProviders()).execute(task, now=stamp)
+                self.assertEqual(result.successors, [])
+                self.assertIsNotNone(result.prepared)
+                prepared = result.prepared
+                asset = prepared.change.upserts["assets"][key]
+                self.assertEqual(asset["disposition"], "exclude")
+                self.assertEqual(asset["disposition_reason"], "minor_sexual_content")
+                self.assertNotIn("work_result", asset)
+                catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
+                                         conflict=prepared.conflict)
+                with catalog.backend()._database.connection() as db:
+                    db.execute("SELECT set_config('booksys.screen_published', %s, true)", (key,))
+                    db.execute("SET LOCAL booksys.screen_first = 'a'")
+                    db.execute("SET LOCAL booksys.screen_last = 'b'")
+                    ids, output = measure((row[0] for row in db.execute(QUERY.read_text())),
+                                          {key: "adult/Sample/Issue.cbz", "f" * 64: "adult/Series/Sample marker.cbz"})
+                report = output["sources"]
+                self.assertEqual(ids, {key, 'f' * 64})
+                self.assertEqual(output['published_without_catalogue']['count'], 1)
+                self.assertEqual(report["BD_X18"]["counts"], {"held": 0, "queued": 0, "published": 1})
+                self.assertEqual(report["BD_X18"]["ids"]["published"], [key])
+
+            # A change in the recorded text and an explicit retry leave the exclusion in place.
+            current = catalog.working_set("identify", {"assets": [key]}, media=False)
+            current["origins"][oid]["telegram"]["caption"] = "Notice"
+            catalog.save(current, expected=current["revision"])
+            reopened = prepare_enrichment(catalog, key, NoProviders(), [("example", "sample")])
+            self.assertEqual(reopened["assets"][key]["disposition"], "exclude")
+            self.assertEqual(BusinessStages.obligations(reopened, key, now=stamp), [])
+            edited = deepcopy(reopened["assets"][key])
+            reopened["assets"][key]["disposition"] = "pending"
+            with self.assertRaisesRegex(LibraryError, "exclusion is permanent"):
+                catalog.save(reopened, expected=reopened["revision"])
+            self.assertEqual(catalog.backend().get("assets", key, media=False), edited)
+
+
+    def test_retained_text_requires_an_adult_source_or_flag(self):
+        marker = "SAＭPLE__MÁRKER"
+        cases = (
+            ({"filename": marker}, {}),
+            ({}, {"a": {"member": marker}}),
+            ({"captured_hints": {"a": {"title": marker}}}, {}),
+            ({"embedded": {"Summary": marker}}, {}),
+            ({"printed": {"pages": [{"text": marker}]}}, {}),
+            ({"file_evidence": {"readings": [{"fields": {"title": marker}}]}}, {}),
+            ({"work_result": {"candidates": [{"title": marker}]}}, {}),
+            ({"work_result": {"work": {"genres": [marker]}}}, {}),
+        )
+        with patch("library.content_screen.LATIN", re.compile(r"\bsample marker\b")):
+            for index, (asset, origins) in enumerate(cases):
+                with self.subTest(field=index):
+                    self.assertFalse(matches(asset, origins))
+                    self.assertTrue(matches({**asset, "adult": True}, origins))
+            self.assertFalse(matches({"adult": True, "filename": "Sample markers"}, {}))

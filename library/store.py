@@ -268,7 +268,7 @@ class Store:
             temporary.unlink()
         return ident
 
-    def prepare(self, record: dict[str, Any]) -> tuple[str, dict[str, int]]:
+    def prepare(self, record: dict[str, Any], *, cover_reference: str | None = None) -> tuple[str, dict[str, int]]:
         # Covers are entity fields, not user-defined tags. A separate envelope
         # prevents collisions with arbitrary legacy extension dictionaries.
         attachments: dict[str, int] = {}
@@ -279,6 +279,8 @@ class Store:
             attachments[ident] = len(cover.encode('utf-8'))
             del payload['cover']
             return encode({'record': payload, 'cover': ident}), attachments
+        if cover_reference:
+            return encode({'record': payload, 'cover': cover_reference}), attachments
         return encode({'record': payload}), attachments
 
     def restore(self, payload: str, *, media: bool = True, typed: tuple[str,tuple[Any,...]] | None = None) -> dict[str, Any]:
@@ -675,12 +677,16 @@ class Store:
         change, conflict = copy.deepcopy(change), copy.deepcopy(conflict)
         obligations, source_progress = copy.deepcopy(obligations), copy.deepcopy(source_progress)
         completions=copy.deepcopy(completions or [])
+        from library.content_screen import excluded
+
         prepared = {}
         for kind, records in change.upserts.items():
             self._kind(kind)
             for ident, record in records.items():
                 self._validate_record(kind, ident, record)
-                prepared[kind, ident] = (record, *self.prepare(record))
+                cover = ((conflict or {}).get('covers', {}).get(kind, {}).get(ident)
+                         if kind == 'assets' and excluded(record) else None)
+                prepared[kind, ident] = (record, *self.prepare(record, cover_reference=cover))
         for kind in change.deletes:
             self._kind(kind)
         proposed = {kind: dict(change.upserts.get(kind, {})) for kind in TABLES}
@@ -740,6 +746,9 @@ class Store:
                             # Unscoped compatibility saves validate the exact read snapshot.
                             if revision != expected_revision:
                                 raise LibraryError('Stale catalogue revision')
+                        for ident in set(change.upserts.get('assets', {})) | set(change.deletes.get('assets', [])):
+                            if excluded(current['assets'][ident]) and not excluded(change.upserts.get('assets', {}).get(ident, {})):
+                                raise LibraryError('Protective exclusion is permanent')
                         from library.operational_state import apply_completion
                         for completion in completions:
                             apply_completion(db,completion)

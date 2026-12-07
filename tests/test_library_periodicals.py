@@ -24,7 +24,7 @@ class Snapshot:
             'overrides': {'series': 'Other series', 'number': '99'},
         }
 
-    def result_set(self, *_):
+    def result_set(self, *_, media=True):
         return deepcopy(self.state)
 
 
@@ -68,9 +68,10 @@ class PeriodicalTests(unittest.TestCase):
         self.assertEqual(result['work'], {'series': 'BD Penthouse Comix', 'number': '15'})
 
     @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
-    def test_adult_periodical_requires_issue_and_date_or_bound_issn(self):
+    def test_adult_periodical_requires_one_file_title_and_issue(self):
         from unittest.mock import Mock
 
+        from library.primitives import LibraryError
         from library.readers import sha256
         from library.reading import describe_asset, ReadingPublisher
 
@@ -82,7 +83,15 @@ class PeriodicalTests(unittest.TestCase):
              'ISBN 1579-931X', 'La Poudre aux Rêves', '110', ''),
             ('110 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
              {'series': 'La Poudre aux Rêves', 'volume_number': '110', 'confidence': .98},
-             '', '', '', ''),
+             '', 'La Poudre aux Rêves', '110', ''),
+            ('110 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
+             {'series': 'La Poudre aux Rêves', 'title': 'BD Penthouse Comix',
+              'volume_number': '110', 'confidence': .98}, '', '', '', ''),
+            ('110 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
+             {'series': 'Another magazine', 'volume_number': '110', 'confidence': .98,
+              'page_role': 'cover'}, '', '', '', ''),
+            ('110 - La poudre aux rêves - BD Penthouse Comix.cbr', {}, '', '', '', ''),
+            ('La poudre aux rêves - N110 - N109.cbr', {}, '', '', '', ''),
             ('109 - La poudre aux rêves (fr)(68)@BD_fr.cbr',
              {'series': 'La Poudre aux Rêves', 'volume_number': '110', 'confidence': .98},
              'ISBN 1579-931X', '', '', ''),
@@ -126,9 +135,20 @@ class PeriodicalTests(unittest.TestCase):
                     book = replace(book, source=private_copy, sha256=sha256(private_copy))
                     publisher = ReadingPublisher(reading, root, check_mount=lambda: None)
                     self.assertEqual(publisher.publish(book, name.target()), 'published')
+                    self.assertEqual(publisher.publish(book, name.target()), 'already_published')
+                    with self.assertRaisesRegex(LibraryError, 'different asset'):
+                        publisher.publish(replace(book, asset='b' * 64), None)
+                    self.assertEqual(len(publisher.records()), 1)
                     with ZipFile(reading / name.target()) as archive:
                         xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))
                     self.assertEqual(xml.findtext('AgeRating'), 'Adults Only 18+')
+
+    def test_explicit_adult_extract_stays_private_when_the_magazine_is_known(self):
+        store = adult_issue('110 - La poudre aux rêves - Extrait.cbz', {})
+        store.state['assets'][KEY]['pages'] = 8
+        state = prepare_enrichment(store, KEY, NoProviders(), [])
+        self.assertEqual(state['assets'][KEY]['work_result']['status'], 'private')
+        self.assertEqual(state['assets'][KEY]['work_result']['reason_code'], 'extract')
 
     def test_periodical_uses_file_fields_and_separate_publication(self):
         store = Snapshot({'Series': 'Fluide Glacial', 'Number': '006', 'Title': 'An album'})
