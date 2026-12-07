@@ -318,4 +318,8 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
                 asset['captured_hints'][origin['source'] + '#bundle-member=' + cid] = {
                     'title': Path(member['member']).stem, 'parent_source': origin['source'], 'parent_title': hint.get('title')}
         state['origins'][cid] = child
+        if child['availability'] == 'validated':
+            from library.content_screen import apply
+
+            apply(state, member['sha256'])
         save()

@@ -127,11 +127,15 @@ class StageRuntime:
         if task.stage == 'evidence':
             return ''
         if task.stage in ('metadata', 'copies'):
-            from library.admission import eligible
+            from library.admission import eligible_asset
             current = self.catalog.working_set('admit', {'assets': [task.entity]}, media=False)
             if task.entity not in current['assets']:
                 return 'inputs_changed'
-            if not eligible(current, task.entity):
+            from library.content_screen import blocked
+
+            if blocked(current, task.entity):
+                return ''  # Settle the exclusion without waiting for evidence, a provider, or a copy.
+            if not eligible_asset(current['assets'][task.entity]):
                 return 'domain_prerequisites'
             from library.webtoons import webtoon_origins
             webtoon = bool(webtoon_origins(current, task.entity))

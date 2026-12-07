@@ -6,6 +6,7 @@ from functools import cache
 import re
 from typing import Any
 
+from library import content_screen
 from library.asset_evidence import bind_evidence
 from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
 from library.bdnex import BDneXClient, family_lookup_for
@@ -173,7 +174,8 @@ def bind_cover(rows: list[dict[str, Any]], selected: dict[str, Any]) -> None:
 
 def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], providers: Any,
                         client: BDneXClient, titles: dict[str, dict[str, list[str]]],
-                        cover_source: CoverSource | None, *, marked_creator: bool = False) -> None:
+                        cover_source: CoverSource | None, *, marked_creator: bool = False,
+                        origins: dict[str, dict[str, Any]] | None = None) -> None:
     """Resolve title hypotheses through one canonical album page."""
     proof: dict[str, Any] = {'method': AUTHOR_TITLE_METHOD, 'queries': list(titles),
                              'query_sources': {title: list(sources) for title, sources in titles.items()}}
@@ -201,6 +203,7 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
         return review('bdnex_unavailable', 'BDneX title lookup unavailable')
     candidates = {row['url']: row for row in response['candidates']}
     result['candidates'] = list(candidates.values())
+    content_screen.check_catalogue(asset, origins or {}, result['candidates'])
     exact = [row for row in candidates.values() if reference_title(row) in authors]
     if not exact:
         if not candidates:
@@ -222,6 +225,7 @@ def enrich_author_title(asset: dict[str, Any], evidence: dict[str, Any], provide
     except LibraryError:
         attempt['status'] = 'unexpected_response'
         return review('page_unexpected_response', 'Bedetheque album page could not be parsed')
+    content_screen.check_catalogue(asset, origins or {}, editions)
     canonical = editions[0]
     if canonical['provenance'].get('canonical_album_ref') != selected['edition_ref']:
         attempt['status'] = 'reference_mismatch'
@@ -311,6 +315,8 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     # before returning, without another series search. An outage leaves fields
     # unknown and records the existing provider retry event.
     candidates.extend(extra or [])
+    origins = content_screen.linked_origins(state, key)
+    content_screen.check_catalogue(asset, origins, candidates)
     if hydrate:
         printed_evidence = printed_concordance(evidence, asset, candidates, family_lookup=family_lookup)
         local_result = evaluate_work(printed_evidence, candidates, family_lookup=family_lookup)
@@ -337,6 +343,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                 attempts[-1]['status'] = 'unexpected_response'
                 page_attempt['status'] = 'unexpected_response'
                 continue
+            content_screen.check_catalogue(asset, origins, page_candidates)
             page_attempt['status'] = 'parsed'
             canonical = page_candidates[0]
             from library.candidate_concordance import words as candidate_words
@@ -374,6 +381,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
             attempts.append({'query': query, 'status': found.status, 'reason': found.reason,
                              'truncated': found.truncated, 'retrieved_at': now()})
             rows = [row.to_match_candidate() for row in found.candidates]
+            content_screen.check_catalogue(asset, origins, rows)
             printed_evidence = printed_concordance(evidence, asset, rows, family_lookup=family_lookup)
             preliminary = evaluate_work(printed_evidence, rows, family_lookup=family_lookup)
             matching = preliminary.get('concordant_candidates', [])
@@ -396,6 +404,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
                     continue
                 editions = parse_album_editions(response.body, row['url'], response.retrieved_at)
                 page_rows = [item.to_match_candidate() for item in editions]
+                content_screen.check_catalogue(asset, origins, page_rows)
                 bind_cover(page_rows, row)
                 album_pages[page_rows[0]['url']] = response
                 candidates.extend(page_rows)
@@ -404,6 +413,7 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
             attempts.append({'status': 'unexpected_response', 'reason': str(exc)})
             truncated = True
     candidates = list({(row.get('source'), row.get('edition_ref')): row for row in candidates}.values())
+    content_screen.check_catalogue(asset, origins, candidates)
     if prior and candidates == prior.get('candidates', []):
         prior['attempts'] = attempts
         return
@@ -449,6 +459,7 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
                               candidate: dict[str, Any], providers: Any) -> bool:
     """Apply the cached ISBN fallback after the existing album decisions."""
     asset = state['assets'][key]
+    content_screen.check_catalogue(asset, content_screen.linked_origins(state, key), [candidate])
     result = asset['work_result']
     result['candidates'] = list({(row['source'], row['edition_ref']): row
                                  for row in [*result['candidates'], candidate]}.values())
@@ -600,6 +611,8 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
     asset = state['assets'][key]
     evidence = bind_evidence(state, key)
     candidates = response.get('candidates', [])
+    origins = content_screen.linked_origins(state, key)
+    content_screen.check_catalogue(asset, origins, candidates)
     concordant = evaluate_work(evidence, candidates, family_lookup=family_lookup_for(providers))
     receipt = concordant['candidate_concordance']
     r3 = uses_candidate_concordance(concordant)
@@ -637,6 +650,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
             try:
                 editions = [edition.to_match_candidate() for edition in
                             parse_album_editions(page.body, selected['url'], page.retrieved_at)]
+                content_screen.check_catalogue(asset, origins, editions)
                 canonical = editions[0]
             except LibraryError:
                 status = 'unexpected_response'

@@ -238,6 +238,16 @@ The running implementation is not evidence that this accepted change is delivere
     private copy. Skip scheduled identification until the file evidence
     changes. An explicit reference can also reopen the decision.
 
+25. Protective text screen (Florent, 7 December 2026). Screen stored text
+    for assets from adult sources and for assets with explicit adult metadata.
+    Use original labels, Telegram captions, embedded fields, printed readings,
+    and catalogue titles and genres. Exclude an asset when an indicator matches.
+    Record only the reason code. Keep the exclusion through automatic retries
+    and new evidence. Stop identification, private admission and reading
+    publication, including adult periodicals. Normal discovery revisits held
+    and queued assets. Preserve existing copies. The read-only funnel report
+    lists the asset IDs of matching confirmed reading publications.
+
 ## Metadata and provenance
 
 Use Bedetheque as the primary discovery reference for French comics. Qualified

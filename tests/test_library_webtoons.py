@@ -22,7 +22,7 @@ class Snapshot:
             path = document.get('original_name', 'Other.pdf')
             self.state['origins'][oid] = {'telegram': document, 'sha256': KEY, 'path': path, 'source': 'external:' + path}
 
-    def result_set(self, *_):
+    def result_set(self, *_, media=True):
         return deepcopy(self.state)
 
 

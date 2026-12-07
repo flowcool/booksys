@@ -236,6 +236,9 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
                         'url': 'sha256:' + key, 'retrieved_at': now(), 'validation': 'asserted'})
         if oid not in asset['origins']:
             asset['origins'].append(oid)
+        from library.content_screen import apply
+
+        apply(state, key)
     return store.prepare(state)
 
 
@@ -286,7 +289,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
         assert state.conflict is not None
         try:
             state.conflict = store.extend_result(state.conflict, {'assets': [key]})
-            existing = store.get('assets', key)
+            existing = store.backend().get('assets', key, media=False)
             # Bind the canonical read to the expanded snapshot, including absent keys.
             store.verify_result(state.conflict)
         except (LibraryError, OSError) as exc:
@@ -476,6 +479,10 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                 if 'fingerprint' in canonical:
                     origin['fingerprint'] = canonical['fingerprint']
             state['origins'][oid] = origin
+            if isinstance(asset_key := origin.get('sha256'), str) and asset_key in state['assets']:
+                from library.content_screen import apply
+
+                apply(state, asset_key)
             save()
     for origin in state['origins'].values():
         package = packages_by_source.get(origin['source'], {}).get(origin['pid'], {})

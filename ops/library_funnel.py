@@ -98,7 +98,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--schema', default='booksys', help='Schema for --dsn-file mode')
     parser.add_argument('--upstream', type=Path, help='Producer status JSON (tdl sync-status.json)')
     parser.add_argument('--output', type=Path, help='Write the JSON report here')
+    parser.add_argument("--screen-journal", type=Path, help="Screen stored text and print matching published asset IDs")
     args = parser.parse_args(argv)
+    if args.screen_journal is not None:
+        if not args.psql_command or args.upstream:
+            parser.error("--screen-journal requires --psql-command")
+        from ops.library_screen import run
+
+        run(args.psql_command, args.screen_journal, args.output)
+        return 0
     report = measure_psql(args.psql_command) if args.psql_command else measure_dsn(args.dsn_file, args.schema)
     if args.upstream:
         add_upstream(report, json.loads(args.upstream.read_text()))

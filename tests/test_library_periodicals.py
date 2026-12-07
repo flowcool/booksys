@@ -24,7 +24,7 @@ class Snapshot:
             'overrides': {'series': 'Other series', 'number': '99'},
         }
 
-    def result_set(self, *_):
+    def result_set(self, *_, media=True):
         return deepcopy(self.state)
 
 

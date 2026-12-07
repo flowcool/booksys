@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 
 from library.catalog import Catalog
+from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
@@ -140,6 +141,8 @@ class ReadingContinuous:
         return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
 
     def discover(self, now: datetime) -> None:
+        from library.content_screen import REASON
+
         # Page small, indexed admission pointers before joining detailed operation journals.
         # Revisit metadata and family holds even when the admission operation has not changed.
         # Reopen v4 terminal failures only when the alternate-copy decision was missing.
@@ -163,6 +166,8 @@ class ReadingContinuous:
                     SELECT asset FROM page UNION SELECT item FROM recent
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
+                    WHEN a.disposition='exclude'
+                         AND a.payload::json #>> '{record,disposition_reason}' = %(screen_reason)s THEN NULL
                     WHEN p.asset IS NULL AND metadata.retained_alternate
                         AND ((w.state='blocked' AND w.wait_reason=%(selection_wait)s)
                              OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
@@ -228,6 +233,7 @@ class ReadingContinuous:
                     ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
+                      'screen_reason': REASON,
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
                       'one_shot_errors': ['%' + error for error in (UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES)],
@@ -313,7 +319,7 @@ class ReadingContinuous:
                                         legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
-        except ReadingPeriodicalConflict as exc:
+        except (ReadingPeriodicalConflict, ScreenedPublication) as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingSelectionPending:
             # The next discovery page parks this claim after the attempt is refunded.

@@ -10,6 +10,7 @@ from typing import Any
 from booksys_core.diagnostics import emit, exception_details
 from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
+from library import content_screen
 from library.decode import run
 from library.file_evidence import (VisionReader, configured_key, configured_model, has_barcode_isbn,
                                   image_digest, printed_evidence, vision_payload)
@@ -39,6 +40,8 @@ def accepted_identity(asset: dict[str, Any]) -> bool:
 
 
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
+    if content_screen.excluded(asset):
+        return None
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None
     version = revision(asset_id)
@@ -162,6 +165,7 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
     from library.business_stages import BusinessStages
 
     asset = state['assets'][pending.entity]
+    previous = dict(asset)
     if barcode:
         asset['barcode'] = barcode
     asset['file_evidence'] = {**result, 'priority': pending.source}
@@ -169,6 +173,12 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
     # Staging a batch adds no printed evidence. Keep the existing metadata inputs.
     if status != 'batch_pending' and 'readings' in result:
         asset['printed'] = printed_evidence(pending.entity, barcode, result['readings'], asset.get('printed'))
+    if content_screen.blocked(state, pending.entity):
+        # The reading has served its protective purpose. Retain the prior evidence.
+        asset.clear()
+        asset.update(previous)
+        content_screen.exclude(asset)
+        return StepResult('done', prepared=catalog.prepare(state))
     successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
                   if item.stage == 'metadata']
     outcome = 'done' if status == 'ready' else 'defer' if delay else 'retry'
@@ -260,11 +270,13 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     asset = state['assets'].get(task.entity)
     if asset is None:
         return StepResult()
+    if content_screen.apply(state, task.entity):
+        return StepResult('done', prepared=catalog.prepare(state))
     pending = obligation(asset, task.entity, now)
 
     def verify_unresolved() -> None:
         current = catalog.backend().get('assets', task.entity, media=False)
-        if current is None or accepted_identity(current):
+        if current is None or accepted_identity(current) or content_screen.excluded(current):
             raise ResultInputsChanged('Evidence asset identity changed before a provider read')
 
     reader = VisionReader(catalog.directory, before_request=verify_unresolved)

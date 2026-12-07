@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Literal, TypedDict, cast
 from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
+from library import content_screen
 from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
@@ -164,6 +166,7 @@ class Candidate:
     integral: bool = False
     name: ReadingName | None = None
     source_identity: FileIdentity | None = None
+    exposure: Callable[[], AbstractContextManager[None]] = field(default=nullcontext, compare=False, repr=False)
 
     def naming(self) -> ReadingName:
         if self.name is not None:
@@ -249,9 +252,12 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if prior is not None:
         return prior
     store = catalog.backend()
-    asset = store.get('assets', asset_id, media=False)
+    state = store.working_set('publish', {'assets': [asset_id]}, media=False)
+    asset = state['assets'].get(asset_id)
     if asset is None:
         raise LibraryError('Asset is not eligible for reading publication')
+    if content_screen.blocked(state, asset_id):
+        raise content_screen.ScreenedPublication()
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
@@ -285,7 +291,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise LibraryError('Committed reading CBZ is missing or invalid')
     identity = fingerprint(source)
     recorded = admission.get('transformation', {}).get('installed_file_identity')
-    return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None)
+    return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None,
+                   exposure=lambda: content_screen.publication_clear(catalog, asset_id))
 
 
 def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:
@@ -640,27 +647,28 @@ class ReadingPublisher:
             if target.exists() or target.is_symlink():
                 self.clear_temporary(book)
                 raise LibraryError('Unmanaged reading target already exists')
-            if keys is not None:
-                atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
-            records[book.issue_key]['pending'] = True
-            self.save(records)
-            self.guard()
-            self.directory(target.parent.parent)
-            self.directory(target.parent)
-            check_effect()
-            if fingerprint(temporary) != installed_identity:
-                raise LibraryError('Reading CBZ changed before installation')
-            try:
-                os.link(temporary, target)
-            except FileExistsError as exc:
-                raise LibraryError('Unmanaged reading target already exists') from exc
-            sync_dir(target.parent)
-            # Adding a hard link changes ctime. The installed name must keep the
-            # verified device, inode, size and mtime.
-            if fingerprint(target)[:4] != installed_identity[:4]:
-                raise LibraryError('Installed reading CBZ changed')
-            records[book.issue_key]['pending'] = False
-            self.save(records)
+            with book.exposure():
+                if keys is not None:
+                    atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
+                records[book.issue_key]['pending'] = True
+                self.save(records)
+                self.guard()
+                self.directory(target.parent.parent)
+                self.directory(target.parent)
+                check_effect()
+                if fingerprint(temporary) != installed_identity:
+                    raise LibraryError('Reading CBZ changed before installation')
+                try:
+                    os.link(temporary, target)
+                except FileExistsError as exc:
+                    raise LibraryError('Unmanaged reading target already exists') from exc
+                sync_dir(target.parent)
+                # Adding a hard link changes ctime. The installed name must keep the
+                # verified device, inode, size and mtime.
+                if fingerprint(target)[:4] != installed_identity[:4]:
+                    raise LibraryError('Installed reading CBZ changed')
+                records[book.issue_key]['pending'] = False
+                self.save(records)
             self.clear_temporary(book)
             return 'published'
 
