@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import re
 from typing import Any
+from unicodedata import normalize
 
 from bs4 import BeautifulSoup
 
@@ -14,7 +15,7 @@ from library.printed_model import words
 from library.primitives import LibraryError, digest, now
 
 STATUS = 'private'
-CHAPTER = re.compile(r'\b(?:chapitre|chapter|ch|episode|ep)\s*\.?\s*([0-9]{1,4})\b', re.I)
+CHAPTER = re.compile(r'\b(?:chapitre|chapter|ch|[eé]pisode|ep)\s*\.?\s*([0-9]{1,4})\b', re.I)
 CHAPTER_RANGE = re.compile(CHAPTER.pattern + r'[\s_-]*(?:[-–—&+]|a|to|et)[\s_-]*[0-9]', re.I)
 FULL_ALBUM = re.compile(r'\b(?:integrale?|complete?|full album|album complet|volume complet)\b')
 EXTRACT = re.compile(r'(?:^|[\[(]|[–—-]\s+)(?:extrait|excerpt|preview|sample|teaser)(?=\W|$)', re.I)
@@ -31,7 +32,7 @@ def unit_markers(asset: dict[str, Any], evidence: dict[str, Any]) -> list[dict[s
                      if isinstance(value := page['fields'].get(field), str))
     markers = []
     for entry in names:
-        value = entry['value'].split('@', 1)[0].strip().replace('_', ' ')
+        value = normalize('NFC', entry['value'].split('@', 1)[0]).strip().replace('_', ' ')
         if FULL_ALBUM.search(words(value)):
             return None
         chapters = list(CHAPTER.finditer(value))
