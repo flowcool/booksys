@@ -391,6 +391,26 @@ print(json.dumps({'limit': limit}))
         self.assertEqual(source.read_bytes(), original)
         return manifest
 
+    def test_cover_extracts_the_same_first_page_from_a_legacy_manifest(self):
+        from library.decode import run
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                for name in ('10.png', '2.png'):
+                    archive.writestr(name, image_bytes())
+            with patch('library.decode.WORK_ROOT', str(root)):
+                result = inspect_file(source, stable_seconds=0)
+                first, second = result['page_manifest']
+                for policy in ('single-comic-3', None):
+                    with self.subTest(policy=policy):
+                        request = {'asset_sha256': result['sha256'], 'reader_policy': policy}
+                        extracted = run('first_page', source, {**request, 'member': first})
+                        self.assertEqual(extracted['status'], 'extracted', extracted)
+                        drift = run('first_page', source, {**request, 'member': second})
+                        self.assertEqual(drift['status'], 'pending', drift)
+
     def test_intake_uses_actual_format_and_omits_macos_metadata(self) -> None:
         from library.decode import run
         from library.transform import transform_archive

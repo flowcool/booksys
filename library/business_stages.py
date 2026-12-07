@@ -121,7 +121,8 @@ class BusinessStages:
             from library.work_enrichment import series_family_album
 
             # A classified copy can refresh catalogue fields even when its source file is unavailable.
-            method_changed = prior.get('method') not in ('metadata-step-v15-series-origin', METHODS['metadata'])
+            method_changed = prior.get('method') not in ('metadata-step-v15-series-origin',
+                                                        'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, recorded))
         if metadata_due:
