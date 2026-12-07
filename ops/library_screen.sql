@@ -48,7 +48,9 @@ SELECT jsonb_build_object(
 )::text
 FROM cohort c
 JOIN assets a ON a.id = c.id
-CROSS JOIN LATERAL (SELECT a.payload::jsonb -> 'record' AS record) input
+CROSS JOIN LATERAL (
+    SELECT a.payload::jsonb -> 'record' AS record OFFSET 0
+) input
 LEFT JOIN LATERAL (
     SELECT jsonb_object_agg(o.id, jsonb_build_object(
         'source', o.source_ref, 'path', origin_record.record -> 'path',
@@ -61,6 +63,8 @@ LEFT JOIN LATERAL (
         SELECT p.target FROM asset_origin r JOIN origin_parent p ON p.source = r.target WHERE r.source = a.id
     ) ids
     JOIN origins o ON o.id = ids.target
-    CROSS JOIN LATERAL (SELECT o.payload::jsonb -> 'record' AS record) origin_record
+    CROSS JOIN LATERAL (SELECT o.payload::jsonb -> 'record' AS record OFFSET 0) origin_record
 ) related ON true
+WHERE a.id >= current_setting('booksys.screen_first')
+  AND a.id < current_setting('booksys.screen_last')
 ORDER BY a.id;

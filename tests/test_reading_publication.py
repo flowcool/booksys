@@ -485,11 +485,14 @@ class ReadingPublicationTests(unittest.TestCase):
         self.publisher.publish(first, 'bd/Old series/Old series v01 - The first.cbz')
         records = self.publisher.records()
         catalog = Mock()
-        catalog.backend.return_value.get.return_value = {'work_result': {
+        asset = {'work_result': {
             'status': 'identified',
             'work': {'family': 'BD', 'series': 'Old series', 'number': '01',
                      'title': 'A different edition'},
         }, 'reader_selection': {'review': True}}
+        catalog.backend.return_value.working_set.return_value = {
+            'assets': {'b' * 64: asset}, 'origins': {},
+        }
         with patch('library.reading.verify_admission', side_effect=AssertionError('unexpected admission')):
             selected = select_candidate(catalog, self.root.parent, 'b' * 64, records,
                                         require_selection=True)

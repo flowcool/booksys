@@ -66,6 +66,8 @@ class ContentScreenTests(unittest.TestCase):
                                          conflict=prepared.conflict)
                 with catalog.backend()._database.connection() as db:
                     db.execute("SELECT set_config('booksys.screen_published', %s, true)", (key,))
+                    db.execute("SET LOCAL booksys.screen_first = 'a'")
+                    db.execute("SET LOCAL booksys.screen_last = 'b'")
                     ids, output = measure((row[0] for row in db.execute(QUERY.read_text())),
                                           {key: "adult/Sample/Issue.cbz", "f" * 64: "adult/Series/Sample marker.cbz"})
                 report = output["sources"]

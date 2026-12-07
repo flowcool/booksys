@@ -85,12 +85,20 @@ def run(command: str, journal: Path, output: Path | None) -> None:
         phase = 'PostgreSQL projection'
         # Journal validation restricts these values to hex asset IDs.
         published_input = ",".join(sorted(published))
+        query = QUERY.read_text()
+        # Range scans bound each projection while keeping one read-only snapshot.
+        parts = [
+            f"SET LOCAL booksys.screen_first = '{first}';\n"
+            f"SET LOCAL booksys.screen_last = '{last}';\nEXECUTE screen_asset_cohort;"
+            for first, last in zip("0123456789abcdef", "123456789abcdefg")
+        ]
         sql = ("\\set QUIET on\n\\set ON_ERROR_STOP on\n\\set VERBOSITY sqlstate\n\\set FETCH_COUNT 64\n"
                "\\pset format unaligned\n\\pset tuples_only on\n"
                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
                "SET LOCAL search_path TO booksys;\nSET LOCAL statement_timeout = '60s';\n"
                f"SET LOCAL booksys.screen_published = '{published_input}';\n"
-               + QUERY.read_text() + "\nCOMMIT;\n")
+               f"PREPARE screen_asset_cohort AS {query}\n"
+               + "\n".join(parts) + "\nCOMMIT;\n")
         # Both child streams stay private. Report only a recognized SQLSTATE.
         with subprocess.Popen(command, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, encoding="utf-8") as process:
