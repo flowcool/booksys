@@ -57,7 +57,7 @@ class CoverRouteTests(unittest.TestCase):
             return response
 
         providers.bdnex = SimpleNamespace(match=match)
-        snapshot = SimpleNamespace(result_set=lambda *a: deepcopy(state))
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
         with patch('library.work_enrichment.discover', return_value=DiscoveryResult('no_candidate')):
             result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
             self.assertEqual(result['exact_page_attempts'], [])
@@ -126,7 +126,7 @@ class CoverRouteTests(unittest.TestCase):
 
         providers.get = get
         providers.bdnex = SimpleNamespace(match=match)
-        snapshot = SimpleNamespace(result_set=lambda *a: deepcopy(state))
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
         with patch('library.work_enrichment.discover', return_value=DiscoveryResult('no_candidate')):
             result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
             self.assertEqual(pages, [row['url']])
@@ -335,7 +335,7 @@ class CoverRouteTests(unittest.TestCase):
         self.assertNotIn('metadata', [o.stage for o in BusinessStages.obligations(state, key, now=at)])
         # A task queued before the update also reaches the normal worker step.
         # Use a detached catalogue adapter; no DB or provider is allowed.
-        snapshot = SimpleNamespace(result_set=lambda *a: deepcopy(state), prepare=lambda s: s)
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state), prepare=lambda s: s)
         providers.get = lambda *a: self.fail('Accepted identity must not fetch a page')
         providers.bdnex = SimpleNamespace(match=lambda *a, **kw: self.fail('Must not query BDneX'))
         obligation = Obligation('metadata', key, 'prior', METHODS['metadata'])
@@ -376,7 +376,7 @@ class CoverRouteTests(unittest.TestCase):
         providers.get = lambda url: {'status': 'ok', 'body': pages[url], 'retrieved_at': at.isoformat()}
         providers.bdnex = SimpleNamespace(match=lambda *a, **kw: self.fail('Must not query BDneX'))
         snapshot = Mock()
-        snapshot.result_set.side_effect = lambda *a: deepcopy(state)
+        snapshot.result_set.side_effect = lambda *a, media=True: deepcopy(state)
         snapshot.prepare.side_effect = lambda s: s
         stages = BusinessStages(snapshot, Path('/unused'), Path('/unused'), providers)
 
@@ -436,7 +436,7 @@ class CoverRouteTests(unittest.TestCase):
             enrich_work(state, 'a'*64, providers)
         self.assert_guarded(state)
         # Final explicit-reference enrichment shares the same persistence seam.
-        snapshot = SimpleNamespace(result_set=lambda *a: deepcopy(state))
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
         providers.source = lambda *a: {'status': 'ok', 'candidate': row}
         with patch('library.work_enrichment.discover', return_value=DiscoveryResult('no_candidate')):
             final = prepare_enrichment(snapshot, 'a'*64, providers, [('bedetheque', '123')])
@@ -478,7 +478,7 @@ class CoverRouteTests(unittest.TestCase):
             if retained:
                 state['assets'][key]['work_result'] = {'status': 'identified', 'work': {'title': 'Informative Album'}}
                 state['assets'][key]['bdnex'] = {'status': 'ok', 'candidates': [row]}
-            snapshot = SimpleNamespace(result_set=lambda *a: deepcopy(state))
+            snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
             with self.subTest(retained=retained), patch('library.work_enrichment.discover', return_value=DiscoveryResult('no_candidate')):
                 result = prepare_enrichment(snapshot, key, providers, [])
                 if retained:
