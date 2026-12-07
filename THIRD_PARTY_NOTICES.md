@@ -47,6 +47,16 @@ The worker UnRAR and Poppler runtime dependency notices are retained in the
 [worker decode notice manifest](third_party/native/worker-decode-manifest.json).
 The manifest covers the exact added packages and their distribution sources.
 
+## Private BDneX service
+
+The private service image installs BDneX 0.33.0 by Laurent Besnard under
+AGPL-3.0-or-later. The [upstream source and Dockerfile](
+https://github.com/lbesnard/bdnex/tree/08a37dae8fa506bcce86b1cdcdac23ccab472553)
+are pinned to commit `08a37dae8fa506bcce86b1cdcdac23ccab472553`.
+The [upstream license text](third_party/bdnex-LICENSE.txt) is also installed
+by the BDneX package in the base image. See the [service build](docs/bdnex.md#private-service)
+for the adapter source, build inputs and image distribution requirements.
+
 ## Cover confirmation
 
 The SIFT matching function in `library/cover_sift.py` is adapted from BDneX
