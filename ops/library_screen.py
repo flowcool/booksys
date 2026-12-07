@@ -85,21 +85,23 @@ def run(command: str, journal: Path, output: Path | None) -> None:
         phase = 'PostgreSQL projection'
         # Journal validation restricts these values to hex asset IDs.
         published_input = ",".join(sorted(published))
-        sql = ("\\set QUIET on\n\\set ON_ERROR_STOP on\n\\set FETCH_COUNT 64\n"
+        sql = ("\\set QUIET on\n\\set ON_ERROR_STOP on\n\\set VERBOSITY sqlstate\n\\set FETCH_COUNT 64\n"
                "\\pset format unaligned\n\\pset tuples_only on\n"
                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
                "SET LOCAL search_path TO booksys;\nSET LOCAL statement_timeout = '60s';\n"
                f"SET LOCAL booksys.screen_published = '{published_input}';\n"
                + QUERY.read_text() + "\nCOMMIT;\n")
-        # psql emits the internal projection only to this pipe. Discard its diagnostics,
-        # since a database error can include the field value that caused it.
+        # Both child streams stay private. Report only a recognized SQLSTATE.
         with subprocess.Popen(command, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, encoding="utf-8") as process:
-            assert process.stdin is not None and process.stdout is not None
+                              stderr=subprocess.PIPE, encoding="utf-8") as process:
+            assert process.stdin is not None and process.stdout is not None and process.stderr is not None
             process.stdin.write(sql)
             process.stdin.close()
             ids, report = measure(process.stdout, published)
+            diagnostics = process.stderr.read()
             if process.wait():
+                if code := re.search(r"^ERROR:\s+([0-9A-Z]{5})\s*$", diagnostics, re.M):
+                    phase += " " + code[1]
                 raise LibraryError("Read-only PostgreSQL screen failed")
         phase = 'report output'
         if output is not None:
