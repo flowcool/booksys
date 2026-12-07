@@ -446,6 +446,31 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(restarted.publish_asset(key)['id'], current['id'])
         self.assertFalse(reader_file.exists())
 
+    def test_first_classified_rollback_retains_copy_and_allows_fresh_admission(self):
+        store, _, key, publisher = self.copies()
+        self.identify(store, key, {'title': 'First classification'})
+        stranded = self.strand_copy(publisher, key, 'published')
+        self.assertEqual(stranded['status'], 'classified')
+        self.assertIsNone(stranded['previous'])
+        self.identify(store, key, {'title': 'Corrected classification'})
+        target = publisher.root / stranded['target']
+        retained = publisher.recovery / (stranded['id'] + '-unadmitted')
+
+        with publication_lock(store.directory, publisher.root):
+            self.assertTrue(settle_pending_classified(store, publisher.root, publisher.operations))
+            self.assertFalse(settle_pending_classified(store, publisher.root, publisher.operations))
+
+        self.assertEqual(publisher.operations.get(stranded['id']), {**stranded, 'phase': 'interrupted'})
+        self.assertIsNone(store.get('assets', key).get('admission'))
+        self.assertFalse(target.exists())
+        self.assertEqual(manifest(retained), stranded['manifest'])
+        fresh = publisher.publish_asset(key)
+        self.assertEqual(fresh['phase'], 'committed')
+        self.assertNotEqual(fresh['id'], stranded['id'])
+        self.assertEqual(store.get('assets', key)['admission']['operation'], fresh['id'])
+        self.assertEqual(manifest(publisher.root / fresh['target']), fresh['manifest'])
+        self.assertEqual(manifest(retained), stranded['manifest'])
+
     def test_published_rollback_resumes_after_each_move(self):
         for restored in (False, True):
             with self.subTest(restored=restored):

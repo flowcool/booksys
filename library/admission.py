@@ -289,7 +289,7 @@ class AdmissionRecovery(Publisher):
             if current != op.get('previous'):
                 raise LibraryError('Admission ownership changed')
             recovery_exists = recovery.exists() or recovery.is_symlink()
-            if current is None and op['status'] == 'holding' and op['previous'] is None:
+            if current is None and op['status'] in ('holding', 'classified') and op['previous'] is None:
                 if recovery_exists:
                     raise LibraryError('Unexpected previous admission recovery')
                 self._retain_unadmitted(op, target, retained)
