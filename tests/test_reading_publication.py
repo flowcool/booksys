@@ -421,6 +421,30 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b'edited CBZ')
         self.assertEqual(self.publisher.journal.read_bytes(), recorded)
 
+    def test_screened_publication_clears_the_temporary_copy(self) -> None:
+        from contextlib import contextmanager
+        from dataclasses import replace
+        from collections.abc import Iterator
+
+        from library.content_screen import ScreenedPublication
+
+        book = self.candidate()
+        temporary = self.publisher.temporary(book)
+        relative = 'bd/Old series/Old series v01 - The first.cbz'
+
+        @contextmanager
+        def screened() -> Iterator[None]:
+            self.assertTrue(temporary.is_file())
+            raise ScreenedPublication()
+            yield
+
+        with self.assertRaises(ScreenedPublication):
+            self.publisher.publish(replace(book, exposure=screened), relative)
+
+        self.assertFalse(temporary.exists())
+        self.assertFalse((self.root / relative).exists())
+        self.assertEqual(self.publisher.records(), {})
+
     def test_uncertain_initial_link_does_not_retry_or_hold_other_issues(self) -> None:
         from unittest.mock import patch
 
@@ -433,7 +457,7 @@ class ReadingPublicationTests(unittest.TestCase):
             self.assertEqual(link.call_count, 1)
         self.assertFalse((self.root / relative).exists())
         self.assertTrue(self.publisher.records()[book.issue_key]['pending'])
-        self.assertTrue(self.publisher.temporary(book).is_file())
+        self.assertFalse(self.publisher.temporary(book).exists())
 
         other = self.candidate(b'next issue', asset='b', issue='2')
         next_target = 'bd/Old series/Old series v02 - The first.cbz'
@@ -518,7 +542,7 @@ class ReadingPublicationTests(unittest.TestCase):
         destination = self.root / target
         self.assertEqual(destination.read_bytes(), b'first')
         destination.unlink()
-        self.assertEqual(self.publisher.temporary(book).stat().st_nlink, 1)
+        self.assertFalse(self.publisher.temporary(book).exists())
         self.assertEqual(self.publisher.publish(book, target), 'uncertain')
         self.assertFalse(destination.exists())
         self.assertTrue(self.publisher.records()[book.issue_key]['pending'])

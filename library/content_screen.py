@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import re
+import time
 from typing import Any, TYPE_CHECKING
 import unicodedata
 
@@ -152,7 +153,7 @@ def check_catalogue(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
 @contextmanager
 def publication_clear(catalog: Catalog, key: str) -> Iterator[None]:
     """Serialize final exposure with durable changes to the asset."""
-    from library.postgres import guards
+    from library.postgres import DB_DEADLINE, guards
 
     backend = catalog.backend()
     with backend._database.connection(write=True) as db:
@@ -161,3 +162,6 @@ def publication_clear(catalog: Catalog, key: str) -> Iterator[None]:
         if key not in state["assets"] or blocked(state, key):
             raise ScreenedPublication()
         yield
+        # Keep the asset lock through exposure, then budget COMMIT separately
+        # so filesystem latency cannot consume its database deadline.
+        db.deadline = time.monotonic() + DB_DEADLINE

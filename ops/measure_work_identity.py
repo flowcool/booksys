@@ -14,6 +14,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import yaml
+from library.content_screen import REASON, ScreenedContent
 from library.metadata import Providers
 from library.work_enrichment import enrich_work
 from library.work_identity import normalized
@@ -121,8 +122,12 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix='booksys-work-replay-') as folder:
         providers = Providers(Path(folder), fetch=fetch, interval=0, budget=10000)
         for key, asset in state['assets'].items():
-            enrich_work(state, key, providers)
-            result = asset['work_result']
+            try:
+                enrich_work(state, key, providers)
+            except ScreenedContent:
+                result: dict[str, Any] = {'status': 'excluded', 'reason': REASON}
+            else:
+                result = asset['work_result']
             statuses[result['status']] += 1
             row = {'asset': key, 'status': result['status'], 'reason': result['reason'],
                    'source_status': result.get('source_status'), 'work': result.get('work', {})}

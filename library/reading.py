@@ -638,38 +638,35 @@ class ReadingPublisher:
                 if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
                     raise LibraryError('Committed admission CBZ digest changed')
                 records[book.issue_key]['sha256'] = artifact
-            except Exception:
-                self.clear_temporary(book)
-                raise
-            self.guard()
-            self.directory(target.parent.parent, create=True)
-            self.directory(target.parent, create=True)
-            if target.exists() or target.is_symlink():
-                self.clear_temporary(book)
-                raise LibraryError('Unmanaged reading target already exists')
-            with book.exposure():
-                if keys is not None:
-                    atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
-                records[book.issue_key]['pending'] = True
-                self.save(records)
                 self.guard()
-                self.directory(target.parent.parent)
-                self.directory(target.parent)
-                check_effect()
-                if fingerprint(temporary) != installed_identity:
-                    raise LibraryError('Reading CBZ changed before installation')
-                try:
-                    os.link(temporary, target)
-                except FileExistsError as exc:
-                    raise LibraryError('Unmanaged reading target already exists') from exc
-                sync_dir(target.parent)
-                # Adding a hard link changes ctime. The installed name must keep the
-                # verified device, inode, size and mtime.
-                if fingerprint(target)[:4] != installed_identity[:4]:
-                    raise LibraryError('Installed reading CBZ changed')
-                records[book.issue_key]['pending'] = False
-                self.save(records)
-            self.clear_temporary(book)
+                self.directory(target.parent.parent, create=True)
+                self.directory(target.parent, create=True)
+                if target.exists() or target.is_symlink():
+                    raise LibraryError('Unmanaged reading target already exists')
+                with book.exposure():
+                    if keys is not None:
+                        atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
+                    records[book.issue_key]['pending'] = True
+                    self.save(records)
+                    self.guard()
+                    self.directory(target.parent.parent)
+                    self.directory(target.parent)
+                    check_effect()
+                    if fingerprint(temporary) != installed_identity:
+                        raise LibraryError('Reading CBZ changed before installation')
+                    try:
+                        os.link(temporary, target)
+                    except FileExistsError as exc:
+                        raise LibraryError('Unmanaged reading target already exists') from exc
+                    sync_dir(target.parent)
+                    # Adding a hard link changes ctime. The installed name must keep the
+                    # verified device, inode, size and mtime.
+                    if fingerprint(target)[:4] != installed_identity[:4]:
+                        raise LibraryError('Installed reading CBZ changed')
+                    records[book.issue_key]['pending'] = False
+                    self.save(records)
+            finally:
+                self.clear_temporary(book)
             return 'published'
 
     def temporary(self, book: Candidate) -> Path:
