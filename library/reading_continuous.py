@@ -14,7 +14,8 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
                              Candidate, ReadingFamilyUnconfirmed,
-                             ReadingPilot, ReadingPublisher, ReadingSelectionPending, configured, reservation, reservation_status,
+                             ReadingPeriodicalConflict, ReadingPilot, ReadingPublisher, ReadingSelectionPending,
+                             configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
@@ -312,6 +313,8 @@ class ReadingContinuous:
                                         legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
+        except ReadingPeriodicalConflict as exc:
+            return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingSelectionPending:
             # The next discovery page parks this claim after the attempt is refunded.
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),

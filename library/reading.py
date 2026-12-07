@@ -53,6 +53,10 @@ class ReadingSelectionPending(LibraryError):
     """Choose a reading copy before publishing an alternate."""
 
 
+class ReadingPeriodicalConflict(LibraryError):
+    """Another asset already owns this adult periodical issue."""
+
+
 class Entry(TypedDict):
     asset: str
     sha256: str
@@ -79,17 +83,23 @@ def reservation(records: dict[str, Record], asset: str, issue_key: str = '') -> 
 def named_reservation(records: dict[str, Record], book: Candidate,
                       locations: dict[str, tuple[str, str]],
                       legacy_keys: dict[str, str]) -> Record | None:
+    def verify(prior: Record | None) -> Record | None:
+        if (prior is not None and prior['asset'] != book.asset and book.family == 'Periodical'
+                and book.naming().is_adult):
+            raise ReadingPeriodicalConflict('Adult periodical issue is reserved for a different asset')
+        return prior
+
     prior = reservation(records, book.asset, book.issue_key)
     if prior is not None:
-        return prior
+        return verify(prior)
     for key, (_, alias) in locations.items():
         if alias == book.issue_key:
-            return records[key]
+            return verify(records[key])
     legacy = book.legacy_issue_key
     if legacy == book.issue_key:
-        return next((records[key] for key, fallback in legacy_keys.items() if fallback == legacy), None)
+        return verify(next((records[key] for key, fallback in legacy_keys.items() if fallback == legacy), None))
     if legacy not in locations or not locations[legacy][1]:
-        return records.get(legacy)
+        return verify(records.get(legacy))
     return None
 
 
@@ -306,8 +316,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     title = title if isinstance(title, str) else ''
     series = series if isinstance(series, str) else ''
     integral = fields.get('integral')
+    adult_periodical = False
     if status == 'periodical':
-        from library.periodicals import ADULT_TITLES, PERIODICAL_TITLES
+        from library.periodicals import ADULT_FILE_METHOD, ADULT_TITLES, PERIODICAL_TITLES
 
         adult_periodical = series in ADULT_TITLES.values()
         if (work.get('reason_code') != 'periodical_file_evidence'
@@ -317,9 +328,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if adult_periodical:
             qualified = work.get('periodical_qualification') or {}
             month = qualified.get('month')
-            if (not (month or qualified.get('issn')) or
-                    (month and proof.get('month') not in (None, month))):
-                raise LibraryError('Adult periodical requires a qualified date or ISSN')
+            if ((qualified.get('method') != ADULT_FILE_METHOD and not (month or qualified.get('issn')))
+                    or (month and proof.get('month') not in (None, month))):
+                raise LibraryError('Adult periodical requires qualified file evidence')
             if month:
                 proof = {**proof, 'month': month}
         family = 'Periodical'
@@ -328,6 +339,8 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     elif 'month' in proof:
         raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
     adult = is_adult_asset(catalog, asset)
+    if adult_periodical and not adult:
+        raise LibraryError('Adult periodical requires a qualified adult source')
     if not adult and 'adult' in conflicts:
         # Spec 0003: hold a conflicting category for review; never publish it in a general root.
         raise LibraryError('Adult classification conflict is held for review')

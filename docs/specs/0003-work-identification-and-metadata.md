@@ -88,12 +88,13 @@ The running implementation is not evidence that this accepted change is delivere
     identification queue. A later periodical source needs a new decision.
     For files from an adult Telegram scope, add BD Penthouse Comix,
     La Poudre aux Rêves and L’Immanquable Hors-série to the closed list.
-    Require the title and one
-    issue number. Require a date or ISSN. Use evidence bound to the file.
+    Florent, 7 December 2026. Publish an adult periodical when the file proves
+    one title and one issue number. A date and an ISSN are optional.
     Require a special-issue marker for L’Immanquable Hors-série.
-    Keep conflicting or missing evidence in
-    review. Publish under `periodicals/`. Set ComicInfo `AgeRating` to
-    `Adults Only 18+` on the reading copy.
+    Keep missing or conflicting evidence in review. Keep chapters and extracts
+    private. Publish under `periodicals/` and set `AgeRating` to `Adults Only 18+`.
+    If a different asset already uses the issue or the target path, hold the new
+    publication. Preserve the existing reading copy.
 13. WEBTOONSVF chapters (operator decision, 25 November 2026). Apply this rule
     only when all origins of an asset are documents from Telegram channel
     `1288796629`. Use the `WEBTOONS_LISTS` index title from the manifest for

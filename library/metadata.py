@@ -491,9 +491,6 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     from library.reading_adult import adult_origin
     evidence = bind_evidence(state, asset_id)
     periodical = periodical_result(evidence)
-    if periodical is not None:
-        asset['work_result'] = periodical
-        return state
     previous = asset.get('work_result', {})
     adult = adult_origin({oid: state['origins'][oid] for oid in asset.get('origins', [])})
     if adult and previous.get('status') != 'series_identified':
@@ -510,6 +507,9 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
         if exclusive is not None:
             asset['work_result'] = exclusive
             return state
+    if periodical is not None:
+        asset['work_result'] = periodical
+        return state
     from library.author_title import existing_title_anchor, title_queries
     from library.bdnex import identity_for, inputs_for, match_with_fallbacks
     from library.bdnex_protocol import digest
