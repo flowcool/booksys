@@ -49,15 +49,22 @@ class SitemapCache:
 class Engine:
     def __init__(self, path: Path):
         from importlib.metadata import version
-        if version('bdnex') != '0.10.0':
-            raise RuntimeError('BDneX 0.10.0 is required')
+        if version('bdnex') != '0.33.0':
+            raise RuntimeError('BDneX 0.33.0 is required')
         from bdnex.importer.bedetheque import Bedetheque  # type: ignore[import-not-found]
         from bdnex.importer.bedetheque.sitemap import query_tokens, sitemap_urls  # type: ignore[import-not-found]
         from bdnex.library import scan  # type: ignore[import-not-found]
 
         class VolumeFirstBedetheque(Bedetheque):  # type: ignore[misc]
+            def facts_of(self, candidate: Any) -> None:
+                # The snapshot has no library facts and closes after warm-up.
+                return None
+
+            def _sitemap_signature(self) -> str:
+                return snapshot_revision
+
             def candidates(self, name: str, limit: int = 5) -> list[tuple[Any, float]]:
-                # Private upstream methods are accepted for pinned commit 9de29a73.
+                # Private upstream methods are accepted for pinned commit 08a37dae.
                 index = self._load_index()
                 words, volumes = query_tokens(name)
                 if words and volumes:
@@ -96,6 +103,7 @@ class Engine:
                     break
             if not terminal:
                 raise ValueError('Missing terminal sitemap')
+            snapshot_revision = revision.hexdigest()
             self.source = VolumeFirstBedetheque(cache)
             catalogue = self.source.catalogue()
             self.count = len(catalogue)
@@ -109,7 +117,7 @@ class Engine:
                 elif separator and (edition := family_album(candidate.url)):
                     # The pinned matcher omits letter-suffixed editions from its volume buckets.
                     self.edition_suffixes[edition['number']].append((series, candidate.source_id))
-            self.index = revision.hexdigest()
+            self.index = snapshot_revision
         finally:
             cache.close()
         # Catalogue is warm. known_candidate_from_url builds its id map from

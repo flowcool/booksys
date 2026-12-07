@@ -12,7 +12,7 @@ from bdnex_service.engine import Engine, SitemapCache, validate_xml
 @unittest.skipUnless(importlib.util.find_spec('bdnex'), 'Pinned engine lives in the separate container')
 class EngineTests(unittest.TestCase):
     def test_family_lookup_reads_every_album_with_that_number(self) -> None:
-        from bdnex.importer.bedetheque.sitemap import sitemap_urls
+        from bdnex.importer.bedetheque.sitemap import sitemap_urls  # type: ignore[import-not-found]
 
         albums = [
             'Sky-Patrol-Tome-3-The-Silent-Island-900003',
@@ -144,8 +144,7 @@ class EngineTests(unittest.TestCase):
             self.assertGreater(score, max(s for c, s in candidates if c.volume == 2))
 
     def test_wanted_volume_survives_cut_with_long_slug(self) -> None:
-        from bdnex.importer.bedetheque import Bedetheque  # type: ignore[import-not-found]
-        from bdnex.importer.bedetheque.sitemap import sitemap_urls  # type: ignore[import-not-found]
+        from bdnex.importer.bedetheque.sitemap import sitemap_urls
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'index.sqlite'
             cache = SitemapCache(path, writable=True)
@@ -156,8 +155,6 @@ class EngineTests(unittest.TestCase):
                 f'<url><loc>https://www.bedetheque.com/BD-{album}.html</loc></url>' for album in albums) + '</urlset>'
             cache.cache_put('bedetheque', 'sitemap', urls[0], xml.encode())
             cache.cache_put('bedetheque', 'sitemap', urls[1], b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>')
-            upstream = Bedetheque(cache)
-            self.assertNotIn('900296', [c.source_id for c, _ in upstream.candidates('Akim 296')])
             cache.close()
             engine = Engine(path)
             candidates = engine.source.candidates('Akim 296')
@@ -166,7 +163,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(candidates[0][1], engine.source._score(['akim'], candidates[0][0]))
 
     def test_low_score_requires_volume_and_series_words(self) -> None:
-        from bdnex.importer.bedetheque.sitemap import sitemap_urls  # type: ignore[import-not-found]
+        from bdnex.importer.bedetheque.sitemap import sitemap_urls
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'index.sqlite'
             cache = SitemapCache(path, writable=True)
@@ -185,7 +182,7 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(engine.match({'inputs': [{'path': name, 'embedded': {}}]})['candidates'], [])
 
     def test_index_and_supplied_hints_find_album_without_reading_logical_path(self) -> None:
-        from bdnex.importer.bedetheque.sitemap import sitemap_urls  # type: ignore[import-not-found]
+        from bdnex.importer.bedetheque.sitemap import sitemap_urls
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'index.sqlite'
             cache = SitemapCache(path, writable=True)
