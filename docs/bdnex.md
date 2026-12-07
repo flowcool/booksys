@@ -105,11 +105,40 @@ activation prerequisites.
 
 ## Private service
 
-Build upstream BDneX 0.10.0 at commit
-`9de29a73859a527a0c8ab4b0173d2f1e0e1e6f33` with its original Dockerfile.
-Build `Dockerfile.bdnex` with `BDNEX_IMAGE` set to that qualified base image.
-Build the adapter from the Booksys release commit and tag it with the release version.
-The upstream base is built once per pinned commit and is not part of a Booksys release.
+The adapter keeps the Booksys volume-first candidate pool and reads the raw
+Booksys sitemap snapshot. It warms the in-memory index and closes the snapshot.
+Keep the existing `/data/index.sqlite` when switching engines.
+
+The Booksys release builds the worker. Infra builds both BDneX images through
+Komodo on the VPS, in this order:
+
+1. In `komodo/sync.toml`, set the `booksys-bdnex-upstream` build commit to
+   `08a37dae8fa506bcce86b1cdcdac23ccab472553` in `lbesnard/bdnex` and the
+   version to `0.33.0`. Use the original Dockerfile and keep `EXTRAS=api`.
+   Set `extra_args = ["--label org.opencontainers.image.source="]` to clear the
+   upstream Dockerfile's new source label for the private registry build.
+   The build publishes `ghcr.io/flowcool/booksys-bdnex-upstream:0.33.0`.
+2. Set the `booksys-bdnex` build commit and `BOOKSYS_REVISION` to the same
+   public Booksys release commit. Set its version to the Booksys release number
+   without the leading `v`. Set the `BDNEX_IMAGE` build argument to the new
+   upstream base tag. Komodo builds `Dockerfile.bdnex` and publishes
+   `ghcr.io/flowcool/booksys-bdnex:<release>`.
+3. In the stack's `spec.env` and `.env`, set `BDNEX_IMAGE` to the adapter tag
+   and `CONTROLLER_IMAGE` to `ghcr.io/flowcool/booksys-lab-worker:<release>`.
+   Coordinate the worker and adapter switch. The service reports the engine
+   commit. The worker rejects responses from a different commit and uses its
+   existing fallback.
+
+Update the two Komodo build descriptions and the Infra runbook when changing
+these pins. Keep both GHCR packages private. BDneX 0.33.0 uses AGPL-3.0-or-later
+and installs OpenCV and Textual as core dependencies. Keep the exact upstream
+and adapter source, both Dockerfiles and build inputs with the build records.
+Before sharing the image or enabling remote use outside the private lab,
+verify the applicable license and corresponding-source requirements.
+
+The engine commit does not trigger a replay of held assets. The metadata
+scheduler still processes new evidence and work due under its current rules.
+
 The service runs on port 8766 as UID/GID 1000. Use a read-only root, writable
 `/data`, and a read-only token file selected by `BOOKSYS_BDNEX_TOKEN_FILE`.
 It needs no archive, cover or Booksys database mount. Restrict access to the
