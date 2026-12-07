@@ -427,6 +427,24 @@ def enrich_work(state: dict[str, Any], key: str, providers: Any,
     save_work_result(asset, result, providers, cover_source, album_pages=album_pages)
 
 
+def _isbn_series_labels(candidate: dict[str, Any], assertions: list[dict[str, Any]]) -> set[str]:
+    series = str(candidate.get('series') or '')
+    names = {normalized(series, 'series')}
+    suffix = re.fullmatch(r'(.+?)\s+\(([^()]+)\)', series)
+    number = candidate.get('number')
+    if suffix is None or not present(number) or not any(
+            row['field'] == 'number' and normalized(row['value'], 'number') == normalized(number, 'number')
+            for row in assertions):
+        return names
+    credits = {normalized(name) for field in ('writers', 'artists', 'inkers', 'colorists')
+               for name in (candidate.get(field) or []) if informative(name)}
+    aliases = credits | {name.split()[-1] for name in credits}
+    suffix_names = {normalized(name) for name in re.split(r'[/,&;]|\s+et\s+', suffix[2])}
+    if suffix_names <= aliases:
+        names.add(normalized(suffix[1], 'series'))
+    return names
+
+
 def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
                               candidate: dict[str, Any], providers: Any) -> bool:
     """Apply the cached ISBN fallback after the existing album decisions."""
@@ -435,13 +453,13 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
     result['candidates'] = list({(row['source'], row['edition_ref']): row
                                  for row in [*result['candidates'], candidate]}.values())
     evidence = bind_evidence(state, key)
-    series = normalized(candidate.get('series') or '', 'series')
     number = candidate.get('number')
     assertions = asset_assertions(evidence)
+    series_labels = _isbn_series_labels(candidate, assertions)
     title = candidate.get('title')
     if (result['evidence'].get('identity_conflicts') or evidence.get('identity_conflicts')
             or set(IDENTITY_FIELDS).intersection(result.get('field_conflicts', {}))
-            or any(normalized(label['value'], 'series') != series
+            or any(normalized(label['value'], 'series') not in series_labels
                    for label in assertions if label['field'] == 'series' and informative(label['value']))
             or (present(number) and any(normalized(label['value'], 'number') != normalized(number, 'number')
                                         for label in assertions if label['field'] == 'number'))

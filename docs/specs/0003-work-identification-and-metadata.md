@@ -199,7 +199,9 @@ The running implementation is not evidence that this accepted change is delivere
     Bedetheque album pages. Identify the album if exactly one page has that
     edition ISBN. Record the ISBN, album URL and edition ID in `printed-isbn-bedetheque-v1`.
     Keep the asset in review if identity evidence conflicts or its series label
-    differs from the album series. This rule uses no cover check or network request.
+    differs from the album series. A final parenthesis with only credited names
+    can qualify as the same series when the file confirms the issue number.
+    This rule uses no cover check or network request.
     When the metadata method changes, make held files with one valid printed
     ISBN and no stored Bedetheque album reference due immediately.
 20. Series origin (Florent, 2026-12-05). If an accepted Bedetheque album has no family assertion,
