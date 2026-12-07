@@ -46,6 +46,13 @@ class ReadingFamilyUnconfirmed(LibraryError):
     """The accepted work does not yet have a readable comic family."""
 
 
+UNRESOLVED_ALTERNATE_COPY = 'Reading issue has an unresolved alternate copy'
+
+
+class ReadingSelectionPending(LibraryError):
+    """Choose a reading copy before publishing an alternate."""
+
+
 class Entry(TypedDict):
     asset: str
     sha256: str
@@ -247,7 +254,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if operation and admission.get('operation') != operation:
         raise LibraryError('Reading admission changed after discovery')
     if require_selection and selection.get('review'):
-        raise LibraryError('Reading issue has an unresolved alternate copy')
+        raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
     status = 'periodical' if book.family == 'Periodical' else 'classified'
     if admission.get('status') != status or selection.get('duplicate_of'):
         raise LibraryError('Reading publication requires a classified issue without a conflict')

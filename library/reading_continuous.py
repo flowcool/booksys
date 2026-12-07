@@ -12,8 +12,9 @@ from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
+                             UNRESOLVED_ALTERNATE_COPY,
                              Candidate, ReadingFamilyUnconfirmed,
-                             ReadingPilot, ReadingPublisher, configured, reservation, reservation_status,
+                             ReadingPilot, ReadingPublisher, ReadingSelectionPending, configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
@@ -21,8 +22,9 @@ from library.work_actor import WorkActor
 from library.work_items import Item, WorkItems
 
 # Bump when reading eligibility changes so unfinished work can run again.
-METHOD = 'reading-copy-v4'
-PREVIOUS_METHOD = 'reading-copy-v3'
+METHOD = 'reading-copy-v5'
+PREVIOUS_METHOD = 'reading-copy-v4'
+SELECTION_WAIT = 'reading_alternate_copy_selection'
 FAMILY_WAIT = 'reading_family_unconfirmed'
 METADATA_WAIT = 'reading_metadata_pending'
 OUTSIDE_CUTOFF = 'Admission precedes the continuous reading cutoff'
@@ -139,13 +141,20 @@ class ReadingContinuous:
     def discover(self, now: datetime) -> None:
         # Page small, indexed admission pointers before joining detailed operation journals.
         # Revisit metadata and family holds even when the admission operation has not changed.
-        # A v3 failure with the same admission and policy is replayed only for the old family diagnostic.
+        # Reopen v4 terminal failures only when the alternate-copy decision was missing.
         reserved_assets = {record['asset'] for record in self.publisher.records().values()}
         with self.store._database.connection(write=True) as db:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
-                    SELECT asset FROM asset_admission
-                    WHERE asset > %(after)s ORDER BY asset LIMIT %(page)s
+                    SELECT asset FROM (
+                        (SELECT asset FROM asset_admission WHERE asset > %(after)s ORDER BY asset LIMIT %(page)s)
+                        UNION
+                        (SELECT item AS asset FROM work_items
+                         WHERE stage='reading' AND item > %(after)s
+                           AND ((state='blocked' AND wait_reason=%(selection_wait)s)
+                                OR (state='failed' AND last_error LIKE %(selection_error)s))
+                         ORDER BY item LIMIT %(page)s)
+                    ) AS pending ORDER BY asset LIMIT %(page)s
                 ), recent AS MATERIALIZED (
                     SELECT item FROM work_items WHERE stage='copies' AND completed_at >= %(recent)s
                     ORDER BY completed_at DESC, item LIMIT %(page)s
@@ -153,6 +162,10 @@ class ReadingContinuous:
                     SELECT asset FROM page UNION SELECT item FROM recent
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
+                    WHEN p.asset IS NULL AND metadata.retained_alternate
+                        AND ((w.state='blocked' AND w.wait_reason=%(selection_wait)s)
+                             OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
+                    THEN w.input_rev
                     WHEN o.phase='committed' AND o.ownership_valid IS TRUE
                         AND p.status IN ('classified','periodical')
                         AND (%(backfill)s OR NOT scope.historical)
@@ -160,10 +173,12 @@ class ReadingContinuous:
                              OR (w.method IS DISTINCT FROM (%(method)s || policy.suffix)
                                  AND (w.state<>'done' OR replay.cutoff)
                                  AND NOT (w.state='failed' AND w.method=(%(previous_method)s || policy.suffix)
+                                          AND w.last_error NOT LIKE %(selection_error)s)
+                                 AND NOT (w.state='failed' AND w.method=(%(family_method)s || policy.suffix)
                                           AND w.last_error NOT LIKE %(family_error)s
                                           AND NOT (one_shot.unnumbered AND w.last_error LIKE ANY(%(one_shot_errors)s))))
                              OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
-                             OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s)
+                             OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s, %(selection_wait)s)
                                  AND hold.reason<>w.wait_reason))
                     THEN o.id
                     END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason, w.state, w.wait_reason
@@ -178,7 +193,11 @@ class ReadingContinuous:
                 CROSS JOIN LATERAL (SELECT coalesce((o.payload::json->>'committed_at')::timestamptz < %(cutoff)s, TRUE)
                                     AS historical) scope
                 CROSS JOIN LATERAL (SELECT a.payload::json #> '{record,work_result}' AS result,
-                                           a.payload::json #> '{record,overrides}' AS overrides) metadata
+                                           a.payload::json #> '{record,overrides}' AS overrides,
+                                           a.payload::json #>> '{record,reader_selection,review}' AS selection_review,
+                                           coalesce(a.payload::json #>> '{record,reader_selection,duplicate_of}' <> ''
+                                               AND a.payload::json #>> '{record,reader_selection,journal}' <> '', FALSE)
+                                           AS retained_alternate) metadata
                 CROSS JOIN LATERAL (SELECT coalesce(metadata.result->>'status'='identified'
                     AND coalesce(CASE WHEN metadata.overrides->'number' IS NOT NULL
                                       THEN metadata.overrides->>'number'
@@ -191,9 +210,12 @@ class ReadingContinuous:
                                           THEN metadata.overrides->>'family'
                                           ELSE metadata.result #>> '{work,family}' END)=ANY(%(families)s), FALSE),
                     FALSE) AS missing) family
-                CROSS JOIN LATERAL (SELECT CASE WHEN m.item IS NOT NULL THEN %(metadata_wait)s
+                CROSS JOIN LATERAL (SELECT CASE WHEN metadata.selection_review NOT IN ('', 'false')
+                    AND (w.wait_reason=%(selection_wait)s OR w.last_error LIKE %(selection_error)s)
+                    THEN %(selection_wait)s
+                    WHEN m.item IS NOT NULL THEN %(metadata_wait)s
                     WHEN family.missing THEN %(family_wait)s ELSE '' END AS reason) hold
-                CROSS JOIN LATERAL (SELECT CASE WHEN scope.historical THEN ':backfill' ELSE '' END
+                CROSS JOIN LATERAL (SELECT CASE WHEN p.asset IS NOT NULL AND scope.historical THEN ':backfill' ELSE '' END
                     || CASE WHEN metadata.result #>> '{one_shot_proof,method}' = %(proof)s
                             THEN ':one-shot' ELSE '' END AS suffix) policy
                 CROSS JOIN LATERAL (SELECT CASE WHEN %(backfill)s AND scope.historical AND w.state='done'
@@ -208,6 +230,8 @@ class ReadingContinuous:
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
                       'one_shot_errors': ['%' + error for error in (UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES)],
+                      'selection_error': '%' + UNRESOLVED_ALTERNATE_COPY, 'selection_wait': SELECTION_WAIT,
+                      'family_method': 'reading-copy-v3:' + self.cutoff.isoformat(),
                       'previous_method': PREVIOUS_METHOD + ':' + self.cutoff.isoformat(),
                       'family_wait': FAMILY_WAIT, 'metadata_wait': METADATA_WAIT, 'statuses': list(COMIC_STATUSES),
                       'conflicts': sorted(IDENTITY_CONFLICTS), 'families': list(COMIC_FAMILIES),
@@ -236,8 +260,9 @@ class ReadingContinuous:
         scopes = ('', ':backfill') if self.backfill else ('',)
         methods = tuple(self.method + scope + proof for scope in scopes for proof in ('', ':one-shot'))
         previous = tuple(f'reading-copy-v{version}:{self.cutoff.isoformat()}' for version in (1, 2))
-        # Ready and waiting v3 items must pass discovery before running under v4. Recover only expired claims here.
-        previous += tuple(f'{PREVIOUS_METHOD}:{self.cutoff.isoformat()}{scope}{proof}'
+        # Older queued items pass discovery. Only expired claims bypass it.
+        previous += tuple(f'{version}:{self.cutoff.isoformat()}{scope}{proof}'
+                          for version in ('reading-copy-v3', PREVIOUS_METHOD)
                           for scope in scopes for proof in ('', ':one-shot'))
         return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous,
                                wait_for_stage='metadata')
@@ -287,6 +312,10 @@ class ReadingContinuous:
                                         legacy_keys=self.publisher.legacy_keys(records))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
+        except ReadingSelectionPending:
+            # The next discovery page parks this claim after the attempt is refunded.
+            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
+                              diagnostic={'reason': 'operator_decision_pending', 'message': UNRESOLVED_ALTERNATE_COPY})
         except ReadingFamilyUnconfirmed as exc:
             # Metadata can change after discovery. Return the claim without spending its attempt.
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
