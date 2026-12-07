@@ -1,5 +1,6 @@
 "Offline redirect pacing. No database or network."
 from pathlib import Path
+from http.client import HTTPConnection
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
@@ -9,6 +10,23 @@ import library.metadata as metadata
 from booksys_core.network_admission import BudgetWait
 
 class ProviderSpacingTests(unittest.TestCase):
+    def test_bedetheque_request_encodes_unicode_without_double_encoding(self):
+        url = 'https://www.bedetheque.com/serie-42-Café%20d’été.html?label=été&keep=%2F+%26'
+
+        def open_request(request, *, timeout):
+            connection = HTTPConnection(request.host)
+            connection.putrequest(request.get_method(), request.selector)
+            self.assertEqual(request.host, 'www.bedetheque.com')
+            self.assertEqual(request.selector,
+                '/serie-42-Caf%C3%A9%20d%E2%80%99%C3%A9t%C3%A9.html?label=%C3%A9t%C3%A9&keep=%2F+%26')
+            response = BytesIO(b'<html></html>')
+            response.status = 200
+            response.geturl = lambda: request.full_url
+            return response
+
+        with patch.object(metadata, 'build_opener', return_value=SimpleNamespace(open=open_request)):
+            self.assertEqual(metadata.http_fetch(url), (200, '<html></html>'))
+
     def test_only_bedetheque_letter_indexes_have_a_larger_bounded_response(self):
         from contextlib import closing
         cases = [

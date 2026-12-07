@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit, urljoin
+from urllib.parse import quote, urlencode, urlsplit, urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from library.catalog import Catalog
@@ -60,7 +60,14 @@ class QualifiedRedirect(HTTPRedirectHandler):
 
 
 def http_fetch(url: str) -> tuple[int, str]:
-    google = urlsplit(url).hostname == 'www.googleapis.com'
+    parts = urlsplit(url)
+    google = parts.hostname == 'www.googleapis.com'
+    if parts.hostname == 'www.bedetheque.com':
+        # Provider links can mix Unicode with existing escapes. Keep the
+        # original URL for policy and cache lookups in the caller.
+        safe = "/%:@!$&'()*+,;="
+        url = parts._replace(path=quote(parts.path, safe=safe),
+                             query=quote(parts.query, safe=safe + '?')).geturl()
     try:
         headers = {'User-Agent': 'Booksys/0.1 (personal metadata catalogue)',
                    'Accept': 'application/json,text/html'}

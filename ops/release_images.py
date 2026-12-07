@@ -164,7 +164,7 @@ def publish(image: str, archive: Path, proof: Path, release: dict[str, Any], aut
 
     # An untagged digest is immutable. It also creates a new package before tag
     # inspection, which requires read access to an existing package.
-    run(*copy, "oci-archive:" + str(archive.resolve()), "docker://" + target)
+    run(*copy, "--retry-times", "2", "oci-archive:" + str(archive.resolve()), "docker://" + target)
     require_digest(target, authfile, index_digest)
     current = registry_manifest(tagged, authfile)
     if current is not None and digest(current) != index_digest:
