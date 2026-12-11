@@ -288,6 +288,10 @@ class WorkItems:
         """A prerequisite is missing. No attempt is consumed; the oldest-first order is kept."""
         return self._finish(item, 'waiting', detail=reason, now=now, error=error, reason=reason, next_at=until, refund=True)
 
+    def block(self, item: Item, reason: str, *, now: datetime | None = None) -> bool:
+        """Hold a claimed item until discovery clears its prerequisite. Refund the attempt."""
+        return self._finish(item, 'blocked', detail=reason, now=now, reason=reason, refund=True)
+
     def retry(self, item: Item, error: str, delay: timedelta, *, now: datetime | None = None) -> bool:
         """The step failed. Retry later, or fail for good at the stage limit."""
         with self._tx() as db:

@@ -222,7 +222,7 @@ def main() -> None:
                                     reading = reading_service(runtime.catalog, args.root/'library', args.reception)
                                 result = reading.step()
                             if isinstance(reading, ReadingContinuous):
-                                processed = result in ('done', 'retry')
+                                processed = result in ('done', 'retry', 'blocked')
                             else:
                                 # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
                                 processed = False

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from contextlib import nullcontext
@@ -39,8 +40,16 @@ def task_view(item: Item, *, source_guard: str = '') -> Task:
                 generation=item.attempts, attempts=item.attempts, status='active', source_guard=source_guard)
 
 
+@dataclass(frozen=True)
+class WorkBlock:
+    """A blocked claim with no catalogue changes or external effects to commit."""
+
+    reason: str
+    diagnostic: dict[str, Any]
+
+
 class WorkActor:
-    def __init__(self, store: Any, work: WorkItems, queue: str, execute: Callable[[Task, datetime], str | StepResult], *,
+    def __init__(self, store: Any, work: WorkItems, queue: str, execute: Callable[[Task, datetime], str | StepResult | WorkBlock], *,
                  ready: Callable[[Task, datetime], str] = lambda task, stamp: '',
                  gate: Callable[[datetime], str] = lambda stamp: '',
                  clock: Callable[[], datetime] | None = None,
@@ -226,12 +235,17 @@ class WorkActor:
         with context(refs=[{'kind': 'task', 'id': task.key}],
                      request_id=hashlib.sha256(item.item.encode()).hexdigest(), attempt=item.attempts), self._acting(item, task):
             result = self.execute(task, now)
-            outcome = result.outcome if isinstance(result, StepResult) else result
-            if outcome not in ('done', 'retry', 'defer'):
-                raise LibraryError('Unknown business step outcome')
-            self._commit(item, result if isinstance(result, StepResult) else StepResult(outcome), outcome, now)
-        step = result if isinstance(result, StepResult) else StepResult(outcome)
-        self._report_result(item, outcome, step.diagnostic, duration_ms=int((time.monotonic() - started) * 1000))
+            if isinstance(result, WorkBlock):
+                if not self.work.block(item, result.reason, now=now):
+                    return 'idle'
+                outcome, diagnostic = 'blocked', result.diagnostic
+            else:
+                step = result if isinstance(result, StepResult) else StepResult(result)
+                outcome, diagnostic = step.outcome, step.diagnostic
+                if outcome not in ('done', 'retry', 'defer'):
+                    raise LibraryError('Unknown business step outcome')
+                self._commit(item, step, outcome, now)
+        self._report_result(item, outcome, diagnostic, duration_ms=int((time.monotonic() - started) * 1000))
         return outcome
 
     def _report_result(self, item: Item, outcome: str, diagnostic: dict[str, Any], **fields: Any) -> None:
@@ -250,10 +264,12 @@ class WorkActor:
                 fields['task_state'] = row[0]
                 if row[0] == 'waiting':
                     fields['next_attempt'] = row[1].astimezone(timezone.utc).isoformat()
-            details = work_diagnostic(diagnostic, deferred=outcome == 'defer')
+            details = work_diagnostic(diagnostic, deferred=outcome in ('defer', 'blocked'))
             reason = details.pop('reason')
             fields.update(details)
             fields.update({key: value for key, value in diagnostic.items()
                            if key in ('stack', 'cause_type')})
+        if outcome != 'blocked':
+            fields['outcome'] = outcome
         self.report('failed' if fields.get('task_state') == 'failed' else 'completed' if outcome == 'done' else 'waiting',
-                    reason, item=item, outcome=outcome, **fields)
+                    reason, item=item, **fields)
