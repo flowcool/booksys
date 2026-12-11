@@ -15,7 +15,7 @@ import time
 from typing import Any
 from urllib.parse import urlsplit, parse_qsl, urlencode
 from booksys_core.browser import Byparr
-from booksys_core.downloader import Pyload, REQUEST_GUARD
+from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV, Pyload, REQUEST_GUARD
 from booksys_core.errors import BrowserError, CollectionError, NativeRefusal
 from booksys_core.files import atomic_write, export_links, save, monitor_patch
 from booksys_core.parsing import DEFAULT_CATEGORY, catalogue, extract_page, resolve, site_url, source_plan, resolve_link
@@ -286,11 +286,16 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                             raise PassBudgetReached()
                         reserve(0)
                         source = items[0]
-                        if journal['submissions'].get(source, {}).get('status') == 'queued':
+                        submission = journal['submissions'].get(source, {})
+                        if submission.get('status') == 'queued':
                             counts['skipped'] += 1
                         else:
                             record = records.get(source)
-                            if record is None:
+                            filtered_capture = (record is not None and not submission
+                                                and NATIVE_DOWNLOAD_HOSTS_ENV in os.environ
+                                                and '*' not in record.get('complete_hosters', [])
+                                                and 'pending_downloads' not in record)
+                            if record is None or filtered_capture:
                                 plan = source_plan(bounded_fetch(source), source, None)
                                 record = {**plan, 'downloads': {}, 'pending_downloads': plan['targets']}
                                 record.pop('targets')

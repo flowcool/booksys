@@ -1,8 +1,9 @@
-"""Native AllDebrid host-set selection and retained queue/collector snapshots."""
+"""Host-set selection and retained pyLoad queue/collector snapshots."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -58,6 +59,24 @@ def select_primary(record: dict[str, Any], availability: dict[str, Any]) -> tupl
     if not eligible:
         raise CollectionError('No complete currently available AllDebrid host set; acquisition pending')
     return min(eligible, key=lambda item: (not any(urlsplit(url).hostname == '1fichier.com' for url in item[1]), item[0]))
+
+
+def select_native_primary(record: dict[str, Any], sets: dict[str, list[str]],
+                          configured_hosts: str) -> tuple[str, list[str]]:
+    domains = [host.strip().lower() for host in configured_hosts.split(',')]
+    label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    if any(not re.fullmatch(rf'(?:{label}\.)+{label}', domain) for domain in domains):
+        raise CollectionError('BOOKSYS_NATIVE_DOWNLOAD_HOSTS requires comma-separated exact hostnames')
+    if '*' not in record.get('complete_hosters', []) or record.get('pending_downloads'):
+        raise CollectionError('All source hosters must be captured before native acquisition')
+
+    # A shorter mirror cannot prove that it covers a larger captured set.
+    width = max((len(urls) for urls in sets.values()), default=0)
+    for domain in domains:
+        for host, urls in sets.items():
+            if len(urls) == width and all(urlsplit(url).hostname == domain for url in urls):
+                return host, urls
+    raise CollectionError('No complete captured set matches BOOKSYS_NATIVE_DOWNLOAD_HOSTS; acquisition pending')
 
 
 def logical_snapshot(client: Any, routing: Path | None = None) -> list[dict[str, Any]]:

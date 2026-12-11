@@ -27,6 +27,25 @@ The session API closes its browser after each solve. It does not persist cookies
 
 See the [limit audit](audit-limits.md) for the relevant resource guards.
 
+## Native pyLoad acquisition
+
+Set `BOOKSYS_NATIVE_DOWNLOAD_HOSTS` on the `collection` worker to use native
+pyLoad for new submissions. Give the worker a comma-separated priority list
+of exact hostnames that the operator has qualified with native pyLoad. List
+each hostname explicitly, including any `www` variant. Unset the variable to
+restore AllDebrid-first selection. A blank or malformed list refuses new
+submissions.
+
+The worker still captures every source row. It submits one whole hoster set
+whose URLs all use the same configured hostname. It skips groups with fewer
+URLs than the largest captured group. A shorter group might be a valid
+unsplit mirror, but the collector cannot verify that from link counts.
+The intake still verifies actual archive completeness. If no group qualifies,
+the item remains pending and the worker retains every captured link.
+
+Creating, moving and queued submissions keep their recorded primary and
+continue through their original readback path when the setting changes.
+
 ## Pull Telegram receipts
 
 Deploy a compatible worker with pull disabled first. Mount the qualified
