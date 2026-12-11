@@ -128,7 +128,8 @@ class NativeStages:
         try:
             source, entry, monitor = self.binding(task)
             if task.stage == 'routing':
-                retired = NativeHistory(self.collector, database=self.catalog.backend()._database).retirements()['acquisitions'].get(source, {})
+                history = NativeHistory(self.collector, database=self.catalog.backend()._database)
+                retired = history.retirements(sources=[source])['acquisitions'].get(source, {})
                 if retired.get('phase') == 'retired' and digest(retired.get('submission')) == task.input_revision == digest(entry):
                     return ''
             if self.snapshots is None:
@@ -239,12 +240,16 @@ class NativeStages:
             if task.stage == 'routing':
                 from mirror_routing import route_package
                 from mirrors import public_hosts
-                retired = NativeHistory(self.collector, database=self.catalog.backend()._database).retirements()['acquisitions'].get(source, {})
+                history = NativeHistory(self.collector, database=self.catalog.backend()._database)
+                retired = history.retirements(sources=[source])['acquisitions'].get(source, {})
                 is_retired = retired.get('phase') == 'retired' and digest(retired.get('submission')) == task.input_revision == digest(entry)
+                has_primary = entry.get('primary_links') or (entry.get('links') if entry.get('primary_host') else None)
                 value = route_package(self.client, source, entry,
                     {} if is_retired else CollectorState(self.collector,database=self.catalog.backend()._database).captured()['items'][source],
                     state if is_retired else self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False),
-                    self.reception, self.collector/'mirror-routing.yaml', apply=True, availability=None if is_retired else public_hosts(),completions=completions,task_attempt=attempt)
+                    self.reception, self.collector/'mirror-routing.yaml', apply=True,
+                    availability=None if is_retired or has_primary else public_hosts(),
+                    completions=completions,task_attempt=attempt)
             elif task.stage == 'retirement':
                 from library.retirement import Retirement
                 from library.runtime import configured_scripts
