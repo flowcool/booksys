@@ -1,5 +1,6 @@
 """Exercise public collection boundaries with captured HTML and a local API."""
 
+import hashlib
 import json
 import os
 import runpy
@@ -164,6 +165,125 @@ class CollectorTests(unittest.TestCase):
         failure = emitted.call_args.kwargs
         self.assertEqual(failure['reason'], 'submission_refused')
         self.assertEqual(failure['exception_type'], 'NativeRefusal')
+
+    def test_native_hosts_submit_one_whole_set_and_resume_the_recorded_primary(self):
+        from booksys_core.downloader import Pyload
+
+        existing = 'https://alldebrid-host.example/old'
+        parts = ['https://native.example/book.part1.rar', 'https://native.example/book.part2.rar']
+        alternative = 'https://fallback.example/book.rar'
+        new_record = {'title': 'New volume set', 'complete_hosters': ['*'], 'downloads': {
+            'a': {'hoster': 'mixed label', 'urls': ['https://preferred.example/book.part1.rar', parts[1]]},
+            'b': {'hoster': 'chosen label', 'urls': [parts[1]]},
+            'c': {'hoster': 'chosen label', 'urls': [parts[0]]},
+            'd': {'hoster': 'other label', 'urls': [alternative]},
+            'e': {'hoster': 'other label', 'urls': ['https://fallback.example/previous'], 'retained_only': True},
+        }}
+        journal = {'submissions': {FIRST: {
+            'status': 'moving', 'operation_id': 'old-operation', 'package_id': 7,
+            'name': 'Booksys-' + hashlib.sha256(FIRST.encode()).hexdigest()[:16] + ' Old volume',
+            'primary_host': 'old label', 'links': [existing], 'primary_links': [existing],
+        }}}
+        packages = {7: {'pid': 7, 'dest': 0, 'links': [{'url': existing}]}}
+        client = Pyload('http://127.0.0.1:8000', 'fixture')
+
+        def native(method, *, write=False, **params):
+            if method == 'get_queue':
+                return []
+            if method == 'get_collector':
+                return [{'pid': 7, 'name': journal['submissions'][FIRST]['name']}] if packages[7]['dest'] == 0 else []
+            if method == 'get_package_data':
+                return packages[params['package_id']]
+            if method == 'add_package':
+                packages[8] = {'pid': 8, 'dest': params['dest'], 'links': [{'url': url} for url in params['links']]}
+                return 8
+            if method == 'move_package':
+                packages[params['package_id']]['dest'] = params['destination']
+                return None
+            self.fail(method)
+
+        previous = {'title': 'Old volume', 'downloads': {'old': {'hoster': 'old label', 'urls': [existing]}}}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='fallback.example,preferred.example,native.example'), \
+                patch('booksys_core.downloader.CollectorState'), \
+                patch.object(client, '_call', side_effect=native) as transport, \
+                patch.object(client, 'host_availability', side_effect=AssertionError('unexpected AllDebrid request')):
+            monitor = Path(directory) / 'monitor.yaml'
+            self.assertEqual(client.submit(FIRST, previous, journal, monitor), 7)
+            with self.assertRaisesRegex(CollectionError, 'All source hosters must be captured'):
+                client.submit(SECOND, {**new_record, 'complete_hosters': ['chosen label']}, journal, monitor)
+            with self.assertRaisesRegex(CollectionError, 'All source hosters must be captured'):
+                client.submit(SECOND, {**new_record, 'pending_downloads': {'unfetched': {}}}, journal, monitor)
+            with patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='fallback.example'):
+                with self.assertRaisesRegex(CollectionError, 'No complete captured set'):
+                    client.submit(SECOND, new_record, journal, monitor)
+            self.assertNotIn(SECOND, journal['submissions'])
+            self.assertEqual(client.submit(SECOND, new_record, journal, monitor), 8)
+            self.assertEqual(client.submit(FIRST, previous, journal, monitor), 7)
+        writes = [call.kwargs['links'] for call in transport.call_args_list if call.args == ('add_package',)]
+        self.assertEqual(writes, [parts])
+        self.assertEqual(journal['submissions'][FIRST]['operation_id'], 'old-operation')
+        self.assertEqual(journal['submissions'][FIRST]['primary_links'], [existing])
+        self.assertEqual(journal['submissions'][SECOND]['primary_host'], 'chosen label')
+        self.assertEqual(journal['submissions'][SECOND]['primary_links'], parts)
+        self.assertIn(alternative, journal['submissions'][SECOND]['all_links'])
+        self.assertIn('https://fallback.example/previous', journal['submissions'][SECOND]['all_links'])
+
+    def test_native_collection_keeps_old_rows_and_continues_after_an_unavailable_item(self):
+        from booksys_core.collection import run_once
+        from booksys_core.downloader import Pyload
+
+        first_row, second_row = FIRST + '/dl/2435949', FIRST + '/dl/2435951'
+        previous_row = FIRST + '/dl/2435930'
+        capture = {'title': 'Filtered capture', 'complete_hosters': ['1fichier'],
+                   'downloads': {first_row: {'hoster': '1fichier', 'urls': ['https://1fichier.com/?old']},
+                                 previous_row: {'hoster': 'native', 'urls': ['https://native.example/previous']}}}
+        eligible = 'https://native.example/volume.cbz'
+        downloader = Pyload('http://127.0.0.1:8000', 'fixture')
+        methods = {
+            'status_server': iter([{'pause': False, 'download': True}]),
+            'get_queue': iter([[]]),
+            'get_collector': iter([[]]),
+            'add_package': iter([7]),
+            'get_package_data': iter([{'dest': dest, 'links': [{'url': eligible}]} for dest in (0, 1)]),
+            'move_package': iter([None]),
+        }
+
+        def fetch_page(url):
+            if url == FIRST + '/dl/2435950':
+                return '<h1>Third mirror</h1><a class="bys-link bys-host" href="https://files.example/other">Link</a>'
+            return captured(DEFAULT_CATEGORY if url == DEFAULT_CATEGORY + '?page=1' else url)
+        fetch = Mock(side_effect=fetch_page)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='native.example'), \
+                patch('booksys_core.collection.ScheduledCalls', return_value=fetch), \
+                patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
+                patch('booksys_core.collection.CRAWL_PAGES', 1), \
+                patch.object(downloader, '_call', side_effect=lambda method, **params: next(methods[method])) as native, \
+                patch.object(downloader, 'host_availability', side_effect=AssertionError('unexpected AllDebrid request')):
+            directory = Path(folder)
+            create_store(self, directory, empty())
+            state = CollectorState(directory)
+            state.capture(FIRST, capture)
+            state.capture(SECOND, {'title': 'Ready', 'complete_hosters': ['*'],
+                                   'downloads': {'current': {'hoster': 'native', 'urls': [eligible]}}})
+            summary = run_once(directory, Mock(), downloader)
+            selected_capture = state.captured()['items'][FIRST]
+            submissions = state.monitor()['submissions']
+
+        self.assertEqual((summary['queued'], summary['skipped']), (1, 1))
+        self.assertNotIn(FIRST, submissions)
+        self.assertEqual(submissions[SECOND]['primary_links'], [eligible])
+        self.assertEqual([call.kwargs['links'] for call in native.call_args_list if call.args == ('add_package',)],
+                         [[eligible]])
+        self.assertIn(FIRST, [call.args[0] for call in fetch.call_args_list])
+        self.assertEqual(selected_capture['complete_hosters'], ['*'])
+        self.assertIn(first_row, selected_capture['downloads'])
+        self.assertIn(second_row, selected_capture['downloads'])
+        self.assertEqual(selected_capture['downloads'][previous_row], {
+            'hoster': 'native', 'urls': ['https://native.example/previous'], 'retained_only': True,
+        })
+        self.assertNotEqual(selected_capture['downloads'][first_row]['urls'], ['https://1fichier.com/?old'])
 
     def test_submit_failures_distinguish_refusal_from_uncertain_effect_and_keep_operation(self):
         from booksys_core.collection import run_once

@@ -1075,7 +1075,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     assert old is not None
                     work.fail(old, 'LibraryError: Reading issue has an unresolved alternate copy', now=now)
                 else:
-                    self.assertEqual(service.step(), 'defer')
+                    self.assertEqual(service.step(), 'blocked')
 
                 for _ in range(2):
                     self.assertEqual(service.step(), 'idle')
@@ -1094,6 +1094,75 @@ class ContinuousReadingTests(unittest.TestCase):
                 catalog.save(state, expected=state['revision'])
                 self.assertEqual(service.step(), 'done')
                 self.assertEqual(asset_id in {record['asset'] for record in publisher.records().values()}, not retained)
+
+    def test_alternate_copy_choice_does_not_hold_up_the_next_publication(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from typing import Callable, cast
+        from zipfile import ZipFile
+
+        from library.admission import AdmissionPublisher
+        from library.catalog import Catalog
+        from library.intake import receive
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+        from test_library_readers import image_bytes
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
+        catalog, reception, _, first = setup(base, self)
+        library, reading = base / 'library', base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+
+        source = 'https://www7.bookys-ebooks.com/bandes-dessinees/2-album'
+        second_copy = reception / 'package/second.cbz'
+        with ZipFile(second_copy, 'w') as archive:
+            archive.writestr('001.png', image_bytes())
+            archive.writestr('002.png', image_bytes())
+        state = receive(catalog, reception, {'items': {source: {'title': 'Second title'}}},
+                        {'submissions': {source: {'status': 'queued', 'name': 'second', 'package_id': 2}}},
+                        [{'pid': 2, 'name': 'second', 'folder': 'package', 'links': [
+                            {'fid': 2, 'name': second_copy.name, 'status': 0, 'size': second_copy.stat().st_size}]}],
+                        stable_seconds=.01)
+        second, = set(state['assets']) - {first}
+        for asset, number, title in ((first, 1, 'First title'), (second, 2, 'Second title')):
+            state['assets'][asset]['work_result'] = {'status': 'identified', 'work': {
+                'family': 'BD', 'series': 'Waiting series', 'number': number, 'title': title}}
+        catalog.save(state, expected=state['revision'])
+
+        cutoff = datetime.now(timezone.utc)
+        admission = AdmissionPublisher(catalog, reception, library, isolated=True)
+        first_admission = admission.publish_asset(first)
+        second_admission = admission.publish_asset(second)
+        service = ReadingContinuous(catalog, library, publisher, cutoff)
+        self.addCleanup(service.close)
+        work = service.work
+        work.add('reading', first, input_rev=first_admission['id'], method=service.method, now=cutoff)
+        work.add('reading', second, input_rev=second_admission['id'], method=service.method,
+                 now=cutoff + timedelta(microseconds=1))
+        state = catalog.working_set('admit', {'assets': [first]})
+        state['assets'][first]['reader_selection'] = {'review': 'pages_differ', 'signature': first_admission['signature']}
+        catalog.save(state, expected=state['revision'])
+
+        # Discovery already passed the first asset when the copy choice became pending.
+        service.after = first
+        self.assertEqual(service.step(), 'blocked')
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1, 'ready': 1}})
+        self.assertEqual(work.events('reading', first)[0][2:], ('blocked', 'reading_alternate_copy_selection'))
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual({record['asset'] for record in publisher.records().values()}, {second})
+        self.assertEqual(service.step(), 'idle')
+
+        state = catalog.working_set('admit', {'assets': [first]})
+        del state['assets'][first]['reader_selection']
+        catalog.save(state, expected=state['revision'])
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual({record['asset'] for record in publisher.records().values()}, {first, second})
+        self.assertEqual(work.counts('reading'), {'reading': {'done': 2}})
+        self.assertEqual([event[2] for event in reversed(work.events('reading', first))],
+                         ['ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone

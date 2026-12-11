@@ -20,7 +20,7 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              select_candidate)
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
-from library.work_actor import WorkActor
+from library.work_actor import WorkActor, WorkBlock
 from library.work_items import Item, WorkItems
 
 # Bump when reading eligibility changes so unfinished work can run again.
@@ -287,7 +287,7 @@ class ReadingContinuous:
             return 'nas_unavailable'
         return ''
 
-    def publish(self, task: Task, now: datetime) -> StepResult:
+    def publish(self, task: Task, now: datetime) -> StepResult | WorkBlock:
         try:
             records = self.publisher.records()
             locations = self.publisher.locations(records)
@@ -322,9 +322,8 @@ class ReadingContinuous:
         except (ReadingPeriodicalConflict, ScreenedPublication) as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingSelectionPending:
-            # The next discovery page parks this claim after the attempt is refunded.
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'operator_decision_pending', 'message': UNRESOLVED_ALTERNATE_COPY})
+            return WorkBlock(SELECTION_WAIT, {'reason': 'operator_decision_pending',
+                                             'message': UNRESOLVED_ALTERNATE_COPY})
         except ReadingFamilyUnconfirmed as exc:
             # Metadata can change after discovery. Return the claim without spending its attempt.
             return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),

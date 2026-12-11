@@ -103,6 +103,59 @@ class NativeStageTests(unittest.TestCase):
                 self.assertNotIn('continuation', state.monitor()['categories'][category])
 
 
+    def test_routing_reads_only_its_retirement_before_the_effect_guard(self) -> None:
+        from types import SimpleNamespace
+        from typing import Any
+        from unittest.mock import Mock
+
+        from library.stage_model import METHODS, Obligation, Task
+        from retirement_history import evidence_digest
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            collector = root / 'collector'
+            store = create_store(self, collector, empty())
+            state = CollectorState(collector)
+            history = NativeHistory(collector)
+            url = 'https://host.invalid/file'
+            package = {'pid': 1, 'name': 'Booksys-owned', 'folder': 'owned',
+                       'links': [{'fid': 2, 'url': url, 'status': 2}]}
+            entry: dict[str, Any] = {'status': 'queued', 'package_id': 1, 'name': package['name']}
+            state.capture(SOURCE, {'title': 'Synthetic', 'downloads': {'1': {'hoster': 'Host', 'urls': [url]}}})
+            candidate = {'phase': 'retired', 'source': SOURCE, 'submission': entry,
+                         'packages': {'1': package}, 'origins': {}, 'routing': {}, 'files': {}, 'unrelated': {}}
+            history.retire(SOURCE, {**candidate, 'evidence_digest': evidence_digest(candidate)})
+            native = Mock(return_value=package)
+            adapter = NativeStages(Catalog(collector, store=store), root / 'reception', root / 'library',
+                                   collector, browser=None, client=SimpleNamespace(call=native))
+
+            def task_for(submission: dict[str, Any]) -> Task:
+                state.submission(SOURCE, submission)
+                work = Obligation('routing', 'source-' + digest(SOURCE), digest(submission), METHODS['routing'])
+                return Task(work.key, work.stage, work.entity, work.input_revision, work.method, None, AT.isoformat())
+
+            retired_task = task_for(entry)
+            with patch.object(NativeHistory, 'retirements', autospec=True, side_effect=NativeHistory.retirements) as reads, \
+                    patch('mirrors.public_hosts') as hosts:
+                self.assertEqual(adapter.ready(retired_task, now=AT), '')
+                self.assertEqual(adapter.execute(retired_task, now=AT).outcome, 'done')
+                self.assertEqual([item.kwargs for item in reads.call_args_list],
+                                 [{'sources': [SOURCE]}, {'sources': [SOURCE]}, {}])
+                hosts.assert_not_called()
+                native.assert_not_called()
+
+            history.retire(SOURCE, {**candidate, 'phase': 'prepared', 'evidence_digest': evidence_digest(candidate)})
+            for primary in ({'primary_links': [url]}, {'primary_host': 'Host', 'links': [url]}, {}):
+                with self.subTest(primary=primary), patch('mirrors.public_hosts', return_value={
+                        'hosts': {'host': {'status': True, 'domains': ['host.invalid']}}}) as hosts:
+                    task = task_for({**entry, **primary})
+                    native.reset_mock()
+                    result = adapter.execute(task, now=AT)
+                    self.assertEqual(result.outcome, 'retry')
+                    self.assertIn('Every primary member needs technical proof', result.diagnostic['detail'])
+                    native.assert_called_once_with('get_package_data', package_id=1)
+                    self.assertEqual(hosts.call_count, 0 if primary else 1)
+
     def test_routing_recovery_reads_back_a_lost_move_without_resend(self):
         from booksys_core.network_admission import RollingBudget, NativeMutation
         from library.stage_model import Obligation

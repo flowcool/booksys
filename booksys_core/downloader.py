@@ -9,6 +9,7 @@ import uuid
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlencode, urlsplit
@@ -21,6 +22,7 @@ from fiches import CoverError, ImageFetcher, write_fiche
 
 REFERENCES: ContextVar[list[dict[str, str]]] = ContextVar('downloader_references', default=[])
 REQUEST_GUARD: ContextVar[Callable[[], None]] = ContextVar('downloader_request_guard', default=lambda: None)
+NATIVE_DOWNLOAD_HOSTS_ENV = 'BOOKSYS_NATIVE_DOWNLOAD_HOSTS'
 
 
 @contextmanager
@@ -132,11 +134,14 @@ class Pyload:
             return int(entry["package_id"])
         marker = "Booksys-" + hashlib.sha256(source.encode()).hexdigest()[:16]
         name = _package_name(marker, record["title"])
-        from mirrors import host_sets, select_primary
-        all_links = sorted({url for urls in host_sets(record).values() for url in urls})
+        from mirrors import host_sets, select_native_primary, select_primary
+        sets = host_sets(record)
+        all_links = sorted({url for urls in sets.values() for url in urls})
         if entry:
             links = entry['links']
             host = entry.get('primary_host')
+        elif (configured_hosts := os.environ.get(NATIVE_DOWNLOAD_HOSTS_ENV)) is not None:
+            host, links = select_native_primary(record, configured_hosts)
         else:
             host, links = select_primary(record, self.host_availability())
         if not links:
