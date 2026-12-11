@@ -177,6 +177,7 @@ class CollectorTests(unittest.TestCase):
             'b': {'hoster': 'chosen label', 'urls': [parts[1]]},
             'c': {'hoster': 'chosen label', 'urls': [parts[0]]},
             'd': {'hoster': 'other label', 'urls': [alternative]},
+            'e': {'hoster': 'other label', 'urls': ['https://fallback.example/previous'], 'retained_only': True},
         }}
         journal = {'submissions': {FIRST: {
             'status': 'moving', 'operation_id': 'old-operation', 'package_id': 7,
@@ -226,37 +227,63 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(journal['submissions'][SECOND]['primary_host'], 'chosen label')
         self.assertEqual(journal['submissions'][SECOND]['primary_links'], parts)
         self.assertIn(alternative, journal['submissions'][SECOND]['all_links'])
+        self.assertIn('https://fallback.example/previous', journal['submissions'][SECOND]['all_links'])
 
-    def test_native_collection_finishes_capture_previously_filtered_by_hoster(self):
+    def test_native_collection_keeps_old_rows_and_continues_after_an_unavailable_item(self):
         from booksys_core.collection import run_once
+        from booksys_core.downloader import Pyload
 
         first_row, second_row = FIRST + '/dl/2435949', FIRST + '/dl/2435951'
+        previous_row = FIRST + '/dl/2435930'
         capture = {'title': 'Filtered capture', 'complete_hosters': ['1fichier'],
-                   'downloads': {first_row: {'hoster': '1fichier', 'urls': ['https://1fichier.com/?old']}}}
-        journal = {'categories': {}, 'submissions': {}}
-        state = Mock()
-        state.monitor.return_value = journal
-        state.captured.return_value = {'items': {FIRST: capture}}
-        downloader = Mock()
-        downloader.call.return_value = {'pause': False, 'download': True}
+                   'downloads': {first_row: {'hoster': '1fichier', 'urls': ['https://1fichier.com/?old']},
+                                 previous_row: {'hoster': 'native', 'urls': ['https://native.example/previous']}}}
+        eligible = 'https://native.example/volume.cbz'
+        downloader = Pyload('http://127.0.0.1:8000', 'fixture')
+        methods = {
+            'status_server': iter([{'pause': False, 'download': True}]),
+            'get_queue': iter([[]]),
+            'get_collector': iter([[]]),
+            'add_package': iter([7]),
+            'get_package_data': iter([{'dest': dest, 'links': [{'url': eligible}]} for dest in (0, 1)]),
+            'move_package': iter([None]),
+        }
+
         def fetch_page(url):
             if url == FIRST + '/dl/2435950':
                 return '<h1>Third mirror</h1><a class="bys-link bys-host" href="https://files.example/other">Link</a>'
             return captured(DEFAULT_CATEGORY if url == DEFAULT_CATEGORY + '?page=1' else url)
         fetch = Mock(side_effect=fetch_page)
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='nitroflare.com'), \
-                patch('booksys_core.collection.CollectorState', return_value=state), \
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='native.example'), \
                 patch('booksys_core.collection.ScheduledCalls', return_value=fetch), \
-                patch('booksys_core.collection.catalogue', return_value=([FIRST], None)), \
-                patch('booksys_core.collection.CRAWL_PAGES', 1):
-            run_once(Path(directory), Mock(), downloader)
+                patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
+                patch('booksys_core.collection.CRAWL_PAGES', 1), \
+                patch.object(downloader, '_call', side_effect=lambda method, **params: next(methods[method])) as native, \
+                patch.object(downloader, 'host_availability', side_effect=AssertionError('unexpected AllDebrid request')):
+            directory = Path(folder)
+            create_store(self, directory, empty())
+            state = CollectorState(directory)
+            state.capture(FIRST, capture)
+            state.capture(SECOND, {'title': 'Ready', 'complete_hosters': ['*'],
+                                   'downloads': {'current': {'hoster': 'native', 'urls': [eligible]}}})
+            summary = run_once(directory, Mock(), downloader)
+            selected_capture = state.captured()['items'][FIRST]
+            submissions = state.monitor()['submissions']
 
-        selected_capture = downloader.submit.call_args.args[1]
+        self.assertEqual((summary['queued'], summary['skipped']), (1, 1))
+        self.assertNotIn(FIRST, submissions)
+        self.assertEqual(submissions[SECOND]['primary_links'], [eligible])
+        self.assertEqual([call.kwargs['links'] for call in native.call_args_list if call.args == ('add_package',)],
+                         [[eligible]])
         self.assertIn(FIRST, [call.args[0] for call in fetch.call_args_list])
         self.assertEqual(selected_capture['complete_hosters'], ['*'])
         self.assertIn(first_row, selected_capture['downloads'])
         self.assertIn(second_row, selected_capture['downloads'])
+        self.assertEqual(selected_capture['downloads'][previous_row], {
+            'hoster': 'native', 'urls': ['https://native.example/previous'], 'retained_only': True,
+        })
+        self.assertNotEqual(selected_capture['downloads'][first_row]['urls'], ['https://1fichier.com/?old'])
 
     def test_submit_failures_distinguish_refusal_from_uncertain_effect_and_keep_operation(self):
         from booksys_core.collection import run_once

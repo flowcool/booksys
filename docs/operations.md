@@ -41,7 +41,9 @@ whose URLs all use the same configured hostname. It skips groups with fewer
 URLs than the largest captured group. A shorter group might be a valid
 unsplit mirror, but the collector cannot verify that from link counts.
 The intake still verifies actual archive completeness. If no group qualifies,
-the item remains pending and the worker retains every captured link.
+the item remains pending and the worker continues to the next item. When
+expanding an earlier filtered capture, the worker keeps links for rows no
+longer listed on the fresh page. Those rows stay out of native primary selection.
 
 Creating, moving and queued submissions keep their recorded primary and
 continue through their original readback path when the setting changes.

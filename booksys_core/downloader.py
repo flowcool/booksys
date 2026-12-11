@@ -141,7 +141,7 @@ class Pyload:
             links = entry['links']
             host = entry.get('primary_host')
         elif (configured_hosts := os.environ.get(NATIVE_DOWNLOAD_HOSTS_ENV)) is not None:
-            host, links = select_native_primary(record, sets, configured_hosts)
+            host, links = select_native_primary(record, configured_hosts)
         else:
             host, links = select_primary(record, self.host_availability())
         if not links:

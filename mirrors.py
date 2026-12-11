@@ -35,9 +35,11 @@ def public_hosts() -> dict[str, Any]:
     return dict(value['data'])
 
 
-def host_sets(record: dict[str, Any]) -> dict[str, list[str]]:
+def host_sets(record: dict[str, Any], *, current_only: bool = False) -> dict[str, list[str]]:
     result: dict[str, set[str]] = {}
     for download in record['downloads'].values():
+        if current_only and download.get('retained_only'):
+            continue
         host = download['hoster'].strip().casefold()
         for url in download['urls']:
             parts = urlsplit(url)
@@ -61,8 +63,7 @@ def select_primary(record: dict[str, Any], availability: dict[str, Any]) -> tupl
     return min(eligible, key=lambda item: (not any(urlsplit(url).hostname == '1fichier.com' for url in item[1]), item[0]))
 
 
-def select_native_primary(record: dict[str, Any], sets: dict[str, list[str]],
-                          configured_hosts: str) -> tuple[str, list[str]]:
+def select_native_primary(record: dict[str, Any], configured_hosts: str) -> tuple[str, list[str]]:
     domains = [host.strip().lower() for host in configured_hosts.split(',')]
     label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     if any(not re.fullmatch(rf'(?:{label}\.)+{label}', domain) for domain in domains):
@@ -70,6 +71,7 @@ def select_native_primary(record: dict[str, Any], sets: dict[str, list[str]],
     if '*' not in record.get('complete_hosters', []) or record.get('pending_downloads'):
         raise CollectionError('All source hosters must be captured before native acquisition')
 
+    sets = host_sets(record, current_only=True)
     # A shorter mirror cannot prove that it covers a larger captured set.
     width = max((len(urls) for urls in sets.values()), default=0)
     for domain in domains:

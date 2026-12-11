@@ -297,7 +297,11 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                                                 and 'pending_downloads' not in record)
                             if record is None or filtered_capture:
                                 plan = source_plan(bounded_fetch(source), source, None)
-                                record = {**plan, 'downloads': {}, 'pending_downloads': plan['targets']}
+                                targets = plan['targets']
+                                previous_downloads = (record or {}).get('downloads', {})
+                                downloads = {target: row if target in targets else {**row, 'retained_only': True}
+                                             for target, row in previous_downloads.items()}
+                                record = {**plan, 'downloads': downloads, 'pending_downloads': targets}
                                 record.pop('targets')
                                 record.pop('complete_hosters', None)
                                 store.capture(source, record)
