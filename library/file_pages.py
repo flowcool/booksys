@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import io
 from pathlib import Path
-import subprocess
 from typing import Any, Iterator
 import zipfile
 
@@ -25,11 +24,12 @@ def boundary(count: int) -> list[int]:
 def selected_pages(path: Path, format: str, manifest: list[dict[str, Any]],
                    pages: list[int]) -> Iterator[tuple[int, str, bytes]]:
     if format == 'pdf':
+        from library.pdf_pages import run_poppler
+
         for page in pages:
-            data = subprocess.run(['pdftoppm', '-q', '-f', str(page), '-l', str(page),
+            data = run_poppler(['pdftoppm', '-f', str(page), '-l', str(page),
                                    '-scale-to', '2400', '-singlefile', '-png', str(path)],
-                                  timeout=35, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  check=True).stdout
+                               step=f'reading PDF page {page}', timeout=35)
             if not 0 < len(data) <= MAX_BYTES:
                 raise LibraryError('PDF evidence page exceeds byte limit')
             yield page, f'PDF page {page}', data

@@ -47,7 +47,9 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
                'first_page': 45, 'barcode_pages': 45, 'printed_pages': 45,
                'cover_compare': 15, 'bundle': 180,
                'transform': 60}[operation]
-    if operation == 'transform':
+    if operation == 'printed_pages' and (payload or {}).get('format') == 'pdf':
+        timeout = 90
+    elif operation == 'transform':
         with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as handle:
             if signature_format(handle.read(8)) == '.pdf':
                 timeout = 1800
@@ -71,12 +73,14 @@ def run(operation: str, source: Path, payload: dict[str, Any] | None = None,
         if process.returncode:
             detail = (f'signal {-process.returncode}' if process.returncode < 0
                       else f'exit code {process.returncode}')
-            raise LibraryError(f'Decoder failed ({detail})')
+            raise LibraryError(f'Decoder failed during {operation} ({detail})')
         if operation == 'cover_compare' and len(stdout) > 64 * 1024:
             raise LibraryError('Comparison output exceeds limit')
         outcome = json.loads(stdout)
         if not isinstance(outcome, dict):
-            raise LibraryError('Decoder returned an invalid result')
+            raise LibraryError(f'Decoder returned an invalid result during {operation}')
+        if isinstance(outcome.get('error'), str):
+            raise LibraryError(f'Decoder {operation}: {outcome["error"]}')
         if destination is not None and outcome.get('status') in ('validated', 'extracted'):
             if list(destination.iterdir()):
                 raise LibraryError('Reader destination must be empty')

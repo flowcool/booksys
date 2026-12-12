@@ -90,7 +90,13 @@ class AdmissionTests(unittest.TestCase):
         from library.transform import readback_archive
         from test_library_readers import image_bytes
 
-        for mutation in ('order', 'crc', 'metadata', 'page'):
+        failures = {
+            'order': 'CBZ readback mismatch: archive member order',
+            'crc': 'CBZ readback could not validate the output: BadZipFile: Bad CRC-32',
+            'metadata': 'CBZ readback mismatch: ComicInfo content',
+            'page': 'CBZ readback mismatch: page names or content',
+        }
+        for mutation, expected_error in failures.items():
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 catalog, reception, _, key = setup_library(root, self, pages=2)
@@ -118,7 +124,7 @@ class AdmissionTests(unittest.TestCase):
                     return readback_archive(path, outcome)
 
                 with patch('library.admission.readback_archive', side_effect=alter_then_read):
-                    with self.assertRaisesRegex(LibraryError, 'independent page/content readback'):
+                    with self.assertRaisesRegex(LibraryError, expected_error):
                         publisher.publish_asset(key)
                 self.assertIsNone(catalog.get('assets', key).get('admission'))
 

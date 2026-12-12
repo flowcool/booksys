@@ -276,7 +276,7 @@ print(json.dumps({'limit': limit}))
                     self.assertEqual(run(operation, source)['limit'], 1024**3)
                 self.assertEqual(run('printed_pages', source)['limit'], 64 * 1024**2)
 
-    def test_pdf_transform_allows_longer_image_extraction_with_same_render_budget(self):
+    def test_pdf_transform_checks_extraction_and_identifies_an_extraction_timeout(self):
         import subprocess
         from library.pdf_pages import convert_pdf_pages
 
@@ -286,19 +286,82 @@ print(json.dumps({'limit': limit}))
                 document.add_blank_page()
                 document.save(source)
 
-            def poppler(argv, *, timeout, capture_output, check):
-                if argv[0] == 'pdfimages':
-                    self.assertEqual(timeout, 600)
-                    return subprocess.CompletedProcess(argv, 0)
-                self.assertEqual(argv[0], 'pdftoppm')
-                self.assertEqual(timeout, 300)
-                return subprocess.CompletedProcess(argv, 0, stdout=image_bytes())
+            for timeout_extraction in (False, True):
+                with self.subTest(timeout_extraction=timeout_extraction):
+                    def poppler(argv, *, timeout, **_):
+                        if argv[0] == 'pdfimages':
+                            self.assertEqual(timeout, 600)
+                            if timeout_extraction:
+                                Path(argv[-1] + '-000.jpg').write_bytes(b'incomplete output')
+                                raise subprocess.TimeoutExpired(argv, timeout)
+                            return subprocess.CompletedProcess(argv, 0, stdout=b'')
+                        self.assertEqual(argv[0], 'pdftoppm')
+                        self.assertEqual(timeout, 300)
+                        return subprocess.CompletedProcess(argv, 0, stdout=image_bytes())
 
-            pages = {}
-            with patch('library.pdf_pages.subprocess.run', side_effect=poppler):
-                result = convert_pdf_pages(source, pages.__setitem__)
-            self.assertEqual(pages, {'000001.jpg': image_bytes()})
-            self.assertEqual(result['pages'], 1)
+                    pages = {}
+                    with patch('library.pdf_pages.subprocess.run', side_effect=poppler) as run:
+                        if timeout_extraction:
+                            with self.assertRaisesRegex(TimeoutError, 'pdfimages timed out after 600 seconds during extracting PDF images'):
+                                convert_pdf_pages(source, pages.__setitem__)
+                            self.assertEqual(pages, {})
+                            self.assertEqual(run.call_count, 1)
+                            continue
+                        result = convert_pdf_pages(source, pages.__setitem__)
+                    self.assertEqual(pages, {'000001.jpg': image_bytes()})
+                    self.assertEqual(result['pages'], 1)
+
+    def test_printed_pdf_failure_survives_the_reader_process(self):
+        from booksys_core.diagnostics import diagnostic_text
+        from library.decode import run
+        from library.evidence_stage import reader_failure
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'volume.pdf'
+            source.write_bytes(b'%PDF-fixture')
+            poppler = root / 'pdftoppm'
+            poppler.write_text('#!/bin/sh\n'
+                               'printf "%s\\n" "Command Line Error: Incorrect password" '
+                               '"private-token-sample" >&2\nexit 1\n')
+            poppler.chmod(0o700)
+            asset = {'asset_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+                     'format': 'pdf', 'pages': 1, 'manifest': []}
+            with patch('library.decode.WORK_ROOT', folder), patch.dict(os.environ, {'PATH': folder}):
+                with self.assertRaisesRegex(LibraryError, r'pdftoppm.*page 1.*exit code 1.*incorrect password') as failed:
+                    run('printed_pages', source, asset)
+            self.assertNotIn('private-token-sample', str(failed.exception))
+            queue_error = diagnostic_text({'reason': 'reader_unavailable',
+                                           **reader_failure(failed.exception, 'Printed evidence page extraction failed')})
+            self.assertIn('page 1 (exit code 1): incorrect password', queue_error)
+            self.assertNotIn('private-token-sample', queue_error)
+
+    def test_only_printed_pdf_evidence_gets_the_longer_wall_clock_budget(self):
+        from library.decode import run
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'book.pdf'
+            source.write_bytes(b'%PDF-fixture')
+            with patch('library.decode.WORK_ROOT', folder), patch('library.decode.subprocess.Popen') as launch:
+                child = launch.return_value
+                child.returncode = 0
+                child.communicate.return_value = (b'{}', b'')
+                for operation, format, timeout in [('printed_pages', 'pdf', 90),
+                                                   ('printed_pages', 'cbz', 45), ('barcode_pages', 'pdf', 45)]:
+                    with self.subTest(operation=operation, format=format):
+                        run(operation, source, {'format': format})
+                        self.assertEqual(child.communicate.call_args.kwargs['timeout'], timeout)
+
+    def test_readback_names_the_failed_check(self):
+        from library.transform import readback_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'book.cbz'
+            output.write_bytes(b'fixture')
+            result = {'status': 'pending', 'reason': 'ZIP CRC mismatch'}
+            with patch('library.decode.run', return_value=result):
+                with self.assertRaisesRegex(LibraryError, 'CBZ readback could not validate the output: ZIP CRC mismatch'):
+                    readback_archive(output, {'format': 'pdf'})
 
     def check_small_ancillary_member(self, name: str) -> None:
         from library.reader_worker import inspect_archive

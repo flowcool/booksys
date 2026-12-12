@@ -162,15 +162,17 @@ def extract(source: Path, output: Path, parts: list[Path] | None = None) -> dict
                 integrity = subprocess.run([tool, 't', '-inul', '-p-', '--', str(source)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                 if integrity.returncode:
-                    raise LibraryError('Missing part or RAR volume CRC/end validation failed')
+                    raise LibraryError(f'UnRAR failed multipart bundle integrity check (status {integrity.returncode})')
             process = subprocess.Popen([tool, 'p', '-inul', '-p-', '--', str(source)],
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
                 assert process.stdout is not None
                 for rar_item in rar_entries:
                     consume(rar_item, process.stdout)
-                if process.stdout.read(1) or process.wait(timeout=20) != 0:
-                    raise LibraryError('Bundle RAR CRC or decoded length failed')
+                if process.stdout.read(1):
+                    raise LibraryError('UnRAR returned more data than the declared bundle member sizes')
+                if (code := process.wait(timeout=20)) != 0:
+                    raise LibraryError(f'UnRAR failed bundle extraction (status {code})')
             finally:
                 if process.poll() is None:
                     process.kill()
