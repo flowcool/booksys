@@ -99,6 +99,8 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
     if not skip_vision and not has_barcode_isbn(barcode):
         if not reader.key:
             status = 'provider_unavailable'
+            if diagnostic is not None:
+                diagnostic['message'] = 'Mistral credential missing or unreadable'
         else:
             with tempfile.TemporaryDirectory(dir=scratch) as directory:
                 dest = Path(directory)
@@ -111,6 +113,8 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                     output = {'incomplete': True, 'images': []}
                 if output.get('incomplete'):
                     status = 'reader_unavailable'
+                    if diagnostic is not None and output.get('issue'):
+                        diagnostic['message'] = output['issue']
                 for ref in output['images']:
                     page = ref['page']
                     data = (dest / f'{page}.jpg').read_bytes()
@@ -124,6 +128,17 @@ def collect(path: Path, asset_id: str, asset: dict[str, Any], reader: VisionRead
                     calls.extend({'page': page, **attempt} for attempt in attempts)
                     if fields is None:
                         status = 'provider_unavailable'
+                        if diagnostic is not None:
+                            diagnostic.clear()
+                            http_status = attempts[-1]['status'] if attempts else 0
+                            if http_status >= 100:
+                                diagnostic['http_status'] = http_status
+                            if http_status == 200:
+                                diagnostic['message'] = f'Mistral returned no usable fields for page {page}'
+                            elif http_status:
+                                diagnostic['message'] = f'Mistral evidence request failed for page {page}'
+                            else:
+                                diagnostic['message'] = f'Mistral returned no HTTP response for page {page}'
                         if attempts and attempts[-1]['status'] in (400, 401, 403, 404):
                             break
                         continue
@@ -233,7 +248,7 @@ def execute_batch(catalog: Catalog, reception: Path, state: dict[str, Any], pend
     if not pages:
         return complete(catalog, state, pending, now, barcode, result,
                         delay=RETRY_SECONDS if result['status'] == 'provider_unavailable' else 0,
-                        diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
+                        diagnostic=diagnostic)
     if not batch.add(asset_id, {**result, 'barcode': barcode, 'pages': pages}):
         return StepResult('defer', due_at=now, diagnostic=batch_diagnostic('batch_pending', batch.receipt))
     return complete(catalog, state, pending, now, barcode, {**result, 'status': 'batch_pending'},
@@ -249,11 +264,16 @@ def finish_member(catalog: Catalog, state: dict[str, Any], task: Task, pending: 
     prior = asset.get('file_evidence', {})
     if (prior.get('batch_receipt') == batch.receipt
             or batch.receipt in asset.get('file_evidence_batch_history', {})):
-        return StepResult('defer', due_at=now) if pending else StepResult()
+        return (StepResult('defer', due_at=now, diagnostic={'reason': 'evidence_pending',
+                           'message': 'Earlier batch result already recorded. Current evidence still needs processing.'})
+                if pending else StepResult())
     if result['revision'] != revision(task.entity):
         # A submitted job belongs to its original method even if the configured model changed.
         asset.setdefault('file_evidence_batch_history', {})[batch.receipt] = result
-        return StepResult('defer' if pending else 'done', due_at=now, prepared=catalog.prepare(state))
+        return StepResult('defer' if pending else 'done', due_at=now, prepared=catalog.prepare(state),
+                          diagnostic={'reason': 'evidence_pending',
+                                      'message': 'Batch used an earlier evidence revision. Current evidence still needs processing.'}
+                          if pending else {})
 
     current = current_barcode(asset, task.entity)
     barcode = max((current, member['barcode']), key=lambda value: value.get('scanned_at', ''))
@@ -293,4 +313,4 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     diagnostic: dict[str, Any] = {}
     barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic)
     return complete(catalog, state, pending, now, barcode, result,
-                    diagnostic=diagnostic if result['status'] == 'reader_unavailable' else None)
+                    diagnostic=diagnostic)

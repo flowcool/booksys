@@ -49,14 +49,20 @@ def readback_archive(output: Path, outcome: dict[str, Any]) -> FileIdentity:
     if not 0 < stamp[2] <= MAX_CBZ_FILE:
         raise LibraryError('File size limit or empty generated CBZ')
     parsed = run('readback', output, {'decode_pages': outcome['format'] == 'pdf'})
-    if (parsed['status'] != 'validated' or parsed.get('reader_policy') != READER_POLICY
-            or parsed['page_manifest'] != outcome['page_manifest']
-            or parsed.get('member_order_sha256') != outcome['member_order_sha256']
-            or parsed.get('ancillary_manifest') != outcome.get('ancillary_manifest')
-            or parsed.get('xml_sha256') != outcome['xml_sha256']
-            or parsed.get('xml_schema') != outcome['tool_versions']['xml_schema']
-            or parsed.get('schema_sha256') != outcome['tool_versions']['schema_sha256']):
-        raise LibraryError('Generated CBZ failed independent page/content readback')
+    if parsed['status'] != 'validated':
+        raise LibraryError(f'CBZ readback could not validate the output: {parsed.get("reason") or parsed["status"]}')
+    checks = (
+        ('reader_policy', READER_POLICY, 'reader policy'),
+        ('page_manifest', outcome['page_manifest'], 'page names or content'),
+        ('member_order_sha256', outcome['member_order_sha256'], 'archive member order'),
+        ('ancillary_manifest', outcome.get('ancillary_manifest'), 'ancillary files'),
+        ('xml_sha256', outcome['xml_sha256'], 'ComicInfo content'),
+        ('xml_schema', outcome['tool_versions']['xml_schema'], 'ComicInfo schema'),
+        ('schema_sha256', outcome['tool_versions']['schema_sha256'], 'ComicInfo schema checksum'),
+    )
+    for field, expected, description in checks:
+        if parsed.get(field) != expected:
+            raise LibraryError(f'CBZ readback mismatch: {description}')
     artifact_hash = sha256(output)
     if fingerprint(output) != stamp:
         raise LibraryError('Generated CBZ changed during readback')

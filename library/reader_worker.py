@@ -288,8 +288,10 @@ def inspect_archive(path: Path, suffix: str, *, sink: Callable[[str, bytes], Non
                         if len(data) != entry.file_size:
                             raise LibraryError('RAR member length mismatch')
                         consume(entry.filename, data)
-                    if process.stdout.read(1) or process.wait(timeout=10) != 0:
-                        raise LibraryError('RAR decoder failed CRC or length validation')
+                    if process.stdout.read(1):
+                        raise LibraryError('UnRAR returned more data than the declared member sizes')
+                    if (code := process.wait(timeout=10)) != 0:
+                        raise LibraryError(f'UnRAR failed archive validation (status {code})')
                 finally:
                     if process.poll() is None:
                         process.kill()
@@ -330,6 +332,7 @@ def main() -> None:
     operation = sys.argv[3]
     work = Path(sys.argv[4])
     if operation in ('barcode_pages', 'printed_pages'):
+        from booksys_core.diagnostics import exception_details
         from library.file_pages import BARCODE_METHOD, barcode_hits, boundary, raster, selected_pages
 
         request = json.load(sys.stdin)
@@ -338,6 +341,7 @@ def main() -> None:
         codes = []
         images = []
         incomplete = False
+        issue = ''
         pages = boundary(request['pages']) if operation == 'barcode_pages' else list(range(1, min(2, request['pages']) + 1))
         for page, name, data in selected_pages(path, request['format'], request['manifest'],
                                                pages):
@@ -347,9 +351,12 @@ def main() -> None:
                 else:
                     raster(data, 1568).save(work / f'{page}.jpg', 'JPEG', quality=85)
                     images.append({'page': page, 'member': name, 'source_sha256': hashlib.sha256(data).hexdigest()})
-            except (LibraryError, OSError, ValueError, RuntimeError):
+            except (LibraryError, OSError, ValueError, RuntimeError) as exc:
                 incomplete = True
-        print(json.dumps({'status': 'extracted', 'images': images, 'incomplete': incomplete}
+                if not issue:
+                    details = exception_details(exc)
+                    issue = f'Page {page}: {details.get("message") or details["exception_type"]}'
+        print(json.dumps({'status': 'extracted', 'images': images, 'incomplete': incomplete, 'issue': issue}
                          if operation == 'printed_pages' else
                          {'method': BARCODE_METHOD, 'codes': codes, 'incomplete': incomplete}))
         return
@@ -495,4 +502,13 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as exc:
+        from booksys_core.diagnostics import exception_details
+
+        diagnostic = exception_details(exc)
+        message = diagnostic.get('message') or diagnostic['exception_type']
+        if diagnostic.get('detail'):
+            message = f'{message}: {diagnostic["detail"]}'
+        print(json.dumps({'error': message}))

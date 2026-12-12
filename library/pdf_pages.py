@@ -15,6 +15,36 @@ from library.readers import MAX_EXPANDED, MAX_PAGES
 PDF_IMAGE_EXTRACTION_TIMEOUT = 600
 
 
+def run_poppler(argv: list[str], *, step: str, timeout: int) -> bytes:
+    """Keep the tool, operation and safe error category without logging PDF data."""
+    tool = argv[0]
+    with tempfile.TemporaryFile() as errors:
+        try:
+            result = subprocess.run(argv, timeout=timeout, stdout=subprocess.PIPE, stderr=errors, check=False)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f'{tool} timed out after {timeout} seconds during {step}') from None
+        except FileNotFoundError:
+            raise LibraryError(f'{tool} executable not found during {step}') from None
+        if result.returncode == 0:
+            return result.stdout
+        errors.seek(0)
+        diagnostic = errors.read(8192).lower()
+    # Poppler can echo input paths and PDF-controlled strings. Copy only known categories.
+    causes = (
+        (b'incorrect password', 'incorrect password'),
+        (b'out of memory', 'out of memory'),
+        (b'no space left', 'output storage full'),
+        (b'permission denied', 'permission denied'),
+        (b"couldn't open file", 'could not open input'),
+        (b'could not write image', 'could not write image'),
+        (b'syntax error', 'PDF syntax error'),
+    )
+    cause = next((label for marker, label in causes if marker in diagnostic), '')
+    exit_status = f'exit code {result.returncode}' if result.returncode > 0 else f'signal {-result.returncode}'
+    message = f'{tool} failed during {step} ({exit_status})'
+    raise LibraryError(f'{message}: {cause}' if cause else message)
+
+
 def inspect_pdf(path: Path) -> dict[str, Any]:
     with pikepdf.open(path) as pdf:
         count = len(pdf.pages)
@@ -24,10 +54,9 @@ def inspect_pdf(path: Path) -> dict[str, Any]:
 
 
 def render_pdf_page(path: Path, index: int) -> bytes:
-    rendered = subprocess.run(['pdftoppm', '-r', '150', '-jpeg', '-jpegopt', 'quality=90',
+    return run_poppler(['pdftoppm', '-r', '150', '-jpeg', '-jpegopt', 'quality=90',
         '-f', str(index), '-l', str(index), '-singlefile', str(path)],
-        timeout=300, capture_output=True, check=True)
-    return rendered.stdout
+        step=f'rendering PDF page {index}', timeout=300)
 
 
 def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
@@ -40,8 +69,8 @@ def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
     expanded = 0
     with tempfile.TemporaryDirectory() as directory:
         prefix = Path(directory) / 'img'
-        subprocess.run(['pdfimages', '-all', str(path), str(prefix)],
-                       timeout=PDF_IMAGE_EXTRACTION_TIMEOUT, capture_output=True, check=True)
+        run_poppler(['pdfimages', '-all', str(path), str(prefix)],
+                    step='extracting PDF images', timeout=PDF_IMAGE_EXTRACTION_TIMEOUT)
         images = sorted(Path(directory).iterdir())
         extracted = len(images) == count and all(p.suffix in ('.jpg', '.png', '.jp2', '.tif') for p in images)
         for index in wanted:
