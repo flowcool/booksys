@@ -22,6 +22,7 @@ RUN printf 'deb http://deb.debian.org/debian trixie non-free\n' > /etc/apt/sourc
     && apt-get update && apt-get install -y --no-install-recommends unrar=1:7.1.8-1 poppler-utils=25.03.0-5+deb13u4 fonts-liberation=1:2.1.5-3 fontconfig=2.15.0-2.3 libpq5=17.12-0+deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 libgssapi-krb5-2=1.21.3-5+deb13u2 libk5crypto3=1.21.3-5+deb13u2 libkrb5-3=1.21.3-5+deb13u2 libkrb5support0=1.21.3-5+deb13u2 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
         libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
         libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+        login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
     && sed -i '/<cachedir prefix="xdg">fontconfig<\/cachedir>/d; /<cachedir>~\/.fontconfig<\/cachedir>/d' /etc/fonts/fonts.conf \
     && rm -rf /var/lib/apt/lists/*
 RUN /opt/python/bin/python3.14 -m pip uninstall --break-system-packages -y pip && python -m pip uninstall -y pip
@@ -47,6 +48,6 @@ RUN printf 'deb http://deb.debian.org/debian trixie non-free\n' > /etc/apt/sourc
 USER 1000:1000
 
 FROM application AS launcher
-COPY --from=docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 /usr/local/bin/docker /usr/local/bin/docker
 
 CMD ["-m", "library.cli", "--help"]
