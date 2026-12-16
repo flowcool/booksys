@@ -148,10 +148,11 @@ The running implementation is not evidence that this accepted change is delivere
     source (pyLoad link title or Telegram caption). Derive the clean label on
     read, so a parser change applies at once.
     Limit page reads to the first two and last three pages. Decode EAN-13
-    barcodes at intake. Read printed text with Mistral only when the asset
+    barcodes at intake. Use the selected provider to read printed text when the asset
     has no accepted album or series identity and no barcode yields a valid
-    ISBN. Read new arrivals synchronously. Send backfill through the provider
-    Batch API. Keep failed or expired batch items due.
+    ISBN. Read new arrivals synchronously. Use the Batch API for Mistral
+    backfill. Read Gemini backfill one page at a time. Keep failed or expired
+    batch items due. Keep completed readings when the provider changes.
     Store the printed text, codes and their page references in the
     central store. Key the evidence by asset hash and method version.
     A printed series or title line from the first two pages may supply a search
@@ -209,9 +210,10 @@ The running implementation is not evidence that this accepted change is delivere
     read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
     and Comics to Comics. Leave the family unknown for Autre or a missing value.
     Record the series URL as the source. Keep the accepted identity when adding the family later.
-21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved, ask Mistral
-    for one hint from up to three labels. Store the hint, model, input digest and usage.
-    Use method `label-hint-mistral-v1`. Reuse the hint when the method and input digest match.
+21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved,
+    ask the selected provider for one hint from up to three labels. Store the
+    hint, provider, model, input digest and usage. Use `label-hint-mistral-v1`
+    or `label-hint-gemini-v1`. Reuse a valid hint when the input digest matches.
     Search for the series. Search for the series with its number if the hint has a number.
     Apply the existing identity checks. Keep the existing page readings.
 22. Catalogue one-shots, rule B (Florent, 2026-12-05). Continuous reading publishes an identified
@@ -224,7 +226,7 @@ The running implementation is not evidence that this accepted change is delivere
 23. BDneX query fallback (Florent, 2026-12-05). Start with the file label.
     If BDneX returns no candidate, try the qualified printed series and its
     number when present. Use the first two pages or an assertion bound to
-    the file. If there is still no candidate, try the stored Mistral hint
+    the file. If there is still no candidate, try the stored label hint
     when its input digest matches. Record the query with the candidates.
     Apply the same work and edition checks to every candidate.
 24. Private adult units (Florent, 2026-12-05). Use the private status for

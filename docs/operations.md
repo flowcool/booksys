@@ -103,10 +103,31 @@ tag and stack commit are also a valid rollback pair.
 
 Run one evidence worker with `library.stage_worker --queue evidence`. Add
 `evidence` to `BOOKSYS_WORK_STAGES`. Give the worker the same read-only media
-mounts as intake and a writable decoder work directory. Mount the Mistral
-secret on that worker and set `MISTRAL_API_KEY_FILE` to its path. The default
-model is `mistral-medium-2604`. Use `BOOKSYS_MISTRAL_MODEL` for a qualified
-change. Series identification and its copy moves require
+mounts as intake and a writable decoder work directory.
+
+Set `BOOKSYS_IDENTIFICATION_PROVIDER` to the same value on discovery, evidence
+and metadata. Discovery schedules readings. Evidence reads pages and metadata
+reads labels. Give the selected key to evidence and metadata.
+
+| Provider | Key file | Default model | Model override |
+| --- | --- | --- | --- |
+| `mistral` (default) | `MISTRAL_API_KEY_FILE` | `mistral-medium-2604` | `BOOKSYS_MISTRAL_MODEL` |
+| `gemini` | `GEMINI_API_KEY_FILE` | `gemini-3.1-flash-lite` | `BOOKSYS_GEMINI_MODEL` |
+
+Use the secret file or the matching `MISTRAL_API_KEY` or `GEMINI_API_KEY`
+environment variable. Confirm the selected project's quota and billing tier
+before enabling the workers. Gemini sends one request per page and defers
+provider work for five minutes after HTTP 429. Mistral keeps its batch path for
+backfill. Both providers reuse completed evidence and valid label hints after a
+switch. Both keep the existing identity checks.
+
+Let any submitted Mistral batch finish before switching. If a batch is still
+open, Gemini leaves its members on hold while it handles other work. Restore
+`mistral` and its key to reconcile those members. Stop discovery, evidence and
+metadata before changing the setting. Recreate them with the same provider
+setting. Restore the previous setting and key to switch back.
+
+Series identification and its copy moves require
 `BOOKSYS_SERIES_IDENTIFIED=1` on metadata. Leave it unset to keep the series
 route disabled. Google Books uses the existing metadata budget and cache. Mount the
 Google Books key on metadata and set `GOOGLE_BOOKS_API_KEY_FILE` if anonymous
