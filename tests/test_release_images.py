@@ -88,8 +88,19 @@ class ReleasePublicationTests(unittest.TestCase):
         self.target = package("worker") + "@" + digest(self.raw)
         self.tagged = package("worker") + ":0.1.0"
 
+    def test_public_or_uncertain_seed_blocks_every_registry_write(self):
+        for result in (subprocess.CompletedProcess([], 0, self.raw, b""),
+                       subprocess.CompletedProcess([], 1, b"", b"registry timed out")):
+            with (self.subTest(result=result), patch("release_images.registry_manifest", return_value=self.raw),
+                  patch("release_images.subprocess.run", return_value=result) as inspect,
+                  patch("release_images.run") as write, self.assertRaises((ValueError, RuntimeError))):
+                publish("worker", self.archive, self.proof, self.release, self.auth)
+            self.assertIn("--no-creds", inspect.call_args.args[0])
+            self.assertEqual(inspect.call_args.args[0][-1], "docker://" + package("worker") + ":bootstrap")
+            write.assert_not_called()
+
     def test_pushes_digest_before_signing_without_writing_a_version_tag(self):
-        with patch("release_images.run", return_value="[{}]") as run, patch(
+        with patch("release_images.require_private_seed"), patch("release_images.run", return_value="[{}]") as run, patch(
             "release_images.registry_manifest", side_effect=[self.raw, None, self.raw]
         ) as read:
             self.assertEqual(publish("worker", self.archive, self.proof, self.release, self.auth), digest(self.raw))
@@ -105,7 +116,7 @@ class ReleasePublicationTests(unittest.TestCase):
 
     def test_mismatch_and_uncertain_reads_block_version_writes(self):
         for reads in ([b"wrong digest"], [self.raw, b"existing version"], [RuntimeError("unauthorized")]):
-            with self.subTest(reads=reads), patch("release_images.run") as run, patch(
+            with self.subTest(reads=reads), patch("release_images.require_private_seed"), patch("release_images.run") as run, patch(
                 "release_images.registry_manifest", side_effect=reads
             ), self.assertRaises((ValueError, RuntimeError)):
                 publish("worker", self.archive, self.proof, self.release, self.auth)
@@ -129,7 +140,7 @@ class ReleasePublicationTests(unittest.TestCase):
                                        "org.opencontainers.image.revision": "a" * 40}}}
         with patch("release_images.registry_manifest", return_value=self.raw) as read, patch(
             "release_images.run", return_value=json.dumps(config)
-        ), patch("builtins.print"):
+        ), patch("release_images.require_anonymous_denial"), patch("builtins.print"):
             readback(body, "0.1.0", "a" * 40, self.auth)
         self.assertEqual(read.call_count, 6)
         self.assertTrue(all(call.args[1] == self.auth for call in read.call_args_list))
@@ -145,6 +156,7 @@ class ReleaseTagTests(unittest.TestCase):
         self.tags = {image: f"{package(image)}:0.1.0" for image in IMAGES}
         self.registry = {self.sources[image]: self.raw[image] for image in IMAGES}
         self.read = self.enterContext(patch("release_images.registry_manifest", side_effect=self.read_manifest))
+        self.enterContext(patch("release_images.require_anonymous_denial"))
         self.run = self.enterContext(patch("release_images.run", return_value="[{}]"))
 
     def read_manifest(self, reference, authfile):

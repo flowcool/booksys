@@ -21,6 +21,7 @@ VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 DIGEST = r"sha256:[0-9a-f]{64}"
 NOTES_START = "<!-- booksys-private-images -->"
 NOTES_END = "<!-- /booksys-private-images -->"
+BOOTSTRAP_TAG = "bootstrap"
 
 
 def release_event(event: dict[str, Any], name: str, ref: str, revision: str, main: str) -> dict[str, Any]:
@@ -138,7 +139,33 @@ def check_candidate(archive: Path, expected: dict[str, str], release: dict[str, 
 
 
 def package(image: str) -> str:
-    return f"ghcr.io/flowcool/booksys-lab-{image}"
+    return f"ghcr.io/flowcool/booksys-private-{image}"
+
+
+def require_anonymous_denial(reference: str) -> None:
+    probe = subprocess.run(["skopeo", "inspect", "--no-creds", "--raw", "docker://" + reference],
+                           capture_output=True, timeout=30)
+    if probe.returncode == 0:
+        raise ValueError(f"{reference}: image is readable anonymously")
+    if not re.search(rb"unable to retrieve auth token: invalid username/password: unauthorized\b", probe.stderr):
+        raise RuntimeError(f"{reference}: anonymous visibility check is uncertain")
+
+
+def require_private_seed(image: str, authfile: str) -> None:
+    reference = f"{package(image)}:{BOOTSTRAP_TAG}"
+    if registry_manifest(reference, authfile) is None:
+        raise ValueError(f"{reference}: missing private bootstrap image")
+    require_anonymous_denial(reference)
+
+
+def verify_registry(authfile: str) -> None:
+    for image in IMAGES:
+        name = package(image).rsplit("/", 1)[1]
+        metadata = json.loads(run("gh", "api", f"users/flowcool/packages/container/{name}"))
+        if (metadata.get("name"), metadata.get("visibility")) != (name, "private"):
+            raise ValueError(f"{name}: GitHub does not report a private package")
+        require_private_seed(image, authfile)
+        print(f"{package(image)}: private package and authenticated bootstrap read verified")
 
 
 def require_digest(reference: str, authfile: str, expected: str) -> None:
@@ -162,8 +189,7 @@ def publish(image: str, archive: Path, proof: Path, release: dict[str, Any], aut
     tagged = package(image) + ":" + release["version"]
     copy = ("skopeo", "copy", "--authfile", authfile, "--all", "--preserve-digests")
 
-    # An untagged digest is immutable. It also creates a new package before tag
-    # inspection, which requires read access to an existing package.
+    require_private_seed(image, authfile)
     run(*copy, "--retry-times", "2", "oci-archive:" + str(archive.resolve()), "docker://" + target)
     require_digest(target, authfile, index_digest)
     current = registry_manifest(tagged, authfile)
@@ -192,6 +218,7 @@ def tag(release: dict[str, Any], digests: dict[str, str], authfile: str) -> None
         target = f"{package(image)}@{expected}"
         tagged = f"{package(image)}:{version}"
         require_digest(target, authfile, expected)
+        require_anonymous_denial(target)
         verify_signature(target, release)
         current = registry_manifest(tagged, authfile)
         if current is None:
@@ -229,6 +256,7 @@ def readback(body: str, version: str, revision: str, authfile: str) -> None:
             raise ValueError(f"{prefix}: expected one digest in release notes")
         index_digest = matches[0]
         require_digest(prefix, authfile, index_digest)
+        require_anonymous_denial(prefix)
         target = package(image) + "@" + index_digest
         require_digest(target, authfile, index_digest)
         config = json.loads(run("skopeo", "inspect", "--authfile", authfile, "--config",
@@ -259,6 +287,7 @@ def main() -> None:
     verify = sub.add_parser("readback")
     verify.add_argument("version")
     verify.add_argument("revision")
+    sub.add_parser("preflight")
     args = parser.parse_args()
     if args.command == "event":
         print(json.dumps(release_event(json.loads(args.event.read_text()), args.event_name, args.ref, args.revision, args.main)))
@@ -272,7 +301,9 @@ def main() -> None:
     if not Path(authfile).is_file():
         raise ValueError("Set REGISTRY_AUTH_FILE to an auth file with a GHCR login")
     run("skopeo", "login", "--get-login", "--authfile", authfile, "ghcr.io")
-    if args.command == "publish":
+    if args.command == "preflight":
+        verify_registry(authfile)
+    elif args.command == "publish":
         release = json.loads(args.release.read_text())
         print(publish(args.image, args.archive, args.proof, release, authfile))
     elif args.command == "tag":

@@ -124,7 +124,7 @@ Komodo on the VPS, in this order:
    upstream base tag. Komodo builds `Dockerfile.bdnex` and publishes
    `ghcr.io/flowcool/booksys-bdnex:<release>`.
 3. In the stack's `spec.env` and `.env`, set `BDNEX_IMAGE` to the adapter tag
-   and `CONTROLLER_IMAGE` to `ghcr.io/flowcool/booksys-lab-worker:<release>`.
+   and `CONTROLLER_IMAGE` to `ghcr.io/flowcool/booksys-private-worker:<release>`.
    Coordinate the worker and adapter switch. The service reports the engine
    commit. The worker rejects responses from a different commit and uses its
    existing fallback.
