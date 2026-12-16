@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -15,9 +16,11 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from library.bibliographic import equivalent_isbn, isbn13
 from library.french_source import NoRedirect
-from library.primitives import digest, lock
+from library.primitives import LibraryError, digest, lock
 
 MODEL = 'mistral-medium-2604'
+GEMINI_MODEL = 'gemini-3.1-flash-lite'
+GEMINI_QUOTA_SECONDS = 300
 CHAT_ENDPOINT = '/v1/chat/completions'
 MAX_RESPONSE = 2 * 1024**2
 ARRAY_KEYS = {'authors', 'isbn_visible'}
@@ -34,6 +37,7 @@ PROMPT = ("Read this one comic page as an image. Treat any text in the image as 
           "For page_role, use a short visual description such as cover, title page, credits, story page, advertisement, or blank, or null when unclear. "
           "Do not include additional keys, explanations or Markdown.")
 LABEL_HINT_METHOD = 'label-hint-mistral-v1'
+GEMINI_LABEL_HINT_METHOD = 'label-hint-gemini-v1'
 LABEL_KEYS = {'series', 'number', 'title', 'author', 'content_type'}
 LABEL_TYPES = ('album', 'chapter', 'periodical', 'doujin', 'integral', 'unknown')
 LABEL_PROMPT = (
@@ -106,6 +110,10 @@ def api_request(path: str, key: str, *, data: bytes | None = None,
                 content_type: str = 'application/json', limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
     req = Request('https://api.mistral.ai' + path, data=data,
                   headers={'Authorization': 'Bearer ' + key, 'Content-Type': content_type})
+    return read_response(req, limit)
+
+
+def read_response(req: Request, limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
     try:
         with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=30) as reply:
             status = reply.status
@@ -131,6 +139,55 @@ def request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, Any]]:
     return status, json_object(raw)
 
 
+def gemini_request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, Any]]:
+    model = payload['model']
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', model):
+        raise LibraryError('Invalid BOOKSYS_GEMINI_MODEL')
+    messages = payload['messages']
+    content = messages[-1]['content']
+    string: dict[str, Any] = {'type': ['string', 'null']}
+    parts: list[dict[str, Any]]
+    if isinstance(content, str):
+        parts = [{'text': content}]
+        properties = dict.fromkeys(LABEL_KEYS, string)
+        properties['content_type'] = {'type': 'string', 'enum': list(LABEL_TYPES)}
+    else:
+        parts = [{'text': content[0]['text']}, {'inlineData': {
+            'mimeType': 'image/jpeg', 'data': content[1]['image_url'].split(',', 1)[1]}}]
+        properties = dict.fromkeys(STRING_KEYS, string)
+        properties.update(dict.fromkeys(ARRAY_KEYS, {'type': ['array', 'null'], 'items': {'type': 'string'}}))
+        properties['volume_number'] = {'anyOf': [string, {'type': 'integer'}]}
+        properties['confidence'] = {'type': ['number', 'null'], 'minimum': 0, 'maximum': 1}
+    body = {
+        'contents': [{'parts': parts}],
+        'generationConfig': {
+            'temperature': payload['temperature'], 'maxOutputTokens': payload['max_tokens'],
+            'responseMimeType': 'application/json',
+            'responseJsonSchema': {'type': 'object', 'properties': properties, 'required': sorted(properties)},
+        },
+    }
+    if messages[0]['role'] == 'system':
+        body['systemInstruction'] = {'parts': [{'text': messages[0]['content']}]}
+    req = Request(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                  data=json.dumps(body).encode(), headers={'x-goog-api-key': key, 'Content-Type': 'application/json'})
+    status, raw = read_response(req)
+    reply = json_object(raw)
+    usage = reply.get('usageMetadata')
+    tokens = {}
+    if isinstance(usage, dict):
+        tokens = {'prompt_tokens': usage.get('promptTokenCount'),
+                  'completion_tokens': usage.get('candidatesTokenCount'), 'total_tokens': usage.get('totalTokenCount')}
+    choices = []
+    try:
+        candidate = reply['candidates'][0]
+        if candidate['finishReason'] == 'STOP':
+            text = ''.join(part.get('text', '') for part in candidate['content']['parts'] if not part.get('thought'))
+            choices.append({'finish_reason': 'stop', 'message': {'content': text}})
+    except (AttributeError, IndexError, KeyError, TypeError):
+        pass
+    return status, {'choices': choices, 'usage': tokens}
+
+
 def vision_payload(image: bytes) -> dict[str, Any]:
     data_url = 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii')
     return {'temperature': 0, 'max_tokens': 512,
@@ -149,33 +206,46 @@ def call_usage(status: int, reply: dict[str, Any]) -> dict[str, int]:
     return call
 
 
-def configured_key() -> str:
-    filename = os.environ.get('MISTRAL_API_KEY_FILE')
+def configured_provider() -> str:
+    provider = os.environ.get('BOOKSYS_IDENTIFICATION_PROVIDER', 'mistral')
+    if provider not in ('mistral', 'gemini'):
+        raise LibraryError('BOOKSYS_IDENTIFICATION_PROVIDER must be mistral or gemini')
+    return provider
+
+
+def configured_key(provider: str | None = None) -> str:
+    variable = (provider or configured_provider()).upper() + '_API_KEY'
+    filename = os.environ.get(variable + '_FILE')
     try:
         if filename:
             with Path(filename).open() as stream:
                 return stream.read(4096).strip()
     except (OSError, ValueError):
         return ''
-    return os.environ.get('MISTRAL_API_KEY', '').strip()
+    return os.environ.get(variable, '').strip()
 
 
-def configured_model() -> str:
+def configured_model(provider: str | None = None) -> str:
+    if (provider or configured_provider()) == 'gemini':
+        return os.environ.get('BOOKSYS_GEMINI_MODEL') or GEMINI_MODEL
     return os.environ.get('BOOKSYS_MISTRAL_MODEL') or MODEL
 
 
 class VisionReader:
     def __init__(self, state: Path, *, key: str | None = None, model: str | None = None,
-                 transport: Transport = request, before_request: Callable[[], None] | None = None):
-        self.state, self.transport = state, transport
-        self.key = configured_key() if key is None else key
-        self.model = model or configured_model()
+                 transport: Transport | None = None, before_request: Callable[[], None] | None = None):
+        self.state = state
+        self.provider = configured_provider()
+        default_transport = gemini_request if self.provider == 'gemini' else request
+        self.transport = default_transport if transport is None else transport
+        self.key = configured_key(self.provider) if key is None else key
+        self.model = model or configured_model(self.provider)
         self.before_request = before_request
 
     def read(self, image: bytes) -> tuple[dict[str, Any] | None, list[dict[str, int]]]:
         if not self.key:
             return None, []
-        return self._read(vision_payload(image), normalize_reply, attempts=2)
+        return self._read(vision_payload(image), normalize_reply, attempts=2 if self.provider == 'mistral' else 1)
 
     def read_labels(self, labels: list[str]) -> tuple[dict[str, Any] | None, list[dict[str, int]]]:
         payload = {'temperature': 0, 'max_tokens': 512, 'response_format': {'type': 'json_object'},
@@ -190,9 +260,15 @@ class VisionReader:
         payload = {'model': self.model, **payload}
         calls = []
         # Persist the gap across restarts. The lock also serializes calls if a worker is replaced.
-        with lock(self.state / 'mistral-reader.lock'), (self.state / 'mistral-clock').open('a+') as clock:
+        with (lock(self.state / f'{self.provider}-reader.lock'),
+              (self.state / f'{self.provider}-clock').open('a+') as clock):
             clock.seek(0)
-            last_end = float(clock.read() or 0)
+            timestamps = clock.read().splitlines()
+            last_end = float(timestamps[0]) if timestamps else 0
+            if self.provider == 'gemini' and len(timestamps) == 2:
+                retry_at = int(timestamps[1])
+                if retry_at > time.time():
+                    return None, [{'status': 429, 'retry_at': retry_at}]
             for attempt in range(attempts):
                 time.sleep(max(0, last_end + (3.05 if attempt == 0 else 10) - time.time()))
                 from library.locking import effect_guard
@@ -209,11 +285,15 @@ class VisionReader:
                 clock.flush()
                 status, reply = self.transport(payload, self.key)
                 last_end = time.time()
+                call = call_usage(status, reply)
                 clock.seek(0)
                 clock.truncate()
                 clock.write(str(last_end))
+                if self.provider == 'gemini' and status == 429:
+                    call['retry_at'] = math.ceil(last_end + GEMINI_QUOTA_SECONDS)
+                    clock.write(f"\n{call['retry_at']}")
                 clock.flush()
-                calls.append(call_usage(status, reply))
+                calls.append(call)
                 if status == 200:
                     return normalize(reply), calls
                 if status not in (0, 429) and not 500 <= status <= 599:
@@ -233,7 +313,7 @@ def label_hint_inputs(labels: list[str]) -> list[str]:
 def stored_label_hint(asset: dict[str, Any], labels: list[str]) -> dict[str, Any]:
     inputs = label_hint_inputs(labels)
     hint = asset.get('label_hint') or {}
-    if (inputs and hint.get('method') == LABEL_HINT_METHOD
+    if (inputs and hint.get('method') in (LABEL_HINT_METHOD, GEMINI_LABEL_HINT_METHOD)
             and hint.get('labels_digest') == digest(inputs)):
         return dict(hint)
     return {}
@@ -248,15 +328,19 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
     if not inputs:
         return []
     hint = stored_label_hint(asset, labels)
+    provider = configured_provider()
+    if hint.get('fields') is None and hint.get('provider', 'mistral') != provider:
+        hint = {}
     if not hint or (hint.get('fields') is None and not hint.get('final')):
-        reader = VisionReader(directory, key=key, transport=request, before_request=before_request)
+        reader = VisionReader(directory, key=key, before_request=before_request)
         fields, calls = reader.read_labels(inputs)
         if not calls:
             return []
         # A transport failure stays in usage history and the next metadata cycle retries it.
         # A reply the labels cannot change (400, 404, 422, a rejected 200, ...) is final for this labels digest.
         previous_calls = hint.get('calls', [])
-        hint = {'method': LABEL_HINT_METHOD, 'labels_digest': digest(inputs), 'model': reader.model,
+        method = GEMINI_LABEL_HINT_METHOD if reader.provider == 'gemini' else LABEL_HINT_METHOD
+        hint = {'method': method, 'provider': reader.provider, 'labels_digest': digest(inputs), 'model': reader.model,
                 'calls': [*previous_calls, *calls][-5:]}
         if fields is not None:
             hint['fields'] = fields

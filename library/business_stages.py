@@ -210,6 +210,9 @@ class BusinessStages:
                 due = client.cooldown_deadline() if cooldowns and client is not None else now
                 if budget_exhausted:
                     due = max(due, datetime.now(timezone.utc) + timedelta(seconds=30))
+                    for event in other_events:
+                        if event.get('reason') == 'Request budget exhausted' and event.get('retry_at'):
+                            due = max(due, datetime.fromtimestamp(event['retry_at'], timezone.utc))
                     if self.providers.admission is not None:
                         timestamp = self.providers.admission.next_due()
                         if timestamp != float('inf'):

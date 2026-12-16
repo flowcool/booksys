@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from library.evidence_stage import advance_batch, collect, execute, obligation, revision, waiting_for_evidence
-from library.file_evidence import VisionReader, normalize_reply, printed_evidence
+from library.evidence_stage import advance_batch, claim, collect, execute, obligation, revision, waiting_for_evidence
+from library.file_evidence import VisionReader, image_digest, label_hint_queries, normalize_reply, printed_evidence
 from library.file_pages import BARCODE_METHOD
 from library.mistral_batch import Batch, FILL_SECONDS, JOB_SECONDS, POLL_SECONDS
 from library.primitives import empty
@@ -19,6 +19,42 @@ from postgres_fixture import create_catalog
 
 
 class FileEvidenceTests(unittest.TestCase):
+    @patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'gemini-fixture',
+                              'GEMINI_API_KEY_FILE': '', 'BOOKSYS_GEMINI_MODEL': '',
+                              'MISTRAL_API_KEY': 'mistral-fixture'})
+    def test_selected_gemini_reads_pages_and_label_hints(self):
+        image_fields = {'series': 'Taka Takata', 'title': 'Le Caméléoscaphe', 'authors': ['Vicq'],
+                        'publisher': None, 'volume_number': None, 'isbn_visible': [],
+                        'confidence': .95, 'page_role': 'cover'}
+        label_fields = {'series': 'Taka Takata', 'title': None, 'author': None, 'number': '3',
+                        'content_type': 'album'}
+        reply = Mock(status=200)
+        reply.__enter__ = Mock(return_value=reply)
+        reply.__exit__ = Mock(return_value=False)
+        reply.read.side_effect = [
+            json.dumps({'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(fields)}]}}],
+                        'usageMetadata': {'promptTokenCount': 20, 'candidatesTokenCount': 9, 'totalTokenCount': 29}}).encode()
+            for fields in (image_fields, label_fields)
+        ]
+        with (tempfile.TemporaryDirectory() as folder, patch('library.file_evidence.build_opener') as opener,
+              patch('library.file_evidence.time.sleep')):
+            opener.return_value.open.return_value = reply
+            root = Path(folder)
+            asset = {}
+            self.assertEqual(VisionReader(root).read(b'fixture'), (image_fields, [
+                {'status': 200, 'prompt_tokens': 20, 'completion_tokens': 9, 'total_tokens': 29}]))
+            self.assertEqual(label_hint_queries(asset, ['Taka Takata 3'], root), ['Taka Takata', 'Taka Takata 3'])
+            self.assertEqual(label_hint_queries(asset, ['Taka Takata 3'], root), ['Taka Takata', 'Taka Takata 3'])
+        self.assertEqual(asset['label_hint']['provider'], 'gemini')
+        image_request, label_request = [call.args[0] for call in opener.return_value.open.call_args_list]
+        for request in (image_request, label_request):
+            self.assertEqual(request.full_url,
+                             'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent')
+            self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-fixture')
+        self.assertEqual(json.loads(image_request.data)['contents'][0]['parts'][1]['inlineData'],
+                         {'mimeType': 'image/jpeg', 'data': 'Zml4dHVyZQ=='})
+        self.assertIn('Taka Takata 3', json.loads(label_request.data)['contents'][0]['parts'][0]['text'])
+
     def test_reader_keeps_valid_fields_and_repairs_only_publisher_lists(self):
         sent = []
 
@@ -50,6 +86,21 @@ class FileEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             reader = VisionReader(Path(folder), key='', transport=fail)
             self.assertEqual(reader.read(b'fixture image'), (None, []))
+
+    @patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'fixture',
+                              'GEMINI_API_KEY_FILE': '', 'MISTRAL_API_KEY': 'mistral-fixture'})
+    def test_gemini_quota_wait_is_shared_by_page_and_label_readers(self):
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('library.file_evidence.time.time', return_value=1000),
+              patch('library.file_evidence.request') as mistral,
+              patch('library.file_evidence.gemini_request', return_value=(429, {})) as gemini):
+            root = Path(folder)
+            self.assertEqual(VisionReader(root).read(b'fixture'), (None, [{'status': 429, 'retry_at': 1300}]))
+            asset = {}
+            self.assertEqual(label_hint_queries(asset, ['Taka Takata 3'], root), [])
+            self.assertEqual(asset['label_hint']['calls'], [{'status': 429, 'retry_at': 1300}])
+        gemini.assert_called_once()
+        mistral.assert_not_called()
 
     @patch.dict('os.environ', {'BOOKSYS_WORK_STAGES': 'evidence'})
     def test_metadata_can_start_after_reader_unavailability_or_grace(self):
@@ -110,6 +161,7 @@ class EvidenceStageTests(unittest.TestCase):
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         self.assets = {}
         self.catalog = Mock(directory=self.root)
+        self.catalog.backend.return_value.directory = self.root
         self.catalog.working_set.side_effect = lambda *args, **kwargs: {
             'assets': deepcopy(self.assets), 'origins': {'origin': {'availability': 'validated'}},
         }
@@ -131,6 +183,70 @@ class EvidenceStageTests(unittest.TestCase):
             'barcode': {'asset_sha256': key, 'codes': [], 'method': BARCODE_METHOD,
                         'scanned_at': instant(self.now - timedelta(days=0 if arrival else 1))},
         }
+
+    def test_gemini_backfill_reuses_mistral_pages_without_touching_its_batch(self):
+        complete_key, partial_key, pending_key = (letter * 64 for letter in 'abc')
+        for key in (complete_key, partial_key, pending_key):
+            self.add_asset(key)
+        mistral_revision = {key: revision(key) for key in (complete_key, partial_key)}
+        first_page = {'page': 1, 'member': '1.jpg', 'image_sha256': image_digest(partial_key.encode()),
+                      'fields': json.loads(self.reply()['choices'][0]['message']['content'])}
+        self.assets[complete_key]['file_evidence'] = {
+            'revision': mistral_revision[complete_key], 'model': 'mistral-medium-2604', 'status': 'ready',
+        }
+        self.assets[partial_key]['file_evidence'] = {
+            'revision': mistral_revision[partial_key], 'model': 'mistral-medium-2604',
+            'status': 'provider_unavailable', 'readings': [first_page],
+        }
+        self.two_pages.add(partial_key)
+        batch_path = self.root / 'mistral-batch.json'
+        batch_path.write_text(json.dumps({'phase': 'submitted', 'members': {pending_key: {}},
+                                          'model': 'mistral-medium-2604', 'next_at': 0}))
+        saved = batch_path.read_bytes()
+        work = Mock()
+        with (patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'fixture',
+                                        'GEMINI_API_KEY_FILE': '', 'BOOKSYS_GEMINI_MODEL': ''}),
+              patch('library.file_evidence.gemini_request', side_effect=[(200, self.reply('Page 2'))]) as gemini):
+            self.assertIsNone(obligation(self.assets[complete_key], complete_key, self.now))
+            claim(self.catalog.backend(), work, 'worker', self.now)
+            self.assertEqual(work.claim.call_args.kwargs['batch_members'], [pending_key])
+            due = obligation(self.assets[partial_key], partial_key, self.now)
+            task = Task(due.key, due.stage, partial_key, due.input_revision, due.method,
+                        instant(self.now), instant(self.now))
+            result = execute(self.catalog, self.root, task, self.now)
+        gemini.assert_called_once()
+        self.batch.assert_not_called()
+        self.sync.assert_not_called()
+        self.assertEqual(batch_path.read_bytes(), saved)
+        evidence = result.prepared['assets'][partial_key]['file_evidence']
+        self.assertEqual([(page['page'], page['provider']) for page in evidence['readings']],
+                         [(1, 'mistral'), (2, 'gemini')])
+        self.assertEqual(evidence['status'], 'ready')
+
+    def test_metadata_defers_until_gemini_quota_reopens(self):
+        from library.business_stages import BusinessStages
+        from library.metadata import Providers
+
+        key = 'a' * 64
+        self.add_asset(key)
+        self.use_store()
+        providers = Providers(self.root / 'cache', fetch=lambda url: (200, ''), interval=0)
+        stages = BusinessStages(self.catalog, self.root, self.root, providers)
+        now = datetime.now(timezone.utc)
+        retry_at = int(now.timestamp()) + 300
+        with (patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'fixture',
+                                        'GEMINI_API_KEY_FILE': '', 'BOOKSYS_SERIES_IDENTIFIED': '1'}),
+              patch('library.file_evidence.time.time', return_value=retry_at - 300),
+              patch('library.file_evidence.gemini_request', return_value=(429, {})) as gemini):
+            stages.discover(self.tasks, now=now, keys=[key])
+            actor = WorkActor(self.catalog.backend(), self.work, 'metadata',
+                              lambda task, stamp: stages.execute(task, now=stamp))
+            self.assertEqual(actor.step(now=now), 'defer')
+            self.assertEqual(actor.step(now=now + timedelta(seconds=120)), 'idle')
+        gemini.assert_called_once()
+        self.sync.assert_not_called()
+        hint = self.catalog.get('assets', key)['label_hint']
+        self.assertEqual(hint['calls'], [{'status': 429, 'retry_at': retry_at}])
 
     def render(self, operation, path, payload, dest):
         if operation != 'printed_pages':
