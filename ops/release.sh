@@ -19,9 +19,10 @@ if [[ $# == 2 && "$2" == --dry-run ]]; then
   cat <<PLAN
 Release plan for $repo $tag
 1. Fetch origin/main. Verify HEAD is its ancestor and $tag is absent locally and remotely.
-2. Create the stable GitHub release for $tag at the fetched origin/main commit.
-3. Find the release.yml run for the exact tag and commit. Watch it with gh run watch --exit-status.
-4. Use the GHCR login in REGISTRY_AUTH_FILE to check the private image digests and their version and revision.
+2. Verify GitHub package visibility and authenticated access to the private registry.
+3. Create the stable GitHub release for $tag at the fetched origin/main commit.
+4. Find the release.yml run for the exact tag and commit. Watch it with gh run watch --exit-status.
+5. Check image digests, visibility, version and revision with the GHCR login in REGISTRY_AUTH_FILE.
 PLAN
   exit 0
 fi
@@ -53,6 +54,7 @@ else
   [[ $? == 2 ]] || fail "Cannot verify remote tag absence: $tag"
 fi
 
+python3 "$(dirname "$0")/release_images.py" preflight
 printf 'Publishing %s at %s\n' "$tag" "$revision"
 gh release create "$tag" --repo "$repo" --target "$revision" --generate-notes ||
   fail "Release creation failed or its result is uncertain. Inspect $tag before any retry."
