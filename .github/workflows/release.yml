@@ -97,7 +97,7 @@ jobs:
         run: bash ops/validate_image.sh "$IMAGE" "$RUNNER_TEMP/candidate/image.oci.tar" "$REVISION" "$RUNNER_TEMP/candidate"
       - name: Retain small validation reports
         if: ${{ always() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-proof-${{ matrix.image }}-${{ github.run_attempt }}
           path: |
@@ -131,7 +131,7 @@ jobs:
           python3 ops/release_images.py publish "$IMAGE" "$RUNNER_TEMP/candidate/image.oci.tar" \
             "$RUNNER_TEMP/candidate/identity.json" "$RUNNER_TEMP/preflight/release.json" > "$RUNNER_TEMP/digest"
       - name: Save the verified digest for tagging and retries
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-digest-${{ matrix.image }}
           path: ${{ runner.temp }}/digest
