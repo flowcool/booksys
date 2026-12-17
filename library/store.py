@@ -25,6 +25,7 @@ from library.codec import decode, encode
 from library.postgres import Database, DeadlineConnection, guards
 from library.operational_fields import entity_columns, entity_record
 from library.reader_identity import READY_SQL, install as install_reader_identity, require_complete
+from library.reader_reference_index import DEFAULT_IN_USE_SQL, schema as reader_reference_schema
 
 
 from library.stage_model import Change as Change, PreparedResult as PreparedResult, SourceProgress as SourceProgress
@@ -123,6 +124,7 @@ def schema(db: DeadlineConnection) -> None:
         for column in QUERY_COLUMNS:
             db.execute(f'CREATE INDEX {table}_{column} ON {table}({column},id)')
     destination_schema(db)
+    reader_reference_schema(db)
     for name, (source, target) in RELATIONS.items():
         db.execute(f'CREATE TABLE {name} (source TEXT COLLATE \"C\" NOT NULL REFERENCES {source}(id) '
                    'DEFERRABLE INITIALLY DEFERRED, target TEXT COLLATE \"C\" NOT NULL '
@@ -407,10 +409,7 @@ class Store:
     def default_in_use(self, key: str) -> bool:
         with self._database.connection() as db:
             self.verify(db)
-            return db.execute("""
-                SELECT 1 FROM assets WHERE payload::jsonb #>> '{record,reader_selection,duplicate_of}'=%s
-                LIMIT 1
-                """, (key,)).fetchone() is not None
+            return db.execute(DEFAULT_IN_USE_SQL, (key,)).fetchone() is not None
 
     def scan(self, kind: str, *, after: str = '', limit: int = 100,
              filters: dict[str, Any] | None = None) -> list[tuple[str, dict[str, Any]]]:
