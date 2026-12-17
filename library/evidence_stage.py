@@ -340,6 +340,12 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
                 return execute_batch(catalog, reception, state, pending, reader, scratch, now, batch)
     if pending is None or pending.input_revision != task.input_revision:
         return StepResult()
+    if not accepted_identity(asset) and not has_barcode_isbn(current_barcode(asset, task.entity)):
+        retry_at = reader.quota_retry_at()
+        if retry_at is not None:
+            return StepResult('defer', due_at=datetime.fromtimestamp(retry_at, timezone.utc),
+                              diagnostic={'reason': 'provider_unavailable', 'http_status': 429,
+                                          'retry_at': retry_at, 'message': 'Waiting for Gemini quota'})
     diagnostic: dict[str, Any] = {}
     barcode, result = read_asset(catalog, reception, state, pending, reader, scratch, diagnostic=diagnostic)
     retry_at = diagnostic.get('retry_at')
