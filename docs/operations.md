@@ -270,6 +270,26 @@ If the install fails, its transaction rolls back; do not activate the new reader
 For application rollback, restore the preceding image through normal activation
 and retain this additive function/index. No historical conversion is required.
 
+## Reader-reference lookup index
+
+Before deploying the first release with indexed reader-reference checks, stop
+the Booksys application writers and keep PostgreSQL running. From the
+candidate worker image, run:
+
+```sh
+python -m library.reader_reference_index --dsn-file <private-migration-dsn> --schema booksys
+```
+
+The command builds a partial index from the retained asset records and
+refreshes planner statistics. It can run again safely. Fresh catalogues create
+the index at initialization. If installation fails, keep the preceding
+release and restore the service state. If the application rolls back later,
+retain the additive index.
+
+After deployment, preview each approved pair with the reader-selection command
+and compare its journal and paths with the reviewed preview. Stop on any
+failure or difference. See [Reader copy selection](reader-selection.md).
+
 
 ## Library funnel
 
