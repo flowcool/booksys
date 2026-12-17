@@ -51,9 +51,38 @@ class FileEvidenceTests(unittest.TestCase):
             self.assertEqual(request.full_url,
                              'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent')
             self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-fixture')
+            config = json.loads(request.data)['generationConfig']
+            self.assertNotIn('temperature', config)
+            self.assertEqual(config['maxOutputTokens'], 2048)
         self.assertEqual(json.loads(image_request.data)['contents'][0]['parts'][1]['inlineData'],
                          {'mimeType': 'image/jpeg', 'data': 'Zml4dHVyZQ=='})
         self.assertIn('Taka Takata 3', json.loads(label_request.data)['contents'][0]['parts'][0]['text'])
+
+    @patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'fixture',
+                              'GEMINI_API_KEY_FILE': ''})
+    def test_gemini_truncation_retries_but_safety_is_terminal(self):
+        def reply(reason, fields=None):
+            candidate = {'finishReason': reason}
+            if fields is not None:
+                candidate['content'] = {'parts': [{'text': json.dumps(fields)}]}
+            return 200, json.dumps({'candidates': [candidate]}).encode()
+
+        fields = {'series': 'Asterix', 'title': None, 'author': None, 'number': None,
+                  'content_type': 'album'}
+        with (tempfile.TemporaryDirectory() as folder, patch('library.file_evidence.time.sleep'),
+              patch('library.file_evidence.read_response', side_effect=[
+                  reply('MAX_TOKENS', fields), reply('STOP', fields), reply('SAFETY', fields),
+              ]) as transport):
+            root = Path(folder)
+            asset = {}
+            self.assertEqual(label_hint_queries(asset, ['Album'], root), [])
+            self.assertFalse(asset['label_hint'].get('final'))
+            self.assertEqual(label_hint_queries(asset, ['Album'], root), ['Asterix'])
+            blocked = {}
+            self.assertEqual(label_hint_queries(blocked, ['Blocked album'], root), [])
+            self.assertTrue(blocked['label_hint']['final'])
+            self.assertEqual(label_hint_queries(blocked, ['Blocked album'], root), [])
+            self.assertEqual(transport.call_count, 3)
 
     def test_reader_keeps_valid_fields_and_repairs_only_publisher_lists(self):
         sent = []
@@ -222,6 +251,29 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual([(page['page'], page['provider']) for page in evidence['readings']],
                          [(1, 'mistral'), (2, 'gemini')])
         self.assertEqual(evidence['status'], 'ready')
+
+    @patch.dict('os.environ', {'BOOKSYS_IDENTIFICATION_PROVIDER': 'gemini', 'GEMINI_API_KEY': 'fixture',
+                              'GEMINI_API_KEY_FILE': ''})
+    def test_evidence_defers_without_decoding_during_gemini_quota_wait(self):
+        key = 'a' * 64
+        self.add_asset(key, arrival=True)
+        del self.assets[key]['barcode']
+        retry_at = int(self.now.timestamp()) + 300
+        (self.root / 'gemini-clock').write_text(f'{self.now.timestamp()}\n{retry_at}')
+        due = obligation(self.assets[key], key, self.now)
+        task = Task(due.key, due.stage, key, due.input_revision, due.method,
+                    instant(self.now), instant(self.now))
+        with (patch('library.file_evidence.time.time', return_value=self.now.timestamp()),
+              patch('library.evidence_stage.scan_barcodes') as barcode,
+              patch('library.evidence_stage.run') as printed_pages,
+              patch('library.file_evidence.gemini_request') as transport):
+            result = execute(self.catalog, self.root, task, self.now)
+        barcode.assert_not_called()
+        printed_pages.assert_not_called()
+        transport.assert_not_called()
+        self.assertEqual(result.outcome, 'defer')
+        self.assertEqual(result.due_at, self.now + timedelta(seconds=300))
+        self.assertIsNone(result.prepared)
 
     def test_metadata_defers_until_gemini_quota_reopens(self):
         from library.business_stages import BusinessStages

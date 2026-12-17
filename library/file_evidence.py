@@ -161,7 +161,7 @@ def gemini_request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, An
     body = {
         'contents': [{'parts': parts}],
         'generationConfig': {
-            'temperature': payload['temperature'], 'maxOutputTokens': payload['max_tokens'],
+            'maxOutputTokens': 2048,
             'responseMimeType': 'application/json',
             'responseJsonSchema': {'type': 'object', 'properties': properties, 'required': sorted(properties)},
         },
@@ -178,14 +178,17 @@ def gemini_request(payload: dict[str, Any], key: str) -> tuple[int, dict[str, An
         tokens = {'prompt_tokens': usage.get('promptTokenCount'),
                   'completion_tokens': usage.get('candidatesTokenCount'), 'total_tokens': usage.get('totalTokenCount')}
     choices = []
+    truncated = False
     try:
         candidate = reply['candidates'][0]
-        if candidate['finishReason'] == 'STOP':
+        finish_reason = candidate['finishReason']
+        truncated = status == 200 and finish_reason == 'MAX_TOKENS'
+        if finish_reason == 'STOP':
             text = ''.join(part.get('text', '') for part in candidate['content']['parts'] if not part.get('thought'))
             choices.append({'finish_reason': 'stop', 'message': {'content': text}})
     except (AttributeError, IndexError, KeyError, TypeError):
         pass
-    return status, {'choices': choices, 'usage': tokens}
+    return status, {'choices': choices, 'usage': tokens, 'truncated': truncated}
 
 
 def vision_payload(image: bytes) -> dict[str, Any]:
@@ -242,6 +245,24 @@ class VisionReader:
         self.model = model or configured_model(self.provider)
         self.before_request = before_request
 
+    @staticmethod
+    def _active_quota_retry_at(timestamps: list[str]) -> int | None:
+        if len(timestamps) == 2:
+            retry_at = int(timestamps[1])
+            if retry_at > time.time():
+                return retry_at
+        return None
+
+    def quota_retry_at(self) -> int | None:
+        if self.provider != 'gemini' or not self.key:
+            return None
+        with lock(self.state / 'gemini-reader.lock'):
+            clock = self.state / 'gemini-clock'
+            try:
+                return self._active_quota_retry_at(clock.read_text().splitlines())
+            except FileNotFoundError:
+                return None
+
     def read(self, image: bytes) -> tuple[dict[str, Any] | None, list[dict[str, int]]]:
         if not self.key:
             return None, []
@@ -265,10 +286,8 @@ class VisionReader:
             clock.seek(0)
             timestamps = clock.read().splitlines()
             last_end = float(timestamps[0]) if timestamps else 0
-            if self.provider == 'gemini' and len(timestamps) == 2:
-                retry_at = int(timestamps[1])
-                if retry_at > time.time():
-                    return None, [{'status': 429, 'retry_at': retry_at}]
+            if self.provider == 'gemini' and (retry_at := self._active_quota_retry_at(timestamps)) is not None:
+                return None, [{'status': 429, 'retry_at': retry_at}]
             for attempt in range(attempts):
                 time.sleep(max(0, last_end + (3.05 if attempt == 0 else 10) - time.time()))
                 from library.locking import effect_guard
@@ -286,6 +305,8 @@ class VisionReader:
                 status, reply = self.transport(payload, self.key)
                 last_end = time.time()
                 call = call_usage(status, reply)
+                if self.provider == 'gemini' and reply.get('truncated'):
+                    call['truncated'] = True
                 clock.seek(0)
                 clock.truncate()
                 clock.write(str(last_end))
@@ -344,7 +365,7 @@ def label_hint_queries(asset: dict[str, Any], labels: list[str], directory: Path
                 'calls': [*previous_calls, *calls][-5:]}
         if fields is not None:
             hint['fields'] = fields
-        elif not _retryable(calls[-1].get('status', 0)):
+        elif not calls[-1].get('truncated') and not _retryable(calls[-1]['status']):
             hint['fields'], hint['final'] = None, True
         asset['label_hint'] = hint
     fields = hint.get('fields') or {}

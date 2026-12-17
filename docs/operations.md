@@ -121,11 +121,15 @@ provider work for five minutes after HTTP 429. Mistral keeps its batch path for
 backfill. Both providers reuse completed evidence and valid label hints after a
 switch. Both keep the existing identity checks.
 
-Let any submitted Mistral batch finish before switching. If a batch is still
-open, Gemini leaves its members on hold while it handles other work. Restore
-`mistral` and its key to reconcile those members. Stop discovery, evidence and
-metadata before changing the setting. Recreate them with the same provider
-setting. Restore the previous setting and key to switch back.
+Keep the Mistral evidence worker running until it reconciles every saved batch
+member. A finished job at Mistral only means the provider has produced results.
+Booksys still has to record those results and clear its local list of members.
+Before switching to Gemini, confirm that `mistral-batch.json` in the evidence
+state directory is absent or has an empty `members` object. Stop discovery,
+evidence and metadata before changing the setting. Check the batch file again
+after the workers stop. If members remain, resume Mistral with its key and let
+it reconcile them. Recreate the three workers with the same provider setting.
+Restore the previous setting and key to switch back.
 
 Series identification and its copy moves require
 `BOOKSYS_SERIES_IDENTIFIED=1` on metadata. Leave it unset to keep the series

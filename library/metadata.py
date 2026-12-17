@@ -506,6 +506,9 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
             if 'retry_at' in call:
                 providers.events.append({'dependency': 'gemini', 'status': 'unavailable', 'http_status': 429,
                                          'reason': 'Request budget exhausted', 'retry_at': call['retry_at']})
+            elif call.get('truncated'):
+                providers.events.append({'dependency': 'gemini', 'status': 'unavailable',
+                                         'reason': 'Gemini output truncated'})
         if queries:
             enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
             content_screen.check_catalogue(asset, origins, ())
