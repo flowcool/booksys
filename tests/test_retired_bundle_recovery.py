@@ -1,4 +1,5 @@
 """Recover a released bundle through offline discovery and its normal workers."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,7 +37,7 @@ class RetiredBundleRecoveryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            reception, _, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
+            reception, source_file, captured, journal, queue = inputs(root, [('valid.cbz', comic())])
             catalog = create_catalog(self, root / 'state')
             database = catalog.backend()._database
             WorkItems.upgrade(database)
@@ -97,12 +98,68 @@ class RetiredBundleRecoveryTests(unittest.TestCase):
                 runtime.native.discover_intake(runtime.tasks, now=at)
                 self.assertIsNone(work.claim('intake', 'unchanged-snapshot', now=at))
 
-                with patch('library.stage_runtime.time', SimpleNamespace(monotonic=lambda: runtime._done_at + 301)):
-                    runtime.discover_business(now=at)
-                copies = runtime.actor('copies')
-                self.addCleanup(copies.work.close)
-                desired = projection(catalog.working_set('admit', {'assets': [key]}), key)
-                self.assertEqual(copies.step(now=at), 'done')
-                admission = catalog.get('assets', key)['admission']
-                self.assertEqual((admission['status'], admission['signature']), ('classified', desired['signature']))
-                self.assertTrue((root / 'library' / desired['target'] / 'book.cbz').is_file())
+                from library.reader_inputs import fingerprint, sha256
+                from library.relocation import matches_retained
+
+                original = list(fingerprint(source_file))
+                relocated = [original[0] + 1, original[1] + 1, *original[2:4], original[4] + 1]
+                remounted = [relocated[0] + 1, *relocated[1:]]
+                receipt = root / 'relocation.json'
+                receipt.write_text(json.dumps({'schema': 1, 'files': {str(source_file): {
+                    'original': original, 'relocated': relocated, 'sha256': sha256(source_file)}}}))
+                receipt.chmod(0o400)
+
+                def after_remount(path):
+                    return tuple(remounted) if path == source_file else fingerprint(path)
+
+                state = catalog.working_set('admit', {'assets': [key]})
+                from library.bundle_worker import POLICY as BUNDLE_POLICY
+                from library.intake import GENERIC_ARCHIVE_POLICY, decoder_readiness
+                from library.readers import READER_POLICY
+
+                parent = state['origins'][parent_id]
+                parent.pop('bundle')
+                parent.update(availability='rejected', fingerprint=relocated,
+                              reason='Bundle source changed since extraction intent',
+                              bundle_engine_policy=digest({'bundle': BUNDLE_POLICY, 'reader': READER_POLICY,
+                                  'decoder_readiness': decoder_readiness(), 'generic_archive': GENERIC_ARCHIVE_POLICY}))
+                state['origins'][child_id]['availability'] = 'package_missing'
+                catalog.save(state, expected=state['revision'])
+
+                with patch('library.intake.fingerprint', after_remount), \
+                        patch('library.bundles.fingerprint', after_remount), \
+                        patch('library.relocation.fingerprint', after_remount), \
+                        patch.dict('os.environ', BOOKSYS_RELOCATION_RECEIPT=str(receipt),
+                                   BOOKSYS_REPLAY_RETIRED_INTAKE=''):
+                    self.assertFalse(matches_retained(source_file, original, sha256(source_file)))
+                    self.assertFalse(matches_retained(source_file, original, '0' * 64, allow_remount=True))
+                    # The prior worker finished this exact revision without restoring the child.
+                    revision, _ = intake_revision(reception, [{**package, 'retirement': 'retired'}],
+                                                  SOURCE, retired_recovery=True)
+                    work.add('intake', source_key, input_rev=revision, method=METHODS['intake'], now=at)
+                    prior = work.claim('intake', 'pre-remount-fix', now=at)
+                    self.assertIsNotNone(prior)
+                    work.done(prior, now=at)
+                    with patch.dict('os.environ', BOOKSYS_REPLAY_RETIRED_INTAKE='source-' + '0' * 64):
+                        runtime.native.discover_intake(runtime.tasks, now=at)
+                        self.assertIsNone(work.claim('intake', 'unrelated-replay', now=at))
+                    with patch.dict('os.environ', BOOKSYS_REPLAY_RETIRED_INTAKE=source_key):
+                        runtime.native.discover_intake(runtime.tasks, now=at)
+                        self.assertEqual(intake.step(now=at), 'done')
+                        self.assertEqual(catalog.get('origins', parent_id)['availability'], 'bundle')
+                        self.assertEqual(catalog.get('origins', child_id)['availability'], 'validated')
+                        runtime.native.discover_intake(runtime.tasks, now=at)
+                        self.assertIsNone(work.claim('intake', 'replay-already-completed', now=at))
+                    runtime.native.discover_intake(runtime.tasks, now=at)
+                    self.assertIsNone(work.claim('intake', 'replay-option-removed', now=at))
+
+                    with patch('library.stage_runtime.time',
+                               SimpleNamespace(monotonic=lambda: runtime._done_at + 301)):
+                        runtime.discover_business(now=at)
+                    copies = runtime.actor('copies')
+                    self.addCleanup(copies.work.close)
+                    desired = projection(catalog.working_set('admit', {'assets': [key]}), key)
+                    self.assertEqual(copies.step(now=at), 'done')
+                    admission = catalog.get('assets', key)['admission']
+                    self.assertEqual((admission['status'], admission['signature']), ('classified', desired['signature']))
+                    self.assertTrue((root / 'library' / desired['target'] / 'book.cbz').is_file())

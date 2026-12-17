@@ -246,7 +246,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
             queue: list[dict[str, Any]], *, stable_seconds: float = 2,
             incremental: bool = False, source_only: str | None = None,
             prepared: list[PreparedResult] | None = None, media_directory: Path | None=None,
-            retirements: dict[str, Any] | None = None) -> dict[str, Any]:
+            retirements: dict[str, Any] | None = None, replay_retired: bool = False) -> dict[str, Any]:
     # The caller obtains immutable snapshots without holding a collector lock.
     # Parsing and hashing happen before the short catalogue compare-and-save.
     from retirement_history import intake_packages
@@ -334,8 +334,10 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                     origin['availability'] = 'package_missing'
             continue
         from library.multipart import receive_parts
+        replay_bundle = replay_retired and package.get('retirement') == 'retired'
         receive_parts(state, media_directory or store.directory, root, source, package, captured['items'][source],
-            stable_seconds, save=save, detached=media_directory is not None, load_asset=load_asset)
+            stable_seconds, save=save, detached=media_directory is not None, load_asset=load_asset,
+            replay_bundle=replay_bundle)
         for item in package.get('links', []):
             if is_multipart(item['name']):
                 continue
@@ -417,7 +419,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                         from library.bundles import receive_bundle
                         bundle_due = retry_at(previous, bundle=True)
                         retry_bundle = bundle_due is not None and bundle_due <= time.time()
-                        if (incremental and not previous.get('bundle') and same_attempt and
+                        if (incremental and not replay_bundle and not previous.get('bundle') and same_attempt and
                                 previous.get('availability') in ('rejected', 'pending') and not retry_bundle):
                             state['origins'][oid] = {**previous, **size_fields, 'observed_at': origin['observed_at']}
                             continue

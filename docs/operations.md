@@ -238,6 +238,17 @@ For the identification yield, divide `identified_assets` by
 positive. Read `webtoon_assets`, `webtoon_review_assets` and `webtoon_copies`
 separately.
 
+## Replay retired intake
+
+After you verify the retained archive proofs, set
+`BOOKSYS_REPLAY_RETIRED_INTAKE` on discovery to the space-separated
+`source-<sha256>` task IDs. Use only the IDs in the recovery plan.
+Discovery uses the current retired package and schedules one replay for each
+eligible task. It does not replay sources outside the list.
+
+Check that each selected intake task completed with the replay method. Check
+the recovered child and copy records before you remove the setting.
+
 ## Copy-journal lookup index
 
 Before activating the indexed copy-journal reader on an existing authority,

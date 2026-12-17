@@ -9,7 +9,7 @@ from library.multipart_model import is_multipart as is_multipart, select_parts a
 def receive_parts(state: dict[str, Any], directory: Any, root: Any, source: str,
                   package: dict[str, Any], hint: dict[str, Any],
                   stable_seconds: float, *, save: Callable[[], None], detached: bool = False,
-                  load_asset: Callable[[str], None] | None = None) -> None:
+                  load_asset: Callable[[str], None] | None = None, replay_bundle: bool = False) -> None:
     from pathlib import Path
     from library.reception import reception_path
     from library.bundles import receive_bundle
@@ -55,7 +55,7 @@ def receive_parts(state: dict[str, Any], directory: Any, root: Any, source: str,
                          and all(same_file_identity(old.get('fingerprint'), new['fingerprint'])
                                  and old == {**new, 'fingerprint': old['fingerprint']}
                                  for old, new in zip(previous_parts, records)))
-            if unchanged and previous.get('availability') == 'rejected':
+            if unchanged and previous.get('availability') == 'rejected' and not replay_bundle:
                 state['origins'][oid] = {**previous, 'observed_at': now()}
                 continue
             origin['multipart_policy'] = policy
