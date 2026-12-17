@@ -1,6 +1,8 @@
 """One retained collection, routing or retirement step; native downloads stay in pyLoad."""
 from __future__ import annotations
 
+import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +28,7 @@ from library.operational_state import CollectorState,RuntimeObservation,Operatio
 
 _EXTERNAL_SCAN_AT = 0.0
 EXTERNAL_POLICY_REOPEN_BATCH = 100
+_RETIRED_INTAKE_REPLAY_METHOD = METHODS['intake'] + '-retired-replay-v1'
 
 
 class NativeStages:
@@ -38,6 +41,9 @@ class NativeStages:
     def discover_intake(self, tasks: StageTasks, *, now: datetime) -> int:
         if self.snapshots is None:
             raise LibraryError('Intake requires validated queue snapshots')
+        replay_tasks = set(os.environ.get('BOOKSYS_REPLAY_RETIRED_INTAKE', '').split())
+        if any(not re.fullmatch(r'source-[a-f0-9]{64}', task) for task in replay_tasks):
+            raise LibraryError('Retired intake replay requires exact source task IDs')
         from library.intake import EXTERNAL_ROOT, decoder_readiness, external_origins
         from library.readers import READER_POLICY
 
@@ -72,7 +78,10 @@ class NativeStages:
                             for pid, p in packages.items())
             revision, matches_previous = intake_revision(self.reception, list(packages.values()), source,
                                                          retired_recovery=recovered)
-            tasks.discover(Obligation('intake', 'source-' + digest(source), revision, METHODS['intake']),
+            task_id = 'source-' + digest(source)
+            replay = task_id in replay_tasks and any(p.get('retirement') == 'retired' for p in packages.values())
+            method = _RETIRED_INTAKE_REPLAY_METHOD if replay else METHODS['intake']
+            tasks.discover(Obligation('intake', task_id, revision, method, replay=replay),
                            now=now, matches_previous=matches_previous)
             count += 1
         # Discover at most one hundred source obligations per pass and save the continuation cursor.
@@ -192,7 +201,8 @@ class NativeStages:
             from library.store import PreparedResult
             intake_results: list[PreparedResult]=[]
             state = receive(self.catalog, self.reception, captured, monitor, queue,
-                    source_only=source, incremental=True, prepared=intake_results, retirements=retirements)
+                    source_only=source, incremental=True, prepared=intake_results, retirements=retirements,
+                    replay_retired=task.method == _RETIRED_INTAKE_REPLAY_METHOD)
             from booksys_core.diagnostics import emit, opaque, diagnostic_fields
             import hashlib
             # Reuse the committed scoped intake result. No diagnostic-only I/O.

@@ -66,6 +66,10 @@ def matches_retained(path: Path, expected: list[int], checksum: str | None = Non
             raise LibraryError('Invalid relocation receipt')
         _cache = signature, value['files']
     record = _cache[1].get(str(path.absolute()))
-    return bool(record and record['original'] == expected and record['relocated'] == actual
+    if not record or record['original'] != expected:
+        return False
+    target = record['relocated']
+    return bool((target == actual or (allow_remount and checksum is not None
+                                     and same_file_identity(target, actual)))
                 and (checksum is None or record['sha256'] == checksum)
                 and sha256(path) == record['sha256'] and list(fingerprint(path)) == actual)
