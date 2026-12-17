@@ -110,7 +110,7 @@ jobs:
           fi
           tar -C "$RUNNER_TEMP/bdnex" -cf - . | age -r "$RECIPIENT" -o "$RUNNER_TEMP/booksys-bdnex.tar.age"
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: booksys-bdnex-${{ steps.release.outputs.version }}
           path: ${{ runner.temp }}/booksys-bdnex.tar.age
