@@ -458,7 +458,7 @@ class ReadingPublisher:
             raise LibraryLockBusy('Reading publication is paused for relocation')
         self.guard()
 
-    def records(self) -> dict[str, Record]:
+    def records(self, *, cache: JournalCache | None = None) -> dict[str, Record]:
         if not self.private.exists() and not self.private.is_symlink():
             return {}
         self.directory(self.private)
@@ -466,7 +466,7 @@ class ReadingPublisher:
             return {}
         self.check_file(self.journal)
         return read_journal(self.journal, MAX_READING_JOURNAL_BYTES,
-                            'Invalid reading publication journal', self._validate_records)
+                            'Invalid reading publication journal', self._validate_records, cache)
 
     @staticmethod
     def _validate_records(value: object) -> dict[str, Record]:

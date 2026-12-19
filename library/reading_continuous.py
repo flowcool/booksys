@@ -4,22 +4,27 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+from time import monotonic
+from typing import TypeVar, cast
 
 import psycopg
 
 from library.catalog import Catalog
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
+from library.postgres import DeadlineConnection
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, ReadingFamilyUnconfirmed,
+                             Candidate, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPilot, ReadingPublisher, ReadingSelectionPending,
                              configured, reservation, reservation_status,
                              select_candidate)
+from library.reading_journal import JournalCache
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
+from library.versioned import cached_in
 from library.work_actor import WorkActor, WorkBlock
 from library.work_items import Item, WorkItems
 
@@ -33,9 +38,30 @@ OUTSIDE_CUTOFF = 'Admission precedes the continuous reading cutoff'
 PAGE = 64
 RECENT = timedelta(minutes=5)
 POLL_SECONDS = 30
+FULL_CHECK_SECONDS = 300
 STEP_SECONDS = 120
 RETIRE_SECONDS = 900
 RETIRE_METHOD = 'reading-retire-v1'
+AdmissionInputs = dict[str, tuple[str, str, str | None, bool | None]]
+Value = TypeVar('Value')
+
+
+def changed_keys(previous: dict[str, Value], current: dict[str, Value]) -> set[str]:
+    if previous is current:
+        return set()
+    return {key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key)}
+
+
+def changed_reservations(previous: dict[str, Record], current: dict[str, Record]) -> set[str]:
+    return {records[key]['asset'] for key in changed_keys(previous, current)
+            for records in (previous, current) if key in records}
+
+
+def admission_inputs(db: DeadlineConnection) -> AdmissionInputs:
+    return {asset: (operation, status, phase, valid) for asset, operation, status, phase, valid in db.execute("""
+        SELECT p.asset, p.operation, p.status, o.phase, o.ownership_valid
+        FROM asset_admission p LEFT JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+        """)}
 
 
 def service(catalog: Catalog, library: Path, reception: Path | None = None) -> ReadingPilot | ReadingContinuous:
@@ -83,11 +109,78 @@ class ReadingContinuous:
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
         self.retirement_after = ''
+        self.journal_cache: JournalCache = {}
+        self.records: dict[str, Record] = {}
+        self.retirement_records: dict[str, Record] = {}
+        self.admissions: AdmissionInputs = {}
+        self.retirement_admissions: AdmissionInputs = {}
+        self.metadata_pending: set[str] = set()
+        self.queued_reading: set[tuple[str, str, str]] = set()
+        self.catalogue_revision: int | None = None
+        self.policy = (self.method, self.cutoff, self.backfill)
+        self.pending: set[str] = set()
+        self.retirement_pending: set[str] = set()
+        self.full_at = self.retirement_full_at = 0.0
+        self.policy_sweep = False
 
     def close(self) -> None:
         self.work.close()
         if self.retirement_work is not None:
             self.retirement_work.close()
+
+    def current_admissions(self, db: DeadlineConnection) -> AdmissionInputs:
+        return cast(AdmissionInputs, cached_in(self.store._database, db, 'reading-admission-inputs',
+                                               ('asset_admission', 'copy_operations'), admission_inputs,
+                                               detached=False))
+
+    def discover_changed(self, now: datetime, records: dict[str, Record]) -> None:
+        with self.store._database.connection() as db:
+            admissions = self.current_admissions(db)
+            # Neither assets nor work_items has a change trigger. Asset saves advance the
+            # catalogue revision. Metadata's active membership drives holds. Queued
+            # reading work can also arrive with an earlier method that needs discovery.
+            row = db.execute("""
+                SELECT global_revision,
+                    ARRAY(SELECT item FROM work_items WHERE stage='metadata'
+                          AND state IN ('ready','waiting')
+                          UNION ALL SELECT item FROM work_items WHERE stage='metadata' AND state='claimed'),
+                    ARRAY(SELECT ARRAY[item, input_rev, method] FROM work_items
+                          WHERE stage='reading' AND state IN ('ready','waiting'))
+                FROM meta WHERE singleton=1
+                """).fetchone()
+            if row is None:
+                raise LibraryError('Missing reading catalogue revision')
+            revision, metadata, queued = row
+            metadata = set(metadata)
+            queued = {tuple(item) for item in queued}
+            changed = set()
+            if self.catalogue_revision is not None and revision != self.catalogue_revision:
+                changed = {row[0] for row in db.execute('SELECT id FROM assets WHERE revision > %s',
+                                                       (self.catalogue_revision,))}
+
+        stamp = monotonic()
+        policy = (self.method, self.cutoff, self.backfill)
+        if self.catalogue_revision is not None:
+            self.pending.update(changed_keys(self.admissions, admissions))
+            self.pending.update(changed_reservations(self.records, records))
+            self.pending.update(changed)
+            self.pending.update(self.metadata_pending ^ metadata)
+            if policy != self.policy:
+                self.after = ''
+                self.full_at = stamp
+                self.policy_sweep = True
+        self.pending.update(item for item, _, _ in queued - self.queued_reading)
+        priority = sorted(self.pending)[:PAGE]
+        full = stamp >= self.full_at
+        if full or priority:
+            self.discover(now, records, priority=priority, full=full)
+        self.pending.difference_update(priority)
+        if full:
+            self.policy_sweep = self.policy_sweep and bool(self.after)
+            self.full_at = stamp + (POLL_SECONDS if self.policy_sweep else FULL_CHECK_SECONDS)
+        self.records, self.admissions, self.policy = records, admissions, policy
+        self.catalogue_revision, self.metadata_pending = revision, metadata
+        self.queued_reading = queued
 
     def retire_step(self) -> None:
         if self.retirement_work is None or self.retirement_actor is None:
@@ -96,11 +189,24 @@ class ReadingContinuous:
         try:
             if self.gate(now):
                 return
-            # The journal has no dependency on the current reader-facing file. Bounded replay
-            # closes the window between publication and inserting a retirement obligation.
-            published = sorted(row['asset'] for row in self.publisher.records().values()
-                               if not row['pending'] and row['asset'] > self.retirement_after)
-            assets = published[:PAGE]
+            records = self.publisher.records(cache=self.journal_cache)
+            with self.store._database.connection() as db:
+                admissions = self.current_admissions(db)
+            if self.retirement_full_at:
+                self.retirement_pending.update(changed_reservations(self.retirement_records, records))
+                self.retirement_pending.update(changed_keys(self.retirement_admissions, admissions))
+            stamp = monotonic()
+            full = stamp >= self.retirement_full_at
+            priority = sorted(self.retirement_pending)[:PAGE]
+            page: list[str] = []
+            assets: list[str] = []
+            if full or priority:
+                published = {row['asset'] for row in records.values() if not row['pending']}
+                assets = sorted(published.intersection(priority))
+                if full:
+                    # Bounded replay closes the gap between a receipt and its retirement obligation.
+                    page = sorted(asset for asset in published if asset > self.retirement_after)[:PAGE]
+                    assets = sorted(set(assets).union(page))
             if assets:
                 with self.store._database.connection(write=True) as db:
                     rows = db.execute("""
@@ -115,7 +221,11 @@ class ReadingContinuous:
                     for asset, operation in rows:
                         self.retirement_work.add_in(db, 'reading-retire', asset, input_rev=operation,
                                                     method=RETIRE_METHOD, now=now)
-            self.retirement_after = assets[-1] if len(assets) == PAGE else ''
+            if full:
+                self.retirement_after = page[-1] if len(page) == PAGE else ''
+                self.retirement_full_at = stamp + FULL_CHECK_SECONDS
+            self.retirement_pending.difference_update(priority)
+            self.retirement_records, self.retirement_admissions = records, admissions
             self.retirement_actor.step(now=now)
         except psycopg.Error as exc:
             raise LibraryError('Reading retirement queue storage unavailable') from exc
@@ -140,30 +250,33 @@ class ReadingContinuous:
             raise LibraryError('Unexpected reading retirement result')
         return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
 
-    def discover(self, now: datetime) -> None:
+    def discover(self, now: datetime, records: dict[str, Record] | None = None, *,
+                 priority: list[str] | None = None, full: bool = True) -> None:
         from library.content_screen import REASON
 
         # Page small, indexed admission pointers before joining detailed operation journals.
         # Revisit metadata and family holds even when the admission operation has not changed.
         # Reopen v4 terminal failures only when the alternate-copy decision was missing.
-        reserved_assets = {record['asset'] for record in self.publisher.records().values()}
+        records = self.publisher.records() if records is None else records
+        reserved_assets = {record['asset'] for record in records.values()}
         with self.store._database.connection(write=True) as db:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
                     SELECT asset FROM (
-                        (SELECT asset FROM asset_admission WHERE asset > %(after)s ORDER BY asset LIMIT %(page)s)
+                        (SELECT asset FROM asset_admission WHERE %(full)s AND asset > %(after)s
+                         ORDER BY asset LIMIT %(page)s)
                         UNION
                         (SELECT item AS asset FROM work_items
-                         WHERE stage='reading' AND item > %(after)s
+                         WHERE %(full)s AND stage='reading' AND item > %(after)s
                            AND ((state='blocked' AND wait_reason=%(selection_wait)s)
                                 OR (state='failed' AND last_error LIKE %(selection_error)s))
                          ORDER BY item LIMIT %(page)s)
                     ) AS pending ORDER BY asset LIMIT %(page)s
                 ), recent AS MATERIALIZED (
-                    SELECT item FROM work_items WHERE stage='copies' AND completed_at >= %(recent)s
+                    SELECT item FROM work_items WHERE %(full)s AND stage='copies' AND completed_at >= %(recent)s
                     ORDER BY completed_at DESC, item LIMIT %(page)s
                 ), inputs AS (
-                    SELECT asset FROM page UNION SELECT item FROM recent
+                    SELECT asset FROM page UNION SELECT item FROM recent UNION SELECT unnest(%(priority)s::text[])
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN a.disposition='exclude'
@@ -233,6 +346,7 @@ class ReadingContinuous:
                     ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
+                      'priority': priority or [], 'full': full,
                       'screen_reason': REASON,
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
@@ -253,8 +367,9 @@ class ReadingContinuous:
                                   or (state == 'blocked' and wait_reason == METADATA_WAIT)):
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
-        page = [asset for asset, in_page, *_ in rows if in_page]
-        self.after = page[-1] if len(page) == PAGE else ''
+        if full:
+            page = [asset for asset, in_page, *_ in rows if in_page]
+            self.after = page[-1] if len(page) == PAGE else ''
 
     def gate(self, now: datetime) -> str:
         try:
@@ -274,18 +389,22 @@ class ReadingContinuous:
         return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous,
                                wait_for_stage='metadata')
 
-    def publication_gate(self, now: datetime) -> str:
+    def publication_view(self, now: datetime) -> tuple[str, dict[str, Record]]:
         if self.publisher.paused:
-            return 'processing_lock_busy'
+            return 'processing_lock_busy', {}
         if reason := self.gate(now):
-            return reason
+            return reason, {}
         try:
-            self.publisher.locations()
+            records = self.publisher.records(cache=self.journal_cache)
+            self.publisher.locations(records, cache=self.journal_cache)
         except LibraryLockBusy:
-            return 'processing_lock_busy'
+            return 'processing_lock_busy', {}
         except (LibraryError, OSError):
-            return 'nas_unavailable'
-        return ''
+            return 'nas_unavailable', {}
+        return '', records
+
+    def publication_gate(self, now: datetime) -> str:
+        return self.publication_view(now)[0]
 
     def publish(self, task: Task, now: datetime) -> StepResult | WorkBlock:
         try:
@@ -339,8 +458,10 @@ class ReadingContinuous:
     def step(self) -> str:
         now = datetime.now(timezone.utc)
         try:
-            if not self.publication_gate(now):
-                self.discover(now)
-            return self.actor.step(now=now)
+            closed, records = self.publication_view(now)
+            if not closed:
+                self.discover_changed(now, records)
+            # The indexed claim checks due times and expired leases even without input changes.
+            return self.actor.step(now=now, gate_result=closed)
         except psycopg.Error as exc:
             raise LibraryError('Reading queue storage unavailable') from exc
