@@ -247,30 +247,11 @@ The manifest limit is 4096 lines. The single-comic reader applies its
 technical validation. To return to archive-only operation, stop submitting
 lists and retain the files, receipts and existing tasks.
 
-## Look up and review webtoon series
+## Retained webtoon series references
 
-Use the state directory shared by the selected instance's workers. Pass each
-confirmed index title as one argument. The lookup reuses each stored decision.
-It sends the title to MangaUpdates and reads the accepted series record for
-credits. Requests run in sequence with at least one second between starts and
-up to three attempts per request. On provider failure, rerun the command later
-to continue after the titles already saved.
-
-```sh
-python -m library.mangaupdates --state-dir "$BOOKSYS_STATE_DIR" lookup 'Index title' 'Another title'
-python -m library.mangaupdates --state-dir "$BOOKSYS_STATE_DIR" review
-python -m library.mangaupdates --state-dir "$BOOKSYS_STATE_DIR" review 'Index title'
-python -m library.mangaupdates --state-dir "$BOOKSYS_STATE_DIR" accept 'Index title' 123 --by "$USER"
-python -m library.mangaupdates --state-dir "$BOOKSYS_STATE_DIR" reject 'Another title' 456 --by "$USER"
-```
-
-Use a candidate's `mu_id` from the review output. Acceptance can read the
-candidate's series record for credits. Rejection leaves the candidates available
-for later review. Keep `webtoon-series.yaml` with the Booksys state backups.
-
-The copy worker applies accepted references to ComicInfo on its next discovery
-pass. It uses the same journal and recovery procedure as other managed copies.
-Use the library funnel to inspect unresolved and admitted assets.
+Keep `webtoon-series.yaml` with the Booksys state backups. The copy worker applies
+accepted references to ComicInfo during discovery. It preserves the Telegram
+provenance and uses the managed copy journal for recovery.
 
 ## Replay retired intake
 
