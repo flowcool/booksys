@@ -565,73 +565,6 @@ class ReadingPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'exclusive ownership'):
             self.publisher.publish(self.candidate(), 'bd/Old series/Old series v01 - The first.cbz')
 
-    def test_pilot_skips_known_asset_and_publishes_following_entry(self) -> None:
-        import json
-        from dataclasses import replace
-        from types import SimpleNamespace
-        from typing import cast
-        from unittest.mock import patch
-
-        from library.catalog import Catalog
-        from library.reading import ReadingPilot, select_candidate
-
-        first = self.candidate()
-        first_path = 'bd/Old series/Old series v01 - The first.cbz'
-        self.publisher.publish(first, first_path)
-        gone = self.root / first_path
-        gone.unlink()
-        gone.parent.rmdir()
-
-        new_source = self.root.parent / 'next.cbz'
-        data = b'next issue'
-        new_source.write_bytes(data)
-        second = replace(first, asset='b' * 64, sha256=hashlib.sha256(data).hexdigest(),
-                         source=new_source, series='Another series', title='Another')
-        second_path = 'bd/Another series/Another series v01 - Another.cbz'
-        plan = self.root.parent / 'pilot.json'
-        plan.write_text(json.dumps({'schema': 1, 'entries': [
-            {'asset': book.asset, 'sha256': book.sha256, 'target': path}
-            for book, path in ((first, first_path), (second, second_path))
-        ]}))
-        catalog = cast(Catalog, SimpleNamespace(directory=self.root.parent))
-        def select(*args, **kwargs):
-            return second if args[2] == second.asset else select_candidate(*args, **kwargs)
-
-        with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
-              patch('library.reading.configured', return_value=self.publisher),
-              patch('library.reading.select_candidate', side_effect=select)):
-            pilot = ReadingPilot(catalog, self.root.parent)
-            self.assertIsNone(pilot.step())
-            self.assertFalse(gone.parent.exists())
-            self.assertEqual(pilot.step(), second.asset)
-            self.assertEqual((self.root / second_path).read_bytes(), data)
-            self.assertIsNone(pilot.step())
-            self.assertFalse(gone.parent.exists())
-
-    def test_pilot_rejects_an_unapproved_file_hash_without_writing(self) -> None:
-        import json
-        from types import SimpleNamespace
-        from typing import cast
-        from unittest.mock import patch
-
-        from library.catalog import Catalog
-        from library.reading import ReadingPilot
-
-        book = self.candidate()
-        expected_target = 'bd/Old series/Old series v01 - The first.cbz'
-        plan = self.root.parent / 'pilot.json'
-        plan.write_text(json.dumps({'schema': 1, 'entries': [
-            {'asset': book.asset, 'sha256': 'b' * 64, 'target': expected_target}
-        ]}))
-        catalog = cast(Catalog, SimpleNamespace(directory=self.root.parent))
-        with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
-              patch('library.reading.configured', return_value=self.publisher),
-              patch('library.reading.select_candidate', return_value=book)):
-            pilot = ReadingPilot(catalog, self.root.parent)
-            with self.assertRaisesRegex(LibraryError, 'approved CBZ hash'):
-                pilot.step()
-        self.assertEqual(list(self.root.iterdir()), [])
-
     def test_damaged_journal_blocks_reading_without_replacing_files(self) -> None:
         book = self.candidate()
         target = 'bd/Old series/Old series v01 - The first.cbz'
@@ -1596,11 +1529,10 @@ class ContinuousReadingTests(unittest.TestCase):
 class IntegralReadingTests(unittest.TestCase):
     def test_exact_integral_uses_its_own_stable_path_beside_numbered_issues(self) -> None:
         from dataclasses import replace
-        import json
         from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
-        from library.reading import ReadingPilot, candidate
+        from library.reading import candidate
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -1636,20 +1568,7 @@ class IntegralReadingTests(unittest.TestCase):
         publisher.publish(numbered, 'bd/Old series/Old series v05 - Numbered.cbz')
         target = 'bd/Old series/Old series Intégrale 05 - Complete.cbz'
         self.assertEqual(publisher.target(book), target)
-        plan = base / 'list.json'
-        entry = {'asset': book.asset, 'sha256': book.sha256, 'target': target}
-        duplicate = {'asset': 'f' * 64, 'sha256': 'c' * 64,
-                     'target': 'bd/Old series/Old series Intégrale 06.cbz'}
-        plan.write_text(json.dumps({'schema': 1, 'entries': [entry, duplicate]}))
-        with (patch.dict('os.environ', {'BOOKSYS_READING_ALLOWLIST': str(plan)}),
-              patch('library.reading.configured', return_value=publisher)):
-            pilot = ReadingPilot(catalog, library)
-            with self.assertRaisesRegex(LibraryError, 'multiple integrals'):
-                pilot.step()
-            self.assertFalse((reading / target).exists())
-            plan.write_text(json.dumps({'schema': 1, 'entries': [entry]}))
-            self.assertEqual(pilot.step(), asset_id)
-            self.assertIsNone(pilot.step())
+        self.assertEqual(publisher.publish(book, None), 'published')
         self.assertEqual((reading / target).read_bytes(), book.source.read_bytes())
         self.assertEqual((reading / 'bd/Old series/Old series v05 - Numbered.cbz').read_bytes(), contents)
 

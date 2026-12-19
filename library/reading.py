@@ -13,7 +13,6 @@ import shutil
 import stat
 from typing import Any, Literal, TypedDict, cast
 
-from booksys_core.diagnostics import emit
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
 from library import content_screen
@@ -123,35 +122,6 @@ def target_path(relative: str) -> Path:
 def target_series(path: Path) -> tuple[str, str]:
     return path.parts[0], normalized(path.parts[1], 'series')
 
-
-def allowlist(path: Path) -> list[Entry]:
-    try:
-        with path.open('rb') as stream:
-            raw = stream.read(65537)
-        data = json.loads(raw) if len(raw) <= 65536 else None
-    except (ValueError, RecursionError) as exc:
-        raise LibraryError('Invalid reading allowlist JSON') from exc
-    if (not isinstance(data, dict) or set(data) != {'schema', 'entries'}
-            or type(data['schema']) is not int or data['schema'] != 1
-            or not isinstance(data['entries'], list) or len(data['entries']) > MAX_PILOT):
-        raise LibraryError('Invalid reading allowlist')
-    entries = data['entries']
-    integral_series: set[tuple[str, str]] = set()
-    for entry in entries:
-        if (not isinstance(entry, dict) or set(entry) != {'asset', 'sha256', 'target'}
-                or not all(isinstance(value, str) for value in entry.values())
-                or not HASH.fullmatch(entry['asset']) or not HASH.fullmatch(entry['sha256'])):
-            raise LibraryError('Invalid reading allowlist entry')
-        path = target_path(entry['target'])
-        if re.search(r'(?:^| )Intégrale(?: |$)', path.stem):
-            series = target_series(path)
-            if series in integral_series:
-                raise LibraryError('Reading allowlist contains multiple integrals for a series')
-            integral_series.add(series)
-    if len({entry['asset'] for entry in entries}) != len(entries) or len({
-            path_key(entry['target']) for entry in entries}) != len(entries):
-        raise LibraryError('Reading allowlist repeats an asset or target')
-    return entries
 
 
 @dataclass(frozen=True)
@@ -696,42 +666,6 @@ def configured(state: Path) -> ReadingPublisher | None:
     return ReadingPublisher(root, state, check_mount=lambda: require_reading_mount(root, source),
                             owner=int(uid), paused=pause == '1')
 
-
-class ReadingPilot:
-    """One bounded operation per worker turn, independently of admission."""
-    def __init__(self, catalog: Catalog, library: Path):
-        self.catalog, self.library = catalog, library
-        self.done: set[tuple[str, str, str]] = set()
-
-    def step(self) -> str | None:
-        publisher = configured(self.catalog.directory)
-        if publisher is None or publisher.paused:
-            return None
-        setting = os.environ.get('BOOKSYS_READING_ALLOWLIST')
-        if not setting:
-            raise LibraryError('Reading publication requires an exact allowlist')
-        entries = [(entry['asset'], entry['sha256'], entry['target'])
-                   for entry in allowlist(Path(setting))]
-        self.done.intersection_update(entries)
-        stamp = next((entry for entry in entries if entry not in self.done), None)
-        if stamp is None:
-            return None
-        publisher.guard()
-        asset_id, expected_hash, target = stamp
-        records = publisher.records()
-        selected = select_candidate(self.catalog, self.library, asset_id, records, allow_integrals=True,
-                                    locations=publisher.locations(records), legacy_keys=publisher.legacy_keys(records))
-        if isinstance(selected, Candidate):
-            if selected.sha256 != expected_hash:
-                raise LibraryError('Reading source differs from the approved CBZ hash')
-            status = publisher.publish(selected, target)
-        else:
-            status = reservation_status(selected)
-        self.done.add(stamp)
-        if status == 'uncertain':
-            emit(service='library', stage='local', queue='reading', code='degraded',
-                 detail=PUBLICATION_DETAILS[status], refs=[{'kind': 'asset', 'id': asset_id}])
-        return asset_id if status == 'published' else None
 
 
 def main() -> None:

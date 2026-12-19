@@ -51,62 +51,28 @@ During a rolling policy change, pause old intake workers before discovery
 uses the new policy. Check `work_items.state` for queue progress. Use the
 origin's `availability`, `reader_policy` and `reason` to confirm validation.
 
-## Optional reading pilot
+## Continuous reading publication
 
-The `copies` worker can publish an exact list of committed, classified CBZ
-files to a separate reader-facing root. It copies the validated CBZ bytes and
-retains the original admission. The worker checks one allowlist item per turn,
-with a 30-second delay between reading attempts. A reading failure leaves the
-regular copies queue active.
+The `copies` worker publishes committed, classified CBZ files to a separate
+reader-facing root. It retains the private admission and the publication receipt.
+A reading failure leaves the regular copies queue active.
 
-Set these variables on `copies` for the pilot:
+Set these variables on `copies`:
 
 - `BOOKSYS_READING_ROOT` selects an existing dedicated writable NFS bind.
-- `BOOKSYS_READING_NFS_SOURCE` pins the exact NFS source visible in the
-  container's mount table. Qualify the exact path (including any subdirectory)
-  before enabling the pilot.
-- `BOOKSYS_NAS_WRITER_UID` identifies the writer reported by that NFS export.
+  Omit it to disable publication.
+- `BOOKSYS_READING_NFS_SOURCE` pins the exact NFS source visible in the mount table.
+- `BOOKSYS_NAS_WRITER_UID` identifies the writer reported by the NFS export.
   The root and its output directories must deny group and other writes.
-- `BOOKSYS_READING_ALLOWLIST` names a read-only JSON file. Use schema `1`
-  with an `entries` array of at most 50 objects. Each object has `asset`
-  (asset SHA-256), `sha256` (committed CBZ SHA-256) and `target` (exact relative
-  path, such as `bd/Buck Danny/T57 - Opération Vektor.cbz`). An empty array
-  schedules no write.
+- `BOOKSYS_READING_SINCE` sets the cutoff as an explicit UTC date and time,
+  for example `2026-12-04T12:00:00Z`.
 
 Use `python -m library.reading --state <state> --library <admission-root> <asset> ...`
 for a read-only preview. With no reading configuration it proposes fresh paths.
 With the qualified reading bind configured it includes retained paths.
-Check candidate lines for issue, family, source and hash, then approve and pin
-the exact entries. The publisher checks the file hash as it stages a copy.
-Missing family, ambiguous issue and duplicate selections are withheld. An
-existing unmanaged destination requires operator reconciliation.
+Use `--include-integrals` to preview an integral. Keep `.booksys/` with the
+reading root as part of storage recovery. It holds the publication receipts.
 
-Reading files live under `bd/<series>/`, `manga/<series>/` and
-`comics/<series>/`. The output can be mounted read-only for a reader.
-Keep `.booksys/` with the reading root as part of storage recovery. It holds
-the publication journal and staging files outside the scanned library roots.
-The journal keeps the asset, issue and path after the first publication.
-Later admissions for the same recorded asset or issue skip publication.
-
-Omit `BOOKSYS_READING_ROOT` to disable publication. Keep the existing admission
-and original-media mounts. This pilot processes only approved entries.
-
-A reviewed exact list can include one identified integral per series.
-Preview with `--include-integrals`. The current CBZ and its admission must
-verify. A validated original name must carry a `#INT` or `#INTnnn` marker.
-A conflicting numbered original, conflicting integral ordinals or an
-unresolved alternate copy holds the integral for review. The file is copied
-whole as `Intégrale [ordinal] [- title].cbz`, beside numbered issues.
-The integral has its own retained identity and path. A second integral for
-the same series requires review. Continuous publication remains limited to
-numbered issues.
-
-## Continuous reading publication
-
-After the pilot is settled, keep the same reading bind, NFS source and writer
-UID on `copies`. Remove `BOOKSYS_READING_ALLOWLIST` and set
-`BOOKSYS_READING_SINCE` to an explicit UTC date and time, for example
-`2026-12-04T12:00:00Z`. The two modes are mutually exclusive.
 Set the cutoff no earlier than activation of the worker version that records
 `committed_at` on admission journals. The cutoff applies to the terminal
 admission transaction time. An operation that started before the cutoff and

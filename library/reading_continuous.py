@@ -18,7 +18,7 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
                              Candidate, Record, ReadingFamilyUnconfirmed,
-                             ReadingPeriodicalConflict, ReadingPilot, ReadingPublisher, ReadingSelectionPending,
+                             ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_journal import JournalCache
@@ -64,12 +64,10 @@ def admission_inputs(db: DeadlineConnection) -> AdmissionInputs:
         """)}
 
 
-def service(catalog: Catalog, library: Path, reception: Path | None = None) -> ReadingPilot | ReadingContinuous:
+def service(catalog: Catalog, library: Path, reception: Path | None = None) -> ReadingContinuous:
     since = os.environ.get('BOOKSYS_READING_SINCE')
     if since is None:
-        return ReadingPilot(catalog, library)
-    if os.environ.get('BOOKSYS_READING_ALLOWLIST'):
-        raise LibraryError('Choose a reading cutoff or a pilot allowlist')
+        raise LibraryError('Reading publication requires BOOKSYS_READING_SINCE')
     publisher = configured(catalog.directory)
     if publisher is None:
         raise LibraryError('Reading cutoff requires a reading root')

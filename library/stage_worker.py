@@ -198,9 +198,8 @@ def main() -> None:
             actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
             notify('READY=1')
             next_check: dict[str, float] = {}
-            from library.reading import ReadingPilot
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
-            reading: ReadingPilot | ReadingContinuous | None = None
+            reading: ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
             reading_pass_seconds = 120
             if reading_enabled:
@@ -220,15 +219,7 @@ def main() -> None:
                                 if reading is None:
                                     reading = reading_service(runtime.catalog, args.root/'library', args.reception)
                                 result = reading.step()
-                            if isinstance(reading, ReadingContinuous):
-                                processed = result in ('done', 'retry', 'blocked')
-                            else:
-                                # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
-                                processed = False
-                                if result:
-                                    emit(service=service, stage='diagnostics', queue='copies', code='completed',
-                                         detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
-                            if not processed:
+                            if result not in ('done', 'retry', 'blocked'):
                                 reading_at = time.monotonic() + POLL_SECONDS
                                 break
                     except (LibraryError, OSError) as exc:
