@@ -280,26 +280,29 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
             raise CollectionError('BOOKSYS_RECOVER_CAPTURED requires exact source digests')
         pending = journal.get('pending_submissions', {})
         parts = urlsplit(category)
+        saved_recovery = set(cursor.get('recovery', [])) if cursor else set()
         recovery: set[str] = set()
-        for source in cursor.get('recovery', []) if cursor else records:
+        for source in records if not cursor or approved else saved_recovery:
             if journal['submissions'].get(source, {}).get('status') == 'queued':
                 continue
             record = records.get(source, {})
             ownership = pending.get(source, {})
+            refusal = ownership.get('refusal', {})
             source_parts = urlsplit(source)
-            legacy_approved = (not ownership and bool(approved)
-                               and source_parts.scheme == parts.scheme
-                               and source_parts.netloc == parts.netloc
-                               and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
-                               and digest(source) in approved)
-            if ((ownership.get('category') == category or legacy_approved)
+            approved_here = (bool(approved)
+                             and source_parts.scheme == parts.scheme
+                             and source_parts.netloc == parts.netloc
+                             and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
+                             and digest(source) in approved)
+            if cursor and source not in saved_recovery and (not approved_here or refusal):
+                continue
+            if ((ownership.get('category') == category or not ownership and approved_here)
                     and '*' in record.get('complete_hosters', [])
                     and not record.get('pending_downloads')
                     and record.get('downloads')
                     and all(row.get('urls') for row in record['downloads'].values())):
                 # A deferred pass may have recorded failures before yielding
                 # without a new category checkpoint. Retry those next cycle.
-                refusal = ownership.get('refusal', {})
                 if not refusal.get('at') or refusal['at'] <= (prior or {}).get('last_cycle', ''):
                     recovery.add(source)
         counts: dict[str, Any] = {'pages': 0, 'queued': 0, 'skipped': 0}
@@ -386,7 +389,10 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                         reserve(0)
                         source = items[0]
                         submission = journal['submissions'].get(source, {})
-                        if submission.get('status') == 'queued':
+                        ownership = pending.get(source, {})
+                        if (submission.get('status') == 'queued'
+                                or cursor and source not in saved_recovery
+                                and ownership.get('category') == category and ownership.get('refusal')):
                             counts['skipped'] += 1
                         else:
                             record = records.get(source)
