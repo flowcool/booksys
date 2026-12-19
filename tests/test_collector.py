@@ -149,6 +149,27 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(journal['submissions'][FIRST]['status'], 'queued')
         self.assertEqual((calls.count('add_package'), calls.count('move_package')), (1, 1))
 
+    def test_native_budget_denial_before_create_leaves_no_uncertain_intent(self):
+        from booksys_core.downloader import Pyload
+        from booksys_core.network_admission import BudgetWait
+
+        source = 'https://catalogue.example/comics/1-synthetic'
+        record = {'title': 'Synthetic', 'complete_hosters': ['*'],
+                  'downloads': {'row': {'hoster': 'mirror', 'urls': ['https://files.example/file']}}}
+        journal = {'submissions': {}}
+        admission = Mock()
+        admission.debit.side_effect = [None, None, BudgetWait(60)]
+        client = Pyload('http://127.0.0.1:8000', 'fixture', admission=admission)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example'), \
+                patch('booksys_core.downloader.CollectorState') as state, \
+                patch.object(client, '_call', return_value=[]) as transport:
+            with self.assertRaises(BudgetWait):
+                client.submit(source, record, journal, Path(folder) / 'monitor.yaml')
+            self.assertEqual([call.args[0] for call in transport.call_args_list], ['get_queue', 'get_collector'])
+            self.assertNotIn(source, journal['submissions'])
+            state.assert_not_called()
+
     def test_native_api_error_response_is_a_certain_refusal(self):
         import io
         from booksys_core.downloader import Pyload
@@ -321,7 +342,7 @@ class CollectorTests(unittest.TestCase):
         store.monitor.side_effect = lambda: journal
         store.captured.side_effect = lambda: {'items': records}
         store.category.side_effect = lambda source, value: journal['categories'].__setitem__(source, value.copy())
-        store.capture.side_effect = lambda source, value: records.__setitem__(source, value.copy())
+        store.capture.side_effect = lambda source, value, **kw: records.__setitem__(source, value.copy())
         submitted = []
         downloader = Mock()
         downloader.call.return_value = {'pause': False, 'download': True}
@@ -362,12 +383,13 @@ class CollectorTests(unittest.TestCase):
     def test_completed_captures_recover_outside_catalogue_with_durable_refusal(self):
         from booksys_core.collection import run_once
         from booksys_core.downloader import Pyload
+        from booksys_core.values import digest
 
         category = 'https://catalogue.example/comics/new'
         older = 'https://catalogue.example/comics/1-synthetic'
         refused = 'https://catalogue.example/comics/2-synthetic'
         current = 'https://catalogue.example/comics/3-synthetic'
-        unrelated = 'https://catalogue.example/other/4-synthetic'
+        unrelated = 'https://catalogue.example/comics/4-synthetic'
         packages = {}
         client = Pyload('http://127.0.0.1:8000', 'fixture')
 
@@ -390,9 +412,10 @@ class CollectorTests(unittest.TestCase):
             self.fail(method)
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example'), \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example',
+                           BOOKSYS_RECOVER_CAPTURED=digest(older)), \
                 patch('booksys_core.collection.ScheduledCalls'), \
-                patch('booksys_core.collection.catalogue', return_value=([current], None)), \
+                patch('booksys_core.collection.catalogue', side_effect=CollectionError('Catalogue unavailable')) as pages, \
                 patch('booksys_core.collection.CRAWL_PAGES', 1), \
                 patch.object(client, '_call', side_effect=native):
             directory = Path(folder)
@@ -401,32 +424,35 @@ class CollectorTests(unittest.TestCase):
             state.category(category, {'deep_page': 6})
             for source, host in ((older, 'files.example'), (refused, 'other.example'),
                                  (current, 'files.example'), (unrelated, 'files.example')):
+                filename = source.rsplit('/', 1)[-1]
                 state.capture(source, {'title': 'Synthetic', 'complete_hosters': ['*'],
-                                       'downloads': {'row': {'hoster': host,
-                                                             'urls': [f'https://{host}/{source.rsplit("/", 1)[-1]}']}}})
+                                       'downloads': {'row': {'hoster': host, 'urls': [f'https://{host}/{filename}']}}},
+                              category=category if source == refused else None)
             state.submission(current, {'status': 'queued', 'package_id': 99})
 
-            for _ in range(5):
-                result = run_once(directory, Mock(), client, category, max_items=1)
-                if not result.get('continued'):
-                    break
-            else:
-                self.fail('Recovery did not finish its bounded passes')
-
+            self.assertTrue(run_once(directory, Mock(), client, category, max_items=1)['continued'])
+            self.assertTrue(run_once(directory, Mock(), client, category, max_items=1)['continued'])
+            self.assertFalse(pages.called)
+            with self.assertRaisesRegex(CollectionError, 'Catalogue unavailable'):
+                run_once(directory, Mock(), client, category)
             journal = state.monitor()
             self.assertEqual(journal['submissions'][older]['status'], 'queued')
             self.assertNotIn(refused, journal['submissions'])
             self.assertNotIn(unrelated, journal['submissions'])
-            refusal = journal['categories'][category]['submission_refusals'][refused]
+            refusal = journal['pending_submissions'][refused]['refusal']
             self.assertEqual(refusal['reason'], 'submission_refused')
             self.assertIn('No complete captured set', refusal['message'])
             self.assertEqual(len(packages), 1)
 
-            with patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example,other.example'):
+            pages.side_effect = None
+            pages.return_value = ([current], None)
+            run_once(directory, Mock(), client, category)
+            with patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example,other.example',
+                            BOOKSYS_RECOVER_CAPTURED=''):
                 run_once(directory, Mock(), client, category)
             journal = state.monitor()
             self.assertEqual(journal['submissions'][refused]['status'], 'queued')
-            self.assertNotIn(refused, journal['categories'][category].get('submission_refusals', {}))
+            self.assertNotIn(refused, journal.get('pending_submissions', {}))
             self.assertEqual(len(packages), 2)
 
     def test_run_once_continues_after_package_folder_name_too_long(self):
