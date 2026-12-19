@@ -35,7 +35,8 @@ class BusinessStages:
             keys = [key for key, _ in backend.scan('assets', after=after, limit=limit)]
         references = None
         for key in keys:
-            state = self.catalog.working_set('identify', {'assets': [key]}, media=False)
+            # Discovery needs the decision closure. The executing stage prepares its own write snapshot.
+            state = backend.working_set('identify', {'assets': [key]}, media=False)
             if key not in state['assets']:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':

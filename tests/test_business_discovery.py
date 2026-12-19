@@ -1,12 +1,15 @@
 """Business discovery replay against isolated PostgreSQL."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 
+from library import content_screen
+from library.automatic import evidence_version
 from library.primitives import LibraryError, empty
+from library.stage_model import METHODS
 from library.stage_runtime import StageRuntime
 from tests.postgres_fixture import create_catalog
 
@@ -69,3 +72,62 @@ class BusinessDiscoveryTests(unittest.TestCase):
             db.execute("UPDATE meta SET authority_id='other'")
         with self.assertRaisesRegex(LibraryError, 'Catalogue authority or schema mismatch'):
             resumed.discover_business(now=self.now)
+
+    def test_discovery_emits_full_closure_decisions_without_preparing_writes(self):
+        state = empty()
+        past = self.now - timedelta(hours=1)
+        future = self.now + timedelta(hours=1)
+        for index in range(1, 8):
+            ident, origin = asset_key(index), f'origin-{index}'
+            record = {**asset(index), 'origins': [origin], 'pages': 3, 'status': 'validated',
+                      'cover': 'synthetic attachment', 'embedded': {'Title': f'Album {index}'}}
+            state['origins'][origin] = {
+                'pid': index, 'fid': index, 'source': 'https://example.invalid/source',
+                'path': f'album-{index}.cbz', 'sha256': ident,
+                'availability': 'validated' if index != 6 else 'package_missing',
+            }
+            state['assets'][ident] = record
+            if index in (1, 2):
+                record['stage_metadata'] = {
+                    'evidence': evidence_version(record), 'method': METHODS['metadata'],
+                    'outcome': 'retry', 'evaluation': f'retry-{index}',
+                    'next_at': (past if index == 1 else future).isoformat(),
+                }
+        state['assets'][asset_key(3)]['disposition'] = 'defer'
+        state['assets'][asset_key(4)].update(adult=True, printed={'pages': [{'text': 'Underage'}]})
+        content_screen.exclude(state['assets'][asset_key(5)])
+        catalog = create_catalog(self, self.root/'state', state)
+        runtime = self.runtime()
+        keys = [*state['assets'], asset_key(8)]  # A listed key can be absent at decision time.
+
+        def replay():
+            expected = []
+            for key in keys:
+                closure = catalog.working_set('identify', {'assets': [key]}, media=False)
+                if key in closure['assets']:
+                    expected.extend(runtime.business.obligations(closure, key, now=self.now,
+                                                                 providers=runtime.business.providers))
+            tasks = MagicMock()
+            with patch('library.conflicts.snapshot', side_effect=AssertionError('prepared a write snapshot')):
+                self.assertEqual(runtime.business.discover(tasks, now=self.now, keys=keys), len(expected))
+            emitted = [call.args[0] for call in tasks.discover.call_args_list]
+            self.assertEqual(emitted, expected)
+            self.assertTrue(all(call.kwargs == {'now': self.now} for call in tasks.discover.call_args_list))
+            return {(item.entity, item.stage): item for item in emitted}
+
+        with patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'evidence,metadata,copies'}):
+            before = replay()
+            self.assertEqual(before[asset_key(1), 'metadata'].due_at, past)
+            self.assertNotIn((asset_key(2), 'metadata'), before)
+            self.assertNotIn((asset_key(3), 'copies'), before)
+            self.assertTrue(before[asset_key(4), 'metadata'].input_revision.startswith(content_screen.METHOD + ':'))
+            self.assertNotIn((asset_key(4), 'copies'), before)
+            self.assertTrue(all(key not in (asset_key(5), asset_key(6)) for key, _ in before))
+
+            updated = catalog.read()
+            updated['assets'][asset_key(7)]['overrides'] = {'title': 'Revised synthetic title'}
+            catalog.save(updated, expected=updated['revision'])
+            with patch.dict(METHODS, {'evidence': 'changed-evidence-policy'}):
+                after = replay()
+            for item in ((asset_key(1), 'evidence'), (asset_key(7), 'copies')):
+                self.assertNotEqual(before[item].input_revision, after[item].input_revision)
