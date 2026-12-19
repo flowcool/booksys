@@ -30,4 +30,3 @@ class StartupCodeDigestTests(unittest.TestCase):
             atomic_yaml(manifest, value)
             manifest.chmod(0o400)
             self.assertEqual(read_manifest(root), value)
-            self.assertEqual(read_manifest(root, expected_code='current-image'), value)

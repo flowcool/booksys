@@ -116,7 +116,7 @@ class NativeStages:
         monitor = CollectorState(self.collector,database=self.catalog.backend()._database).monitor()
         entity = task.entity.split(':')[-1]
         entries = monitor['categories'] if entity.startswith('category-') else monitor['submissions']
-        prefix = 'category-' if entity.startswith('category-') else 'fiche-' if entity.startswith('fiche-') else 'source-'
+        prefix = 'category-' if entity.startswith('category-') else 'source-'
         sources = [source for source in entries if prefix + digest(source) == entity]
         if len(sources) != 1:
             raise LibraryError('Native source binding changed')
@@ -239,18 +239,9 @@ class NativeStages:
                               due_at=datetime.fromtimestamp(min(deadlines), timezone.utc) if deadlines else None,
                               diagnostic={'reason': 'recovery_wait'} if deadlines else {})
         if task.stage == 'collection':
-            from booksys_core.collection import run_once, run_fiche_once
-            if task.entity.split(':')[-1].startswith('category-'):
-                value = run_once(self.collector, self.browser, self.client, category=source,
-                                 completions=completions)
-            else:
-                import os
-                fiche_root = Path(os.environ.get('BOOKSYS_FICHE_ROOT', str(self.reception)))
-                value = run_fiche_once(self.collector, self.browser, self.client, fiche_root, source_only=source,completions=completions)
-                progress = CollectorState(self.collector,database=self.catalog.backend()._database).fiches()
-                if not completions and progress.get('items', {}).get(source, {}).get('status') != 'complete':
-                    return StepResult('retry', diagnostic={'reason': 'fiche_incomplete',
-                                                          'message': 'Fiche did not complete'})
+            from booksys_core.collection import run_once
+            value = run_once(self.collector, self.browser, self.client, category=source,
+                             completions=completions)
         else:
             state = self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False) if task.stage != 'routing' else {}
             attempt = (task.key, task.generation) if task.native_attempt is not None else None
@@ -279,7 +270,7 @@ class NativeStages:
                 from library.retirement import Retirement
                 from library.runtime import configured_scripts
                 value = Retirement(self.client, self.catalog, self.reception, self.collector/'monitor.yaml',
-                    self.collector/'state.yaml', scripts=configured_scripts(), concurrent=True).process(source, apply=True,completions=completions,task_attempt=attempt)
+                    self.collector/'state.yaml', scripts=configured_scripts()).process(source, completions=completions, task_attempt=attempt)
             else:
                 raise LibraryError('Not a native source stage')
         if (task.stage == 'retirement' and isinstance(value, dict)

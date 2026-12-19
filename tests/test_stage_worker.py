@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from library import stage_worker
 from library.primitives import LibraryError
-from library.reading import ReadingPilot
+from library.reading_continuous import ReadingContinuous
 from library.reading_continuous import ReadingContinuous
 
 
@@ -138,7 +138,7 @@ class ReadingCadenceTests(unittest.TestCase):
         self.assertEqual([c for c in calls if c[0] == 'reading'], [('reading', t, 'done') for t in range(100, 105)])
         self.assertEqual([c[2] for c in calls if c[0] == 'copies'], ['intake_pending', 'done', 'retry', 'done', 'done'])
 
-    def test_allowlist_pilot_keeps_one_entry_per_poll(self) -> None:
+    def test_idle_reading_retries_at_the_regular_poll_interval(self) -> None:
         now = 100
         stop = threading.Event()
         calls: list[tuple[str, int]] = []
@@ -148,7 +148,7 @@ class ReadingCadenceTests(unittest.TestCase):
             nonlocal now
             calls.append(('reading', now))
             now += 1
-            return 'a' * 64
+            return 'idle'
 
         def copies_step(**_: object) -> str:
             calls.append(('copies', now))
@@ -163,7 +163,7 @@ class ReadingCadenceTests(unittest.TestCase):
                 now += delay
 
         worker_stop = Mock(spec=threading.Event, is_set=stop.is_set, set=stop.set, wait=wait)
-        reading = Mock(spec=ReadingPilot)
+        reading = Mock(spec=ReadingContinuous)
         reading.step.side_effect = reading_step
         runtime = Mock()
         runtime.actor.return_value = Mock(queue='copies', step=copies_step)

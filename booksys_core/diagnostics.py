@@ -30,7 +30,7 @@ REASONS = frozenset(('none', 'unknown', 'browser_busy', 'remote_rate_limited', '
     'queue_snapshot_unavailable', 'native_package_unavailable', 'routing_prerequisites',
     'retirement_prerequisites', 'native_prerequisites_unavailable', 'reconciliation_required',
     'batch_pending', 'batch_unavailable', 'reader_unavailable', 'evidence_pending', 'intake_pending',
-    'step_failed', 'step_deferred', 'fiche_incomplete'))
+    'step_failed', 'step_deferred'))
 REF_KINDS = ('source', 'package', 'file', 'origin', 'asset', 'decision', 'operation', 'task')
 ERRORS = frozenset(('TimeoutError', 'OSError', 'ValueError', 'TypeError', 'KeyError', 'LibraryError',
                    'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired',

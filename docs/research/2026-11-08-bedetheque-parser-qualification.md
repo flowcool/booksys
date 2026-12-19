@@ -84,9 +84,9 @@ missing fields and unsupported layouts must remain visible. No Komga is installe
 
 Use the existing frozen environment without sync/install. Run
 `python -m unittest discover -s tests -p test_french_metadata.py -v` and typecheck
-`library/french_metadata.py library/french_source.py ops/qualify_french_metadata.py`.
+`library/french_metadata.py library/french_source.py`.
 
-Use `ops/qualify_french_metadata.py --cases
+For historical replay, use v0.2.88. Run `ops/qualify_french_metadata.py --cases
  tests/fixtures/french-metadata/qualification-cases.json --output <owned-proof-dir>
  --input-pack <frozen-metadata-inputs-v2.json>` with the retained cache copied into
 that owned proof directory. Without `--live`, a cache miss returns unavailable.

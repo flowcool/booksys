@@ -111,18 +111,6 @@ docker compose --env-file .env -f compose.stack.yaml ps
 docker compose --env-file .env -f compose.stack.yaml logs --since 10m discovery collection intake metadata copies routing
 ```
 
-[`ops/health.py`](ops/health.py) affiche l'âge de l'observation pyLoad,
-les travaux par étape, les motifs d'attente, les conteneurs et les erreurs récentes.
-Il lit l'état sans le modifier.
-Ses chemins de laboratoire, son filtre de noms de conteneurs et son groupe
-de contrôle sont encore fixes. Les adapter à l'installation avant usage.
-Le script ne propose pas encore d'option pour les sélectionner.
-Dans une copie adaptée et avec l'environnement Python installé :
-
-```bash
-uv run --no-sync python ops/health.py
-```
-
 Un processus actif ne prouve pas que les travaux progressent.
 Vérifier aussi la fraîcheur des observations, les motifs d'attente et les erreurs.
 
@@ -133,7 +121,6 @@ Vérifier aussi la fraîcheur des observations, les motifs d'attente et les erre
 | État technique local | PostgreSQL, configuration d'autorité, fichiers de travail et preuves. |
 | Réception sur NAS | Originaux écrits par pyLoad et montés en lecture seule dans l'application. |
 | Bibliothèque sur NAS | Copies CBZ gérées par Booksys. |
-| Répertoires de fiches et couvertures | Fichiers générés, séparés des originaux reçus. |
 | Pièces et entrées de lots | Fichiers conservés pour le traitement et la traçabilité. |
 
 Les variables `BOOKSYS_LOCAL_ROOT`, `BOOKSYS_COLLECTOR_ROOT`,
@@ -177,7 +164,7 @@ uv sync --locked --extra dev
 uv run --no-sync python booksys.py --help
 uv run --no-sync python -m library.cli --help
 uv run --no-sync python -m unittest discover -s tests -v
-uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
+uv run --no-sync mypy booksys.py pipeline.py library booksys_core ops/image_validation.py
 ```
 
 La suite complète exige une base PostgreSQL 18.6 jetable, les outils natifs

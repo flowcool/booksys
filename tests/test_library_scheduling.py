@@ -104,7 +104,7 @@ class SchedulingTests(unittest.TestCase):
                 self.assertEqual(result['outcome'], 'unchanged')
                 self.assertEqual([call.args[0] for call in client.call.call_args_list].count('add_package'), 1)
 
-    def test_routing_hashes_once_before_parking_and_checks_for_drift(self):
+    def test_routing_reuses_the_initial_hash_and_checks_for_drift_after_parking(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock, patch
@@ -117,8 +117,15 @@ class SchedulingTests(unittest.TestCase):
         entry = {'package_id': 7, 'name': 'Booksys-fixture', 'primary_links': [url]}
         package = {'pid': 7, 'name': entry['name'], 'folder': 'original', 'dest': 1,
                    'links': [{'fid': 11, 'url': url, 'name': 'book.cbz', 'status': 0}]}
+        hashed = []
+
+        def observe_hash(path):
+            if package['dest'] == 1:
+                hashed.append(path)
+            return sha256(path)
+
         with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
-                patch('mirror_routing.sha256', wraps=sha256) as hash_file:
+                patch('mirror_routing.sha256', side_effect=observe_hash):
             root = Path(temp)
             reception = root / 'in'
             file = reception / 'original/book.cbz'
@@ -144,7 +151,7 @@ class SchedulingTests(unittest.TestCase):
             client.call.side_effect = call
             with self.assertRaisesRegex(CollectionError, 'Completed source changed during routing'):
                 route_package(client, source, entry, {}, state, reception, root / 'routing.yaml', apply=True)
-            hash_file.assert_called_once_with(file)
+            self.assertEqual(hashed, [file])
             self.assertEqual(history.return_value.route.call_args.args[1]['phase'], 'parked')
 
     def test_native_fallback_delay_recovers_a_stopped_package_without_writes(self):

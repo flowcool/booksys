@@ -22,14 +22,13 @@ def create_store(test, directory, state, *, authority='test'):
     config = directory / 'postgresql.json'
     config.write_text(json.dumps({'schema':namespace,'dsn_file':str(dsn_path)}))
     config.chmod(0o600)
-    from library.authority import code_digest
     from library.primitives import atomic_yaml
     with database.connection() as db:
         source=db.execute('SELECT imported_source_digest,source_semantic FROM meta').fetchone()
     manifest=directory/'storage-authority.yaml'
     atomic_yaml(manifest,{'schema':2,'backend':'postgresql','authority_id':authority,
         'catalogue_path':'postgresql.json','source_digest':source[0],
-        'source_semantic_sha256':source[1],'code_sha256':code_digest(),
+        'source_semantic_sha256':source[1],'code_sha256':'test-image',
         'runtime':{'python_minor':[3,14],'postgresql_min':[18,6]},'compatible_legacy_commit':None})
     manifest.chmod(0o400)
     return store

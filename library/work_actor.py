@@ -130,13 +130,21 @@ class WorkActor:
                                     and digest(retired.get('submission')) == item.input_rev):
                                 return 'done' if self.work.finish_in(db, item, 'superseded', now=self._now(now)) else 'idle'
             task = self._task_for(item)
-            if item.attempts > 1 and self.receipt is not None:
+            # A stale copy must settle or wait before any publication journal readback.
+            reason = self.ready(task, self._now(now)) if item.stage == 'copies' else None
+            if reason == 'superseded':
+                if self.work.done(item, detail='Current copy projection is already admitted', now=self._now(now)):
+                    self.report('completed', item=item, outcome='done')
+                    return 'done'
+                return 'idle'
+            if reason != 'inputs_changed' and item.attempts > 1 and self.receipt is not None:
                 settled = self._reconcile(item, task, now=self._now(now))
                 if settled != 'absent':
                     return settled
-            if item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
+            if reason != 'inputs_changed' and item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
                 raise LibraryError('Attempts exhausted after claim expiry')
-            reason = self.ready(task, self._now(now))
+            if reason is None:
+                reason = self.ready(task, self._now(now))
             if reason:
                 delay = timedelta(seconds=WAIT_BACKOFF.get(reason, 30))
                 stamp = self._now(now)

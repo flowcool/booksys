@@ -1,4 +1,4 @@
-# Versions and dependency closure remain canonical in uv.lock and the image SBOM.
+# Use uv.lock and installed image metadata for exact versions and dependencies.
 python_packages:
   opencv-python-headless: {license: Apache-2.0 AND MIT AND bundled-native-terms, source: https://github.com/opencv/opencv-python}
   numpy: {license: BSD-3-Clause AND bundled-native-terms, source: https://github.com/numpy/numpy}
@@ -22,7 +22,7 @@ development_packages:
   types-webencodings: Apache-2.0
 review:
   source_versions: uv.lock
-  runtime_closure: exact image SBOM and installed metadata
+  runtime_closure: exact image installed package metadata
   native_components: exact package copyright files and source manifest
   build_and_test_tools: upstream licenses; not part of the Booksys MIT grant
   publication_gate: docs/redistribution.md

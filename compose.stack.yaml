@@ -39,7 +39,6 @@ x-business: &business
     BOOKSYS_NFS_FILES_SOURCE: ${BOOKSYS_NFS_FILES_SOURCE:?Select qualified files export}
     BOOKSYS_NFS_LIBRARY_SOURCE: ${BOOKSYS_NFS_LIBRARY_SOURCE:?Select qualified library
       export}
-    BOOKSYS_FICHE_ROOT: /data/booksys/state/downloads
     BOOKSYS_BUNDLE_INPUT_ROOT: /data/booksys/library-lab/state/bundle-inputs
   volumes:
   - &vol_work
@@ -108,13 +107,6 @@ x-business: &business
     type: bind
     source: ${BOOKSYS_LOCAL_ROOT}/web-covers
     target: /data/booksys/library-lab/evidence/web-covers
-    read_only: false
-    bind:
-      create_host_path: false
-  - &vol_collector_covers
-    type: bind
-    source: ${BOOKSYS_LOCAL_ROOT}/collector-covers
-    target: /data/booksys/state/downloads
     read_only: false
     bind:
       create_host_path: false
@@ -236,7 +228,6 @@ services:
     - *vol_nas_downloads
     - *vol_bundle_inputs
     - *vol_web_covers
-    - *vol_collector_covers
     - *vol_library
     - *vol_cgroup
     - *vol_attachments

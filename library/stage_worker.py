@@ -91,8 +91,6 @@ def main() -> None:
     runtime = StageRuntime(args.root, args.reception, args.collector,
         providers=Providers(args.root/'state/library-provider-cache'),
         client=Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key']), browser=Byparr(args.byparr))
-    runtime.client.downloads = Path(os.environ.get('BOOKSYS_FICHE_ROOT', str(args.reception)))
-    runtime.client.fetch_image = runtime.native.browser.cover
     stop = threading.Event()
     def request_stop(*_: object) -> None:
         stop.set()  # Finish the current synchronous effect before releasing ownership.
@@ -172,7 +170,7 @@ def main() -> None:
                                     from library.retirement import Retirement
                                     from library.runtime import configured_scripts
                                     hooks = Retirement(runtime.client, runtime.catalog, args.reception, args.collector/'monitor.yaml',
-                                                       args.collector/'state.yaml', scripts=configured_scripts(), concurrent=True)._hooks_safe
+                                                       args.collector/'state.yaml', scripts=configured_scripts())._hooks_safe
                                     moved = Release(runtime.client, runtime.catalog.backend()._database, args.reception,
                                                       args.collector, hooks_safe=hooks).run(limit=40)  # one delete call per batch
                                     if moved['released']:
@@ -198,9 +196,8 @@ def main() -> None:
             actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
             notify('READY=1')
             next_check: dict[str, float] = {}
-            from library.reading import ReadingPilot
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
-            reading: ReadingPilot | ReadingContinuous | None = None
+            reading: ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
             reading_pass_seconds = 120
             if reading_enabled:
@@ -220,15 +217,7 @@ def main() -> None:
                                 if reading is None:
                                     reading = reading_service(runtime.catalog, args.root/'library', args.reception)
                                 result = reading.step()
-                            if isinstance(reading, ReadingContinuous):
-                                processed = result in ('done', 'retry', 'blocked')
-                            else:
-                                # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
-                                processed = False
-                                if result:
-                                    emit(service=service, stage='diagnostics', queue='copies', code='completed',
-                                         detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
-                            if not processed:
+                            if result not in ('done', 'retry', 'blocked'):
                                 reading_at = time.monotonic() + POLL_SECONDS
                                 break
                     except (LibraryError, OSError) as exc:

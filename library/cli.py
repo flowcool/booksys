@@ -14,7 +14,7 @@ from library.intake import receive
 from library.metadata import Providers, enrich
 from library.admission import AdmissionPublisher
 from library.publication import Capacity
-from library.runtime import preflight, lab_preflight
+from library.runtime import lab_preflight
 
 
 def load(path: Path) -> Any:
@@ -42,7 +42,6 @@ def parser() -> argparse.ArgumentParser:
     intake_mode = intake.add_mutually_exclusive_group()
     intake_mode.add_argument('--isolated', action='store_true')
     intake_mode.add_argument('--lab', action='store_true')
-    intake.add_argument('--policy', type=Path)
     intake.add_argument('--library', type=Path)
     enrich_cmd = commands.add_parser('enrich')
     enrich_cmd.add_argument('--asset', required=True)
@@ -50,16 +49,13 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
-    for name in ('admit', 'reconcile', 'preflight', 'activate', 'reader-selection'):
+    for name in ('admit', 'reconcile', 'preflight', 'reader-selection'):
         command = commands.add_parser(name)
         command.add_argument('--reception', type=Path, required=name != 'reader-selection')
         command.add_argument('--library', type=Path, required=True)
         mode = command.add_mutually_exclusive_group()
         mode.add_argument('--isolated', action='store_true')
         mode.add_argument('--lab', action='store_true')
-        command.add_argument('--policy', type=Path)
-        command.add_argument('--credentials', type=Path)
-        command.add_argument('--pyload', default='http://127.0.0.1:8000')
         if name == 'admit':
             command.add_argument('--asset', required=True)
         if name == 'reader-selection':
@@ -106,10 +102,8 @@ def run(args: argparse.Namespace) -> Any:
                           (args.captured, args.submissions, args.queue))
         elif args.isolated:
             isolated_paths(args.state, args.reception)
-        elif args.policy and args.library:
-            preflight(args.reception, args.library, args.state, args.policy)
         else:
-            raise LibraryError('Runtime intake requires --policy and --library')
+            raise LibraryError('Choose --lab or --isolated for intake')
         retirements = None
         if args.isolated:
             captured,journal,queue=load(args.captured),load(args.submissions),load(args.queue)
@@ -147,26 +141,10 @@ def run(args: argparse.Namespace) -> Any:
         isolated_paths(args.state, args.reception, args.library)
         qualification = {'status': 'isolated', 'capacity_window': 'owned_fixture'}
     else:
-        if args.policy is None:
-            raise LibraryError('Runtime command requires a qualified policy')
-        qualification = preflight(args.reception, args.library, args.state, args.policy)
-    if args.command in ('preflight', 'activate'):
-        if args.command == 'activate':
-            from library.operational_state import RuntimeObservation
-            RuntimeObservation(store.backend()._database).activate(qualification,role='library')
+        raise LibraryError('Choose --lab or --isolated for this command')
+    if args.command == 'preflight':
         return qualification
     capacity = Capacity()
-    if not (args.isolated or args.lab):
-        if not args.credentials:
-            raise LibraryError('Runtime writes require read-only pyLoad capacity checks')
-        from booksys_core.downloader import Pyload
-        client = Pyload(args.pyload, json.loads(args.credentials.read_text())['api_key'])
-        def external_active() -> bool:
-            status = client.call('status_server')
-            # Zero active transfers alone does not prevent a queued one starting.
-            # Require an already established paused window. Never pause it here.
-            return not (status.get('pause') is True and status.get('active') == 0)
-        capacity = Capacity(external_active=external_active)
     if args.command == 'reader-selection':
         capacity.check(args.library, 0)
         return reader_selection(args, store)
@@ -174,9 +152,9 @@ def run(args: argparse.Namespace) -> Any:
         from library.admission import AdmissionPublisher
         return AdmissionPublisher(store, args.reception, args.library,
             isolated=args.isolated, lab=args.lab,
-            exclusive=qualification['status'] == 'qualified', capacity=capacity).publish_asset(args.asset)
+            capacity=capacity).publish_asset(args.asset)
     publisher = AdmissionPublisher(store, args.reception, args.library, isolated=args.isolated, lab=args.lab,
-        exclusive=qualification['status'] == 'qualified', capacity=capacity)
+        capacity=capacity)
     if args.command == 'reconcile':
         return publisher.reconcile()
     raise LibraryError('Unknown command')

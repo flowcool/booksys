@@ -70,7 +70,7 @@ class NativeStageTests(unittest.TestCase):
             state.category(category, {'deep_page': 6})
             sources = [f'https://www.bookys-ebooks.com/{number}-synthetic' for number in range(21)]
             for source in sources:
-                state.capture(source, {'title': 'Synthetic', 'downloads': {}, 'complete_hosters': ['*']})
+                state.capture(source, {'title': 'Synthetic', 'page': {}, 'downloads': {}, 'complete_hosters': ['*']})
             policy = SourcePolicy(root/'task-policy.yaml', store=store)
             tasks = StageTasks(store, policy=policy)
             client = Mock()
@@ -100,9 +100,6 @@ class NativeStageTests(unittest.TestCase):
                 self.assertEqual(len(submitted), 20)
                 self.assertFalse((root/'catalogue.yaml').exists())
                 self.assertTrue(state.monitor()['categories'][category]['continuation'])
-                # Complete fiches are outside this test's category work.
-                for source in sources[:20]:
-                    state.fiche(source, {'status': 'complete'})
                 resumed_at = datetime.fromisoformat(state.monitor()['categories'][category]['last_cycle'])
                 tasks.scan('collection', root/'monitor.yaml', now=resumed_at)
                 self.assertEqual(actor.step(now=resumed_at), 'done')

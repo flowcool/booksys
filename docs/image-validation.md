@@ -3,8 +3,7 @@
 Validation uses GitHub-hosted runners and read-only repository tokens. It does
 not log into a registry, publish an image or access an installation. PRs,
 `main` pushes, manual validation and the weekly run use the same image workflow.
-CI scopes image checks to changes in their inputs. Renames include both paths.
-The required check accepts image skips only when the scope excluded them.
+CI runs all image checks on each validation run. The required check needs all jobs to succeed.
 
 Install the locked dev environment with `uv sync --locked --extra dev`.
 The workflow declares Python 3.14. The application minimum remains Python 3.11.
@@ -38,8 +37,8 @@ and SHA256 checks; update both together against the upstream release.
 The helper verifies source labels and the executable OCI config digest. Docker
 loads the OCI archive directly. The loaded manifest digest must equal the
 retained manifest digest before a probe can start. The original
-archive remains intact, including available attestations. A later release can
-promote that archive without rebuilding. The daemon copy is only a probe input.
+archive stays intact for promotion by digest. Docker loads a separate copy for
+the probes.
 
 The probe has no external network, host mounts, capabilities or writable root
 filesystem. It uses bounded memory, process count, CPU and a temporary filesystem.
@@ -73,7 +72,6 @@ GitHub workflow execution and registry publication require separate observed
 evidence. Local validation proves only the recorded local artifact.
 
 References: [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/),
-[Docker attestations](https://docs.docker.com/build/metadata/attestations/),
 [GitHub secure Actions](https://docs.github.com/en/actions/reference/security/secure-use),
 [Trivy image inputs](https://trivy.dev/docs/latest/target/container_image/).
 

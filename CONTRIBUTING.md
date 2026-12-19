@@ -14,14 +14,14 @@ Byparr owns browser automation. Tests must not visit hosters, submit downloads,
 access the live lab or write to shared tracking state.
 
 Install the locked development environment with `uv sync --locked --extra dev`.
-Run the affected unittest files and `uv run mypy booksys.py pipeline.py fiches.py`.
+Run the affected unittest files and `uv run mypy booksys.py pipeline.py library booksys_core ops/image_validation.py`.
 The full offline suite uses `uv run python -m unittest discover -s tests -v`.
 Native library tests need Node, bubblewrap, UnRAR, Tesseract (English and French),
 Poppler and fonts. See [image validation](docs/image-validation.md) for exact checks.
 Missing critical tools must fail acceptance. State which checks you ran.
 
 Fork PRs use read-only tokens without provider secrets. The [CI policy](docs/contribution-ci.md)
-explains required checks and image scope. This publication scope uses no external
+explains the required checks. This publication scope uses no external
 automated reviewer. The maintainer reviews the patch and validation proof. PRs
 require current green checks, an up-to-date base and resolved review threads.
 

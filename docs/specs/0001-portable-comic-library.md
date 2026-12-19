@@ -62,53 +62,14 @@ and requeues the work when both the metadata and family holds clear.
 While the queue has work, run reading steps up to the pass time budget.
 Finish the current step, then give copy admission and retirement a turn.
 
-## Relocate existing reading copies once
+## Retained reading relocation maps
 
-Before the first Komga scan, use an approved manifest to move the existing
-reading CBZs to the new paths. Komga has no installed catalogue or reading
-progress to migrate. This is a one-time operator action.
+Keep the original publication receipts and both historical relocation journals.
+A completed map reserves effective paths and issue aliases. Apply the regular
+map before the adult map. Keep reader edits and the original retirement proof.
+Block publication while a journal records an unfinished move or rollback.
 
-- Reconcile the current reading tree with all publication receipts. Report
-  each file as a move, already at its intended path, or held with its reason.
-  Report unmanaged paths separately. Refresh the inventory at cutover.
-- Record the asset, issue reservation, source and destination, original CBZ
-  SHA-256 from the receipt, and current reader-facing file SHA-256 and size.
-  The current CBZ can contain operator edits. Move those bytes on the same
-  filesystem. Leave the original download, Booksys admission and original
-  receipt intact.
-- Hold missing, unmanaged, symlinked and ambiguous files. Check names against
-  the full current inventory, including held files and completed moves.
-  Compare names after Unicode normalization and case folding. An occupied
-  destination or a source and destination overlap requires an explicitly
-  verified staging plan for the same inodes, or stays held.
-- Exclude automatic reading publication during the move. Keep a durable
-  manifest and per-file recoverable state before changing any path. Use
-  filesystem operations that preserve an unexpected file. Read back the live
-  digest and size at the new path. Stop on drift or an uncertain move.
-- Record verified effective paths and any proven issue or run aliases outside
-  the publication receipts. The publisher uses that information to reserve
-  names and to place later issues in the same folder. It keeps existing
-  asset and issue reservations, including held entries. Resume publication
-  after the move or rollback is verified. Recovery may complete or reverse
-  an interrupted move using the same manifest. A rollback must also refuse
-  changed bytes and occupied paths.
-- Keep automatic private retirement bound to its original publication receipt,
-  private admission and retirement proof. A change to an effective path
-  does not alter that proof or cause retries, a new retirement or a recheck of
-  reader-facing bytes.
-
-Acceptance in isolation covers an edited CBZ, a collision with an unmanaged
-file, a case or Unicode collision, an interruption after moving bytes, and exact
-rollback. Verify original receipts byte-for-byte, stable retirement proof,
-continued publication of new issues, and zero republications of moved or held
-assets. Before cutover, account for every live file and reserve every approved
-destination. After cutover, verify the approved hashes, counts and effective paths.
-
-Use a separate approved manifest to move existing adult reading CBZs to
-`adult/`. Start from the current path in the naming journal when it exists.
-Keep the original publication receipt. Add the adult rating if it is missing.
-Keep the original CBZ bytes in private recovery when the rating changes.
-Run the adult relocation only by operator command.
+## Automatic private CBZ retirement
 
 After a completed publication, the continuous copies worker automatically
 retires the private CBZ. It keeps the admission record, file hashes, fiche
@@ -129,6 +90,8 @@ reclaim. Booksys writes the receipt and seal before it removes the private
 bytes. The receipt records when Booksys used the public CBZ as proof.
 Booksys keeps the original and the reconstruction inputs. The retired
 admission stays in the catalogue history.
+
+## Bundle limits
 
 Bundle source sets and total expanded contents each have a 10 GB ceiling
 (10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
