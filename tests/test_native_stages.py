@@ -74,7 +74,13 @@ class NativeStageTests(unittest.TestCase):
             policy = SourcePolicy(root/'task-policy.yaml', store=store)
             tasks = StageTasks(store, policy=policy)
             client = Mock()
-            client.call.return_value = {'pause': False, 'download': True}
+            def call(method):
+                if method == 'status_server':
+                    return {'pause': False, 'download': True}
+                self.assertIn(method, ('get_queue_data', 'get_collector_data'))
+                self.assertNotIn('continuation', state.monitor()['categories'][category])
+                return []
+            client.call.side_effect = call
             submitted = []
             def submit(source, record, journal, path):
                 self.assertNotIn(source, submitted)
@@ -84,13 +90,15 @@ class NativeStageTests(unittest.TestCase):
                 state.submission(source, entry)
             client.submit.side_effect = submit
             native = NativeStages(Catalog(root, store=store), root, root, root, browser=Mock(), client=client)
-            actor = WorkActor(store, work, 'collection', lambda task, stamp: native.execute(task, now=stamp))
+            actor = WorkActor(store, work, 'collection', lambda task, stamp: native.execute(task, now=stamp),
+                              after_done=native.export_completed_pass)
             with patch('booksys_core.collection.ScheduledCalls'), \
                     patch('booksys_core.collection.catalogue', return_value=(sources, None)) as pages, \
                     patch('booksys_core.collection.CRAWL_PAGES', 1):
                 tasks.scan('collection', root/'monitor.yaml', now=AT)
                 self.assertEqual(actor.step(now=AT), 'done')
                 self.assertEqual(len(submitted), 20)
+                self.assertFalse((root/'catalogue.yaml').exists())
                 self.assertTrue(state.monitor()['categories'][category]['continuation'])
                 # Complete fiches are outside this test's category work.
                 for source in sources[:20]:
@@ -99,6 +107,8 @@ class NativeStageTests(unittest.TestCase):
                 tasks.scan('collection', root/'monitor.yaml', now=resumed_at)
                 self.assertEqual(actor.step(now=resumed_at), 'done')
                 self.assertEqual(submitted, sources)
+                self.assertTrue((root/'catalogue.yaml').exists())
+                self.assertTrue((root/'all-links.txt').exists())
                 self.assertEqual(pages.call_count, 1)
                 self.assertNotIn('continuation', state.monitor()['categories'][category])
 

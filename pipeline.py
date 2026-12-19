@@ -11,7 +11,7 @@ from booksys_core.errors import BrowserError as BrowserError, CollectionError as
 from booksys_core.parsing import DEFAULT_CATEGORY
 from booksys_core.files import save as save
 from booksys_core.downloader import Pyload as Pyload
-from booksys_core.collection import (export_catalogue as export_catalogue, run_once as run_once,
+from booksys_core.collection import (export_catalogue as export_catalogue, export_collection, run_once as run_once,
     run_fiche_once as run_fiche_once)
 from booksys_core.scheduler import Deferred, seconds
 from booksys_core.diagnostics import emit, install_logging, exception_details
@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--pyload", default="http://127.0.0.1:8000")
     parser.add_argument("--credentials", type=Path, required=True)
     parser.add_argument("--interval", type=int, default=900)
+    parser.add_argument("--export", action="store_true", help="Export the catalogue and links, then exit")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--downloads", type=Path, help="Enable offline fiches in the shared download root")
     args = parser.parse_args()
@@ -37,6 +38,9 @@ def main() -> int:
     os.umask(0o077)
     credentials = json.loads(args.credentials.read_text())
     downloader = Pyload(args.pyload, credentials["api_key"])
+    if args.export:
+        export_collection(args.directory, downloader)
+        return 0
     browser = Byparr(args.byparr)
     downloader.downloads, downloader.fetch_image = args.downloads, browser.cover
     while True:

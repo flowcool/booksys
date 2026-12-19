@@ -81,6 +81,7 @@ class CollectorTests(unittest.TestCase):
                 downloader.call.side_effect = status
                 downloader.submit.side_effect = submit
                 with patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection', side_effect=OSError('export unavailable')) as export, \
                         patch('booksys_core.scheduler.CollectorState', return_value=store), \
                         patch('booksys_core.collection.CRAWL_PAGES', 1), \
                         patch('booksys_core.browser.urlopen', side_effect=transport), \
@@ -94,6 +95,7 @@ class CollectorTests(unittest.TestCase):
                             break
                     else:
                         self.fail('Bounded passes did not finish')
+                export.assert_called_once_with(Path(directory), downloader)
                 self.assertEqual(result['pages'], 0, 'Resume must use the retained catalogue page')
                 self.assertEqual(submitted, [FIRST, SECOND])
                 self.assertEqual(len(requests), 1)
@@ -132,6 +134,7 @@ class CollectorTests(unittest.TestCase):
             self.fail(method)
         with tempfile.TemporaryDirectory() as directory, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.downloader.CollectorState', return_value=store), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', return_value=([FIRST], None)), \
@@ -268,6 +271,8 @@ class CollectorTests(unittest.TestCase):
             'add_package': iter([7]),
             'get_package_data': iter([{'dest': dest, 'links': [{'url': eligible}]} for dest in (0, 1)]),
             'move_package': iter([None]),
+            'get_queue_data': iter([[]]),
+            'get_collector_data': iter([[]]),
         }
 
         def fetch_page(url):
@@ -320,6 +325,7 @@ class CollectorTests(unittest.TestCase):
         events = []
         with tempfile.TemporaryDirectory() as directory, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
                 patch('booksys_core.collection.CRAWL_PAGES', 1), \
@@ -366,6 +372,7 @@ class CollectorTests(unittest.TestCase):
             return '<h1>Links</h1><a class="bys-link bys-host" href="https://files.example/a">File</a>'
         with tempfile.TemporaryDirectory() as directory, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.collection.ScheduledCalls', side_effect=lambda directory, fetch, **kw: fetch), \
                 patch('booksys_core.collection.CRAWL_PAGES', 1):
             for _ in range(12):
@@ -397,6 +404,8 @@ class CollectorTests(unittest.TestCase):
         def native(method, *, write=False, **params):
             if method == 'status_server':
                 return {'pause': False, 'download': True}
+            if method in ('get_queue_data', 'get_collector_data'):
+                return []
             if method in ('get_queue', 'get_collector'):
                 return [p.copy() for p in packages.values()
                         if p['dest'] == (1 if method == 'get_queue' else 0)]
@@ -474,6 +483,7 @@ class CollectorTests(unittest.TestCase):
         downloader.submit.side_effect = [CollectionError('pyLoad package folder name too long'), 2]
         with tempfile.TemporaryDirectory() as temporary, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
                 patch('booksys_core.collection.CRAWL_PAGES', 1):
@@ -490,6 +500,7 @@ class CollectorTests(unittest.TestCase):
         downloader.submit.side_effect = [OSError(5, "boom"), 2]
         with tempfile.TemporaryDirectory() as temporary, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
                 patch('booksys_core.collection.CRAWL_PAGES', 1):
@@ -507,6 +518,7 @@ class CollectorTests(unittest.TestCase):
         downloader.submit.side_effect = [CollectionError('Unconfirmed write'), 2]
         with tempfile.TemporaryDirectory() as temporary, \
                 patch('booksys_core.collection.CollectorState', return_value=store), \
+                patch('booksys_core.collection.export_collection'), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', return_value=([FIRST, SECOND], None)), \
                 patch('booksys_core.collection.CRAWL_PAGES', 1):
