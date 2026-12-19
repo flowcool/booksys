@@ -126,11 +126,12 @@ historical collection stays out. Unset the setting or set `0` and restart to
 stop. Published files and the journal stay.
 Any other value stops reading publication at startup.
 
-Each reading step checks up to 64 ordinary copy completions from the last
-five minutes and sweeps up to 64 admission keys for missed completions.
-Discovery holds reading work while metadata for the asset is ready, claimed
-or waiting. It rechecks the hold on the next visit to that asset. A hold
-does not consume an attempt.
+Reading and private retirement check changed inputs before the next sweep
+page. Reading discovery holds work while its metadata is ready, claimed or
+waiting. A hold does not consume an attempt.
+Startup and policy changes start a bounded catch-up pass. After catch-up,
+each sweep checks up to 64 keys every five minutes for missed changes.
+Reading also checks up to 64 recent ordinary copy completions on each sweep page.
 
 The worker starts new reading steps for up to 120 seconds per pass.
 Set `BOOKSYS_READING_PASS_SECONDS` on `copies` to a positive integer in seconds

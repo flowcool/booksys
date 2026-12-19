@@ -754,6 +754,85 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
+    def test_idle_round_reuses_validated_journal_and_skips_discovery_sql(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from library.postgres import DeadlineConnection
+        from library.reading_continuous import ReadingContinuous
+        from library.reading_journal import load_yaml
+        from postgres_fixture import create_catalog
+
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            catalog = create_catalog(self, base / 'state')
+            root = base / 'reading'
+            root.mkdir(mode=0o755)
+            publisher = ReadingPublisher(root, catalog.directory, check_mount=lambda: None)
+            publisher.private.mkdir(mode=0o700)
+            publisher.save({'a' * 64 + ':' + 'b' * 64: {
+                'asset': 'c' * 64, 'sha256': 'd' * 64, 'target': 'bd/Sample/Sample v01.cbz',
+                'previous': '', 'pending': False}})
+            service = ReadingContinuous(catalog, base / 'library', publisher, datetime.now(timezone.utc),
+                                        reception=base / 'reception')
+            self.addCleanup(service.close)
+            execute = DeadlineConnection.execute
+            statements = []
+
+            def record(db, query, *args, **kwargs):
+                statements.append(str(query))
+                return execute(db, query, *args, **kwargs)
+
+            with patch('library.reading_journal.load_yaml', wraps=load_yaml) as parse:
+                self.assertEqual(service.step(), 'idle')
+                service.retire_step()
+                self.assertEqual(parse.call_count, 1)
+                parse.reset_mock()
+                with patch.object(DeadlineConnection, 'execute', record):
+                    self.assertEqual(service.step(), 'idle')
+                    service.retire_step()
+                parse.assert_not_called()
+                self.assertFalse(any('::json' in query or 'LEFT JOIN work_items w' in query
+                                     for query in statements))
+
+    def test_startup_checks_later_pages_at_the_normal_poll_interval(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+
+        from library.reading_continuous import PAGE, POLL_SECONDS, ReadingContinuous
+        from library.stage_model import StepResult
+        from postgres_fixture import create_catalog
+
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            catalog = create_catalog(self, base / 'state')
+            root = base / 'reading'
+            root.mkdir(mode=0o755)
+            publisher = ReadingPublisher(root, catalog.directory, check_mount=lambda: None)
+            now = datetime.now(timezone.utc)
+            service = ReadingContinuous(catalog, base / 'library', publisher, now - timedelta(minutes=1))
+            self.addCleanup(service.close)
+            asset = 'f' * 64
+            with catalog.backend()._database.connection(write=True) as db:
+                db.execute("INSERT INTO assets (id,revision,payload) "
+                           "SELECT lpad(n::text,64,'0'),0,'{}' FROM generate_series(1,%s) n", (PAGE,))
+                db.execute("INSERT INTO assets (id,revision,payload) VALUES (%s,0,'{}')", (asset,))
+                db.execute("INSERT INTO asset_admission (asset,status) SELECT id,'holding' FROM assets")
+                db.execute("UPDATE asset_admission SET status='classified', operation='fixture-op' WHERE asset=%s",
+                           (asset,))
+                db.execute("INSERT INTO copy_operations (namespace,id,phase,ownership_valid,payload) "
+                           "VALUES ('admission','fixture-op','committed',true,"
+                           "json_build_object('committed_at', %s::timestamptz)::text)", (now,))
+
+            with (patch('library.reading_continuous.monotonic') as clock,
+                  patch.object(service.actor, 'execute', return_value=StepResult('done')) as publish):
+                clock.return_value = 10
+                self.assertEqual(service.step(), 'idle')
+                clock.return_value += POLL_SECONDS
+                self.assertEqual(service.step(), 'done')
+                self.assertEqual(publish.call_args.args[0].entity, asset)
+                self.assertEqual(publish.call_args.args[0].input_revision, 'fixture-op')
+
     def test_waits_for_pending_metadata_without_a_reading_claim(self) -> None:
         from datetime import datetime, timedelta, timezone
         from typing import Callable, cast
@@ -1166,9 +1245,12 @@ class ContinuousReadingTests(unittest.TestCase):
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
+        from library.french_metadata import ONE_SHOT_PROOF_METHOD
         from library.reading_continuous import ReadingContinuous
+        from library.stage_model import StepResult
         from library.work_items import WorkItems
         from test_library_publish import setup_library
 
@@ -1214,6 +1296,15 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertTrue(work.fail(retry, 'Still ineligible under current rules', now=now))
         current.discover(now)
         self.assertIsNone(current.claim(now))
+        self.assertEqual(current.step(), 'idle')
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result']['one_shot_proof'] = {'method': ONE_SHOT_PROOF_METHOD}
+        catalog.save(state, expected=state['revision'])
+        with patch.object(current.actor, 'execute', return_value=StepResult('done')) as publish:
+            self.assertEqual(current.step(), 'done')
+        self.assertEqual(publish.call_args.args[0].input_revision, operation)
+        self.assertEqual(publish.call_args.args[0].method, current.method + ':one-shot')
 
     def test_stale_claim_cannot_finish_after_a_method_reset(self) -> None:
         from datetime import datetime, timedelta, timezone
@@ -1244,9 +1335,11 @@ class ContinuousReadingTests(unittest.TestCase):
 
     def test_backfill_publishes_admission_committed_before_cutoff(self) -> None:
         from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
-        from library.reading_continuous import ReadingContinuous
+        from library.primitives import LibraryLockBusy
+        from library.reading_continuous import POLL_SECONDS, ReadingContinuous
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -1267,18 +1360,20 @@ class ContinuousReadingTests(unittest.TestCase):
 
         normal = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(normal.close)
-        normal.discover(now)
-        self.assertIsNone(normal.claim(now))
-        # A previously queued job from before the backfill method was marked separately.
-        normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
-        self.assertEqual(normal.actor.step(now=now), 'done')
-        self.assertFalse(list(reading.rglob('*.cbz')))
+        with patch('library.reading_continuous.datetime') as clock:
+            clock.now.return_value = now
+            self.assertEqual(normal.step(), 'idle')
+            # A previously queued job from before the backfill method was marked separately.
+            normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
+            self.assertEqual(normal.step(), 'done')
+            self.assertFalse(list(reading.rglob('*.cbz')))
 
-        backfill = ReadingContinuous(catalog, library, publisher, cutoff, backfill=True)
-        self.addCleanup(backfill.close)
-        backfill.discover(now)
-        self.assertIsNone(normal.claim(now))
-        self.assertEqual(backfill.actor.step(now=now), 'done')
+            normal.backfill = True
+            with patch.object(publisher, 'publish', side_effect=LibraryLockBusy('fixture')):
+                self.assertEqual(normal.step(), 'defer')
+            self.assertEqual(normal.step(), 'idle')
+            clock.now.return_value = now + timedelta(seconds=POLL_SECONDS)
+            self.assertEqual(normal.step(), 'done')
         self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
 
     def test_backfill_replays_legacy_out_of_scope_only_for_legacy_methods(self) -> None:
@@ -1423,9 +1518,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(work.counts('reading'), {'reading': {'ready': 1}})
 
         initial_operation = admit('After cutover')
-        restarted = ReadingContinuous(catalog, library, publisher, cutoff)
-        self.addCleanup(restarted.close)
-        restarted.step()
+        self.assertEqual(normal.step(), 'done')
         target = reading / 'bd/Old series/Old series v04 - After cutover.cbz'
         self.assertTrue(target.is_file())
         first = target.read_bytes()

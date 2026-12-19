@@ -90,18 +90,18 @@ class WorkActor:
         return task
 
     # -- the step --
-    def step(self, *, now: datetime) -> str:
+    def step(self, *, now: datetime, gate_result: str | None = None) -> str:
         try:
             with context(queue=self.queue):
-                outcome = self._step(now=now)
+                outcome = self._step(now=now, gate_result=gate_result)
         except Exception as exc:
             details = exception_details(exc)
             self.report('failed', **{**details, **work_diagnostic(details)})
             raise
         return outcome
 
-    def _step(self, *, now: datetime) -> str:
-        closed = self.gate(now)                              # NAS or the shared pyLoad budget: waits for the whole stage
+    def _step(self, *, now: datetime, gate_result: str | None) -> str:
+        closed = self.gate(now) if gate_result is None else gate_result
         if closed:
             self.report('waiting', **work_diagnostic({'reason': MAPPED.get(closed, closed)}, deferred=True),
                         next_attempt=(now + timedelta(seconds=1)).astimezone(timezone.utc).isoformat())
