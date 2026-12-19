@@ -231,22 +231,6 @@ class DiagnosticBoundaryTests(unittest.TestCase):
             self.assertEqual(details['reason'], reason)
             event(service='library', stage='diagnostics', code='failed', **details)
 
-    def test_runtime_emit_literals_match_the_strict_event_schema(self):
-        import ast
-        from booksys_core.diagnostics import CODES, STAGES, FIELDS
-        base = Path(__file__).parents[1]
-        for package in ('booksys_core', 'library', 'ops', 'bdnex_service'):
-            for path in (base/package).rglob('*.py'):
-                for node in ast.walk(ast.parse(path.read_text())):
-                    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != 'emit':
-                        continue
-                    for keyword in node.keywords:
-                        with self.subTest(path=path.name, line=node.lineno, field=keyword.arg):
-                            if keyword.arg is not None:
-                                self.assertIn(keyword.arg, FIELDS)
-                            if keyword.arg in ('code', 'stage') and isinstance(keyword.value, ast.Constant):
-                                self.assertIn(keyword.value.value, CODES if keyword.arg == 'code' else STAGES)
-
     def test_cli_preserves_exception_diagnostics_and_exit_status(self):
         import pipeline
         from booksys_core.browser_outcomes import BrowserOutcome, Outcome

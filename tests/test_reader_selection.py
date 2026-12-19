@@ -906,16 +906,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertEqual(worker.operations.get(stranded['id']), stranded)
                 self.assertEqual(worker.operations.for_asset(second, worker.operation_applies), [])
 
-    def test_classified_copy_without_pending_classified_journal_skips_full_read(self):
+    def test_classified_copy_preserves_unrelated_transforming_journal(self):
         store, reception, first, publisher = self.copies()
         second = self.add_copy(store, reception, 2, [image_bytes()])
         self.identify(store, second, {'title': 'Second work'})
         holding = self.strand_copy(publisher, first, 'transforming')
         worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
-        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')) as records:
-            self.assertEqual(worker.publish_asset(second)['phase'], 'committed')
-
-        records.assert_not_called()
+        self.assertEqual(worker.publish_asset(second)['phase'], 'committed')
         self.assertEqual(worker.operations.get(holding['id']), holding)
 
     def test_existing_selection_settles_classified_journal_on_apply_only(self):

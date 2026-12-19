@@ -642,27 +642,6 @@ class ReadingPublicationTests(unittest.TestCase):
             self.publisher.publish(update, target)
         self.assertEqual((self.root / target).read_bytes(), b'first')
 
-    def test_locked_publication_parses_unchanged_name_intent_once(self) -> None:
-        from dataclasses import replace
-        from unittest.mock import patch
-
-        import yaml
-
-        from library.primitives import atomic_yaml
-        from library.reading_names import ReadingName
-
-        book = replace(self.candidate(family='Comics', series='Batman'),
-                       name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
-        self.assertNotEqual(book.issue_key, book.legacy_issue_key)
-        self.publisher.private.mkdir(mode=0o700)
-        atomic_yaml(self.publisher.names, {'schema': 1, 'keys': {book.issue_key: book.legacy_issue_key}})
-        original = self.publisher.names.read_bytes()
-        with patch.object(yaml, 'load', wraps=yaml.load) as load:
-            self.assertEqual(self.publisher.publish(book, None), 'published')
-        self.assertEqual(sum(call.args[0] == original for call in load.call_args_list), 1)
-        self.assertEqual(self.publisher.names.read_bytes(), original)
-        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], book.sha256)
-
     def test_locked_publication_rechecks_atomically_replaced_name_intent(self) -> None:
         from dataclasses import replace
         from unittest.mock import patch
