@@ -95,7 +95,6 @@ Do not repeat the removal blindly or recreate a package to repair its absence.
 | Mirror routing | Recognize completed acquisition before querying a removed package. Do not wake spare mirrors. |
 | Identity and operator resolution | Continue local work. Retirement alone must not invalidate a prepared confirmation. Real input changes still invalidate it. |
 | Conversion and publication | Resolve and verify retained inputs. Preserve pending identities and existing copies. |
-| Operator page | Show retired acquisition history and current library state without false missing-package errors. |
 | Restart and recovery | Reconcile removal intent and confirmed absence. Resume without duplicates or repeated removals. |
 
 Coordinate retirement with collector, intake and routing state updates.
@@ -132,7 +131,7 @@ Keep independent offline work available.
 4. After removal, a complete cycle and a process restart preserve fiche/export
    references, validated origins, bundle and multipart access, mirror state,
    pending identity work, prepared operator confirmations and publication.
-   Confirmed retirement remains visible in the operator page.
+   Retained acquisition history records the confirmed retirement.
 5. Pending cover or identity work continues from local inputs. Retirement does
    not create false success for a missing file or an invalid child.
 6. Qualification uses an isolated pyLoad instance or isolated configuration.
