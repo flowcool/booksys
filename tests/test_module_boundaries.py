@@ -8,7 +8,7 @@ class BoundaryTests(unittest.TestCase):
     def test_application_modules_do_not_import_entrypoints(self):
         root = Path(__file__).resolve().parents[1]
         paths = [*root.glob('booksys_core/*.py'), *root.glob('library/*.py'),
-                 *(root / name for name in ('fiches.py', 'mirrors.py', 'mirror_routing.py', 'retirement_history.py'))]
+                 *(root / name for name in ('mirrors.py', 'mirror_routing.py', 'retirement_history.py'))]
         edges = []
         for path in paths:
             if path.name == 'cli.py':

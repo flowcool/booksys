@@ -11,8 +11,7 @@ from booksys_core.errors import BrowserError as BrowserError, CollectionError as
 from booksys_core.parsing import DEFAULT_CATEGORY
 from booksys_core.files import save as save
 from booksys_core.downloader import Pyload as Pyload
-from booksys_core.collection import (export_catalogue as export_catalogue, export_collection, run_once as run_once,
-    run_fiche_once as run_fiche_once)
+from booksys_core.collection import (export_catalogue as export_catalogue, export_collection, run_once as run_once)
 from booksys_core.scheduler import Deferred, seconds
 from booksys_core.diagnostics import emit, install_logging, exception_details
 
@@ -27,7 +26,6 @@ def main() -> int:
     parser.add_argument("--interval", type=int, default=900)
     parser.add_argument("--export", action="store_true", help="Export the catalogue and links, then exit")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--downloads", type=Path, help="Enable offline fiches in the shared download root")
     args = parser.parse_args()
     if args.interval < 60:
         parser.error("--interval must be at least 60 seconds")
@@ -42,14 +40,11 @@ def main() -> int:
         export_collection(args.directory, downloader)
         return 0
     browser = Byparr(args.byparr)
-    downloader.downloads, downloader.fetch_image = args.downloads, browser.cover
     while True:
-        cycle_ok = False
         retry_wait = args.interval
         try:
-            result = run_once(args.directory, browser, downloader, args.category)
+            run_once(args.directory, browser, downloader, args.category)
             emit(service="collector", stage="collection", code="completed")
-            cycle_ok = True
         except Deferred as exc:
             retry_wait = max(1, seconds(exc.record['not_before']) - time.time())
             if exc.record['review_block']:
@@ -63,20 +58,7 @@ def main() -> int:
                 return 1
         if args.once:
             return 0
-        deadline = time.monotonic() + retry_wait
-        # Fill the existing idle period; do not hold up novelty checks for the
-        # entire metadata batch. A single in-flight page may exceed the deadline.
-        while cycle_ok and args.downloads and time.monotonic() < deadline:
-            try:
-                if not run_fiche_once(args.directory, browser, downloader, args.downloads):
-                    break
-            except Deferred as exc:
-                deadline = min(deadline, time.monotonic() + max(1, seconds(exc.record['not_before']) - time.time()))
-                break
-            except (OSError, ValueError, CollectionError) as exc:
-                emit(service='collector', stage='collection', code='failed', **exception_details(exc))
-                break
-        time.sleep(max(0, deadline - time.monotonic()))
+        time.sleep(retry_wait)
 
 
 if __name__ == "__main__":

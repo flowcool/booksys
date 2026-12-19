@@ -38,7 +38,7 @@ tools and Node. Set BOOKSYS_TEST_PG_DSN_FILE to a mode-0600 file for a disposabl
 test database. Never select a shared or operator database. CI creates its own
 temporary database and preserves synthetic evidence. Run the suite with
 uv run python -m unittest discover -s tests -v. Type checks use
-uv run mypy booksys.py pipeline.py fiches.py library booksys_core.
+uv run mypy booksys.py pipeline.py library booksys_core.
 
 Keep credentials, actual source downloads and operational proof outside Git.
 Never repeat an uncertain downloader or publication write. Retain its journals

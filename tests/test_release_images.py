@@ -15,8 +15,8 @@ from image_validation import identity
 from release_images import IMAGES, digest, notes, package, publish, readback, registry_manifest, release_event, tag
 
 
-def artifact(path, include_attestations=True):
-    """Small synthetic OCI index with runtime, SPDX and maximum SLSA v1."""
+def artifact(path):
+    """Small synthetic OCI index with one runtime manifest."""
     blobs = {}
 
     def blob(document, media):
@@ -31,17 +31,7 @@ def artifact(path, include_attestations=True):
         "org.opencontainers.image.version": "0.1.0"}}}, "application/vnd.oci.image.config.v1+json")
     runtime = blob({"config": config, "layers": []}, "application/vnd.oci.image.manifest.v1+json")
     runtime["platform"] = {"architecture": "amd64", "os": "linux"}
-    sbom = blob({"predicateType": "https://spdx.dev/Document", "subject": []}, "application/vnd.in-toto+json")
-    provenance = blob({"predicateType": "https://slsa.dev/provenance/v1", "subject": [], "predicate": {"buildDefinition": {
-        "internalParameters": {"buildConfig": {"llbDefinition": ["synthetic"]}},
-        "externalParameters": {"request": {"args": {"label:" + key: value for key, value in {
-            "org.opencontainers.image.source": "https://github.com/flowcool/booksys",
-            "org.opencontainers.image.revision": "a" * 40,
-            "org.opencontainers.image.version": "0.1.0"}.items()}}}}}}, "application/vnd.in-toto+json")
-    attest = blob({"config": config, "layers": [sbom, provenance]}, "application/vnd.oci.image.manifest.v1+json")
-    attest["platform"] = {"architecture": "unknown", "os": "unknown"}
-    attest["annotations"] = {"vnd.docker.reference.digest": runtime["digest"]}
-    root = blob({"manifests": [runtime, attest] if include_attestations else [runtime]}, "application/vnd.oci.image.index.v1+json")
+    root = blob({"manifests": [runtime]}, "application/vnd.oci.image.index.v1+json")
     blobs["index.json"] = json.dumps({"manifests": [root]}).encode()
     with tarfile.open(path, "w") as archive:
         for name, content in blobs.items():
@@ -57,7 +47,6 @@ class ReleaseEventTests(unittest.TestCase):
         revision = "a" * 40
         result = release_event(event, "release", "refs/tags/v0.1.0", revision, revision)
         self.assertEqual(result["version"], "0.1.0")
-        self.assertTrue(result["identity"].endswith("release.yml@refs/tags/v0.1.0"))
         for name, ref, main in (("push", "refs/tags/v0.1.0", revision),
                                 ("release", "refs/tags/latest", revision),
                                 ("release", "refs/tags/v0.1.0", "b" * 40)):
@@ -82,7 +71,7 @@ class ReleasePublicationTests(unittest.TestCase):
         self.archive = Path(directory.name) / "image.oci.tar"
         self.proof = Path(directory.name) / "identity.json"
         self.raw, _ = artifact(self.archive)
-        self.release = {"version": "0.1.0", "revision": "a" * 40, "identity": "synthetic-identity"}
+        self.release = {"version": "0.1.0", "revision": "a" * 40}
         self.proof.write_text(json.dumps(identity(self.archive, self.release["revision"])))
         self.auth = "/synthetic/auth.json"
         self.target = package("worker") + "@" + digest(self.raw)
@@ -94,40 +83,32 @@ class ReleasePublicationTests(unittest.TestCase):
             with (self.subTest(result=result), patch("release_images.registry_manifest", return_value=self.raw),
                   patch("release_images.subprocess.run", return_value=result) as inspect,
                   patch("release_images.run") as write, self.assertRaises((ValueError, RuntimeError))):
-                publish("worker", self.archive, self.proof, self.release, self.auth)
+                publish("worker", self.archive, self.proof, self.release["revision"], self.auth)
             self.assertIn("--no-creds", inspect.call_args.args[0])
             self.assertEqual(inspect.call_args.args[0][-1], "docker://" + package("worker") + ":bootstrap")
             write.assert_not_called()
 
-    def test_pushes_digest_before_signing_without_writing_a_version_tag(self):
-        with patch("release_images.require_private_seed"), patch("release_images.run", return_value="[{}]") as run, patch(
-            "release_images.registry_manifest", side_effect=[self.raw, None, self.raw]
-        ) as read:
-            self.assertEqual(publish("worker", self.archive, self.proof, self.release, self.auth), digest(self.raw))
-        push, sign, verify = [call.args for call in run.call_args_list]
-        self.assertEqual(push[-1], "docker://" + self.target)
-        self.assertIn("--preserve-digests", push)
-        retry_flag = push.index("--retry-times")
-        self.assertEqual(push[retry_flag + 1], "2")
-        self.assertEqual(sign, ("cosign", "sign", "--yes", self.target))
-        self.assertEqual(verify[-1], self.target)
-        self.assertEqual([call.args for call in read.call_args_list],
-                         [(self.target, self.auth), (self.tagged, self.auth)])
+    def test_pushes_the_tested_digest_and_reads_it_back(self):
+        for result in (self.raw, b"wrong digest", RuntimeError("unauthorized")):
+            reads = {"side_effect": result} if isinstance(result, RuntimeError) else {"return_value": result}
+            with (self.subTest(result=result), patch("release_images.require_private_seed"),
+                  patch("release_images.run") as run, patch("release_images.registry_manifest", **reads) as read):
+                if result == self.raw:
+                    self.assertEqual(publish("worker", self.archive, self.proof, self.release["revision"], self.auth),
+                                     digest(self.raw))
+                else:
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        publish("worker", self.archive, self.proof, self.release["revision"], self.auth)
+                self.assertEqual(run.call_args.args[-1], "docker://" + self.target)
+                self.assertIn("--preserve-digests", run.call_args.args)
+                read.assert_called_once_with(self.target, self.auth)
 
-    def test_mismatch_and_uncertain_reads_block_version_writes(self):
-        for reads in ([b"wrong digest"], [self.raw, b"existing version"], [RuntimeError("unauthorized")]):
-            with self.subTest(reads=reads), patch("release_images.require_private_seed"), patch("release_images.run") as run, patch(
-                "release_images.registry_manifest", side_effect=reads
-            ), self.assertRaises((ValueError, RuntimeError)):
-                publish("worker", self.archive, self.proof, self.release, self.auth)
-            self.assertEqual([call.args[-1] for call in run.call_args_list], ["docker://" + self.target])
-
-    def test_missing_attestations_stop_before_registry_access(self):
-        artifact(self.archive, include_attestations=False)
-        self.proof.write_text(json.dumps(identity(self.archive, self.release["revision"])))
-        with patch("release_images.run") as run, self.assertRaisesRegex(ValueError, "SBOM"):
-            publish("worker", self.archive, self.proof, self.release, self.auth)
-        run.assert_not_called()
+    def test_changed_candidate_stops_before_registry_access(self):
+        with self.archive.open("ab") as archive:
+            archive.write(b"changed")
+        with patch("release_images.require_private_seed") as seed, self.assertRaisesRegex(ValueError, "changed"):
+            publish("worker", self.archive, self.proof, self.release["revision"], self.auth)
+        seed.assert_not_called()
 
     def test_release_notes_bind_authenticated_readback_to_all_three_digests(self):
         digests = dict.fromkeys(IMAGES, digest(self.raw))
@@ -142,13 +123,13 @@ class ReleasePublicationTests(unittest.TestCase):
             "release_images.run", return_value=json.dumps(config)
         ), patch("release_images.require_anonymous_denial"), patch("builtins.print"):
             readback(body, "0.1.0", "a" * 40, self.auth)
-        self.assertEqual(read.call_count, 6)
+        self.assertEqual(read.call_count, 3)
         self.assertTrue(all(call.args[1] == self.auth for call in read.call_args_list))
 
 
 class ReleaseTagTests(unittest.TestCase):
     def setUp(self):
-        self.release = {"version": "0.1.0", "identity": "synthetic-identity"}
+        self.release = {"version": "0.1.0", "revision": "a" * 40}
         self.auth = "/synthetic/auth.json"
         self.raw = {image: f"index:{image}".encode() for image in IMAGES}
         self.digests = {image: digest(self.raw[image]) for image in IMAGES}
@@ -157,7 +138,8 @@ class ReleaseTagTests(unittest.TestCase):
         self.registry = {self.sources[image]: self.raw[image] for image in IMAGES}
         self.read = self.enterContext(patch("release_images.registry_manifest", side_effect=self.read_manifest))
         self.enterContext(patch("release_images.require_anonymous_denial"))
-        self.run = self.enterContext(patch("release_images.run", return_value="[{}]"))
+        self.labels = self.enterContext(patch("release_images.require_labels"))
+        self.run = self.enterContext(patch("release_images.run"))
 
     def read_manifest(self, reference, authfile):
         self.assertEqual(authfile, self.auth)
@@ -173,27 +155,25 @@ class ReleaseTagTests(unittest.TestCase):
         del self.registry[self.sources["byparr"]]
         with self.assertRaisesRegex(ValueError, "byparr.*registry index differs"):
             tag(self.release, self.digests, self.auth)
-        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+        self.run.assert_not_called()
 
     def test_conflicting_last_tag_blocks_every_write(self):
         self.registry[self.tags["byparr"]] = b"different index"
         with self.assertRaisesRegex(ValueError, "byparr.*existing version differs"):
             tag(self.release, self.digests, self.auth)
-        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+        self.run.assert_not_called()
 
-    def test_missing_last_signature_blocks_every_write(self):
-        self.run.side_effect = ["[{}]", "[{}]", "[]"]
-        with self.assertRaisesRegex(ValueError, "byparr.*no verified signature"):
+    def test_last_revision_mismatch_blocks_every_tag(self):
+        self.labels.side_effect = [None, None, ValueError("byparr: revision label mismatch")]
+        with self.assertRaisesRegex(ValueError, "byparr.*revision label mismatch"):
             tag(self.release, self.digests, self.auth)
-        self.assertTrue(all(call.args[:2] == ("cosign", "verify") for call in self.run.call_args_list))
+        self.run.assert_not_called()
 
     def test_rerun_accepts_matching_tags_and_only_copies_missing_tags(self):
         for image in ("worker", "library"):
             self.registry[self.tags[image]] = self.raw[image]
 
         def registry_command(*command):
-            if command[:2] == ("cosign", "verify"):
-                return "[{}]"
             self.assertEqual(command[:6], ("skopeo", "copy", "--authfile", self.auth, "--all", "--preserve-digests"))
             source, destination = (reference.removeprefix("docker://") for reference in command[6:])
             self.assertNotIn(destination, self.registry)

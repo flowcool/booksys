@@ -17,23 +17,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  scope:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      worker: ${{ steps.scope.outputs.worker }}
-      library: ${{ steps.scope.outputs.library }}
-      byparr: ${{ steps.scope.outputs.byparr }}
-      bdnex: ${{ steps.scope.outputs.bdnex }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: python3 ops/ci_scope.py "$EVENT_NAME" "$GITHUB_EVENT_PATH" "$GITHUB_OUTPUT"
   policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -46,13 +29,9 @@ jobs:
           bash ops/install_validation_tools.sh "$RUNNER_TEMP/validation-tools"
           "$RUNNER_TEMP/validation-tools/actionlint"
           "$RUNNER_TEMP/validation-tools/zizmor" --offline --no-progress .github/workflows/
-      - name: Check scope decisions with isolated Git histories
-        run: python3 -m unittest discover -s tests -p test_ci_scope.py -v
       - name: Validate generic Compose examples
         run: docker compose -f compose.ghcr.example.yaml config --quiet
   offline-tests:
-    needs: scope
-    if: needs.scope.outputs.worker == 'true' || needs.scope.outputs.library == 'true' || needs.scope.outputs.byparr == 'true' || needs.scope.outputs.bdnex == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -123,10 +102,8 @@ jobs:
         run: uv run --no-sync python -m ops.ci_offline_tests "$SHARD"
       - name: Run existing type checks
         if: matrix.shard == 1
-        run: uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
+        run: uv run --no-sync mypy booksys.py pipeline.py library booksys_core ops/image_validation.py
   worker-image:
-    needs: scope
-    if: needs.scope.outputs.worker == 'true'
     # Both syntaxes bind reusable workflows to this commit. actionlint 1.7.12
     # does not yet accept the newer $/ spelling.
     uses: ./.github/workflows/image-validation.yml # zizmor: ignore[self-repository]
@@ -134,22 +111,16 @@ jobs:
       image: worker
       dockerfile: Dockerfile
   library-image:
-    needs: scope
-    if: needs.scope.outputs.library == 'true'
     uses: ./.github/workflows/image-validation.yml # zizmor: ignore[self-repository]
     with:
       image: library
       dockerfile: Dockerfile.library
   byparr-image:
-    needs: scope
-    if: needs.scope.outputs.byparr == 'true'
     uses: ./.github/workflows/image-validation.yml # zizmor: ignore[self-repository]
     with:
       image: byparr
       dockerfile: Dockerfile.byparr
   bdnex-image:
-    needs: scope
-    if: needs.scope.outputs.bdnex == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -187,14 +158,11 @@ jobs:
   required:
     name: required
     if: ${{ always() }}
-    needs: [scope, policy, offline-tests, worker-image, library-image, byparr-image, bdnex-image]
+    needs: [policy, offline-tests, worker-image, library-image, byparr-image, bdnex-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Require success or an intentional scope skip
+      - name: Require every validation job to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: python3 ops/ci_scope.py --check-results "$RESULTS"
+        run: jq -e 'all(.[]; .result == "success")' <<<"$RESULTS"

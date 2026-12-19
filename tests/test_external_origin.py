@@ -208,7 +208,8 @@ class ExternalOriginTests(unittest.TestCase):
     def test_webtoon_pdf_publishes_and_a_series_decision_refreshes_the_cbz(self) -> None:
         from xml.etree import ElementTree
 
-        from library.mangaupdates import lookup, STATE_FILE
+        from library.mangaupdates import STATE_FILE
+        from library.primitives import atomic_yaml
         from library.stage_runtime import StageRuntime
 
         with tempfile.TemporaryDirectory() as directory:
@@ -245,12 +246,11 @@ class ExternalOriginTests(unittest.TestCase):
                 with zipfile.ZipFile(original_copy) as archive:
                     self.assertIsNone(ElementTree.fromstring(archive.read('ComicInfo.xml')).find('Writer'))
 
-                record = {'series_id': 42, 'title': 'Original Series', 'type': 'Manhwa',
-                          'url': 'https://www.mangaupdates.com/series/abc/original-series',
-                          'associated': [{'title': 'Sample Series'}],
-                          'authors': [{'name': 'Sample Writer', 'type': 'Author'}]}
-                lookup(root/'state', ['Sample Series'], request=lambda *_: {'results': [{'record': record}]})
-                self.assertTrue((root/'state'/STATE_FILE).is_file())
+                atomic_yaml(root/'state'/STATE_FILE, {'sample series': {
+                    'decision': 'accepted', 'mu_id': 42, 'title': 'Original Series',
+                    'url': 'https://www.mangaupdates.com/series/abc/original-series',
+                    'authors': [{'name': 'Sample Writer', 'type': 'Author'}],
+                }})
                 self.assertEqual(runtime.business.discover(runtime.tasks, now=stamp, keys=[key]), 1)
                 self.assertEqual(copies.step(now=stamp), 'done')
                 second = catalog.get('assets', key)['admission']

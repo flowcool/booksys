@@ -77,7 +77,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(retry_after('60, 90', received_at=0), ('invalid', None))
         self.assertEqual(retry_after(None, received_at=0), ('absent', None))
 
-    def test_reconstruction_defers_before_sending_and_does_not_renew_a_busy_chain(self):
+    def test_busy_chain_defers_a_different_reference_without_renewing(self):
         schedule = Schedule({}, timestamp=1000)
         original = schedule.record['cycle_id']
         schedule.record_outcome('item', Outcome('browser_busy', 'local'), timestamp=1890)
@@ -85,7 +85,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(schedule.record['cycle_id'], original)
         schedule.record_outcome('item', Outcome('browser_busy', 'local'), timestamp=1950)
         with self.assertRaises(Deferred):
-            schedule.before('catalogue', timestamp=2010, reconstruction_calls=2)
+            schedule.before('catalogue', timestamp=2010)
         self.assertEqual(schedule.next_due, 2910)
         self.assertIsNone(schedule.record['request_ref'])
         schedule.before('catalogue', timestamp=2910)
@@ -98,10 +98,12 @@ class ScheduleTests(unittest.TestCase):
         schedule.record_outcome('bad', Outcome('invalid_content', 'remote'), timestamp=1900)
         self.assertEqual(schedule.record['repeat_count'], 2)
 
-    def test_reconstruction_consumes_every_call_and_rejects_corrupt_schedule(self):
+    def test_busy_chain_spends_attempts_and_rejects_corrupt_schedule(self):
         schedule = Schedule({}, timestamp=1000)
         schedule.record_outcome('item', Outcome('browser_busy', 'local'), timestamp=1000)
-        schedule.before('item', timestamp=1060, reconstruction_calls=1)
+        schedule.before('item', timestamp=1060)
+        schedule.record_outcome('item', Outcome('browser_busy', 'local'), timestamp=1060)
+        schedule.before('item', timestamp=1120)
         self.assertEqual(schedule.record['busy_used'], 2)
         for field, value in (('review_block', 'false'), ('repeat_count', -1),
                              ('state', 'invented'), ('remote_deadline', 'not a time')):

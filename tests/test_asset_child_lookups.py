@@ -43,8 +43,6 @@ class AssetChildLookupTests(unittest.TestCase):
         self.assertEqual(store.get_many('assets', list(records)), records)
         self.assertEqual(store.working_set('identify', {'assets': list(records)})['assets'], records)
         self.assertEqual(store.scan('assets'), list(records.items()))
-        self.assertEqual(store.page('assets')['items'],
-                         [{'id': key, 'record': record} for key, record in records.items()])
 
         with store._database.connection(write=True) as db:
             db.execute("UPDATE asset_metadata SET next_at=now() WHERE asset=%s", (null_dates,))
