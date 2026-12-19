@@ -96,7 +96,7 @@ def retained_snapshot(packages: list[dict[str, Any]], path: Path) -> list[dict[s
     result = copy.deepcopy(packages)
     live = {p['pid']: p for p in result}
     kept: dict[Any, dict[str, Any]] = {}
-    for source, record in NativeHistory(path.parent)._snapshot_history()['acquisitions'].items():
+    for source, record in NativeHistory(path.parent)._snapshot_acquisitions().items():
         if record['phase'] == 'prepared':
             continue
         for package in record['packages'].values():

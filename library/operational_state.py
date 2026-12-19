@@ -516,6 +516,13 @@ class ProviderCache:
                     self._add_page(url, body)
 
 
+@dataclass(frozen=True)
+class _RetirementView:
+    acquisitions: dict[str, Any]
+    sources: frozenset[str]
+    pending_releases: dict[str, Any]
+
+
 class NativeHistory:
     """Keyed native effect phases. The path records provenance, never authority."""
     def __init__(self, directory: Path, *, database: Database | None = None):
@@ -567,45 +574,29 @@ class NativeHistory:
             self._database, 'retirements', (*self.RETIREMENT_TABLES, 'retirement_cursor'), load)
         return value
 
-    def retirement_sources(self) -> frozenset[str]:
-        from library.versioned import cached
-
-        def load(db: DeadlineConnection) -> frozenset[str]:
-            return frozenset(source for source, in db.execute('SELECT source FROM retirement_acquisitions'))
-
-        value: frozenset[str] = cached(
-            self._database, 'retirement-sources', ('retirement_acquisitions',), load, detached=False)
-        return value
-
-    def pending_releases(self) -> dict[str, Any]:
+    def _retirement_view(self) -> _RetirementView:
         from library.versioned import cached
         from retirement_history import validate_history
 
-        def load(db: DeadlineConnection) -> dict[str, Any]:
-            sources = [source for source, in db.execute(
-                "SELECT source FROM retirement_acquisitions WHERE phase='deleting' AND release")]
-            if not sources:
-                return {}
-            history = self._load_retirements(db, sources)
-            history['acquisitions'] = {source: record for source, record in history['acquisitions'].items()
-                                       if len(record.get('packages', {})) == 1}
-            result: dict[str, Any] = validate_history(history)['acquisitions']
-            return result
+        def load(db: DeadlineConnection) -> _RetirementView:
+            acquisitions = validate_history(self._load_retirements(db))['acquisitions']
+            pending = {source: record for source, record in acquisitions.items()
+                       if record.get('phase') == 'deleting' and record.get('release') and len(record['packages']) == 1}
+            return _RetirementView(acquisitions, frozenset(acquisitions), pending)
 
-        value: dict[str, Any] = cached(self._database, 'pending-releases', self.RETIREMENT_TABLES, load)
-        return value
-
-    def _snapshot_history(self) -> dict[str, Any]:
-        """Private read-only cache for retained_snapshot. It detaches the data it returns."""
-        from library.versioned import cached
-        from retirement_history import validate_history
-
-        def load(db: DeadlineConnection) -> dict[str, Any]:
-            return validate_history(self._load_retirements(db))
-
-        value: dict[str, Any] = cached(
+        value: _RetirementView = cached(
             self._database, 'validated-retirements', self.RETIREMENT_TABLES, load, detached=False)
         return value
+
+    def retirement_sources(self) -> frozenset[str]:
+        return self._retirement_view().sources
+
+    def pending_releases(self) -> dict[str, Any]:
+        return copy.deepcopy(self._retirement_view().pending_releases)
+
+    def _snapshot_acquisitions(self) -> dict[str, Any]:
+        """Private read-only cache for retained_snapshot. It detaches the data it returns."""
+        return self._retirement_view().acquisitions
 
     def retire(self, source: str, value: dict[str,Any]) -> None:
         with self._database.connection(write=True) as db:

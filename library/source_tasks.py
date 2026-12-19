@@ -26,13 +26,13 @@ from library.stage_model import Scan as Scan
 class _SourceProjection:
     # Private to SourcePolicy and its scan caller. The cached view is read-only.
     view: dict[str, Any]
-    keys: tuple[str, ...]
-    members: str
-    entities: list[str]
+    local_keys: tuple[str, ...]
+    input_rows_json: str
+    input_entities: list[str]
 
     def page_after(self, cursor: str, limit: int) -> tuple[tuple[str, ...], bool]:
-        start = bisect_right(self.keys, cursor)
-        return self.keys[start:start + limit], len(self.keys) > start + limit
+        start = bisect_right(self.local_keys, cursor)
+        return self.local_keys[start:start + limit], len(self.local_keys) > start + limit
 
 
 class SourcePolicy:
@@ -149,9 +149,9 @@ class SourcePolicy:
                    'source_inputs.kind,source_inputs.identity,source_inputs.original,source_inputs.registration_kind) '
                    'IS DISTINCT FROM (excluded.input_revision,excluded.method,excluded.guard,excluded.binding,'
                    'excluded.kind,excluded.identity,excluded.original,excluded.registration_kind)',
-                   (source,projection.members))
+                   (source,projection.input_rows_json))
         db.execute('DELETE FROM source_inputs WHERE source=%s AND NOT entity=ANY(%s::text[])',
-                   (source,projection.entities))
+                   (source,projection.input_entities))
 
     def prepare_progress(self, task: Task, result: dict[str, Any], *, completions: list[Any] | None = None,
                          reconciled: bool = False) -> SourceProgress:
@@ -238,7 +238,9 @@ class SourcePolicy:
             if queue is None:
                 raise LibraryError('Native source queue required')
             registration: str = row[0]
-            kind: str = decode(registration).get('kind', 'monitor')
+            kind = decode(registration).get('kind', 'monitor')
+            if kind != 'monitor':
+                raise LibraryError('Invalid native source kind')
             active = db.execute("SELECT item,input_rev,method,source,attempts,claimed_by,ready_at FROM work_items "
                                 "WHERE stage=%s AND state='claimed' AND source=%s LIMIT 1", (queue, ident)).fetchone()
             if active is not None:

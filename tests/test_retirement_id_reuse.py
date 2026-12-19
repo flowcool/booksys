@@ -10,7 +10,7 @@ from booksys_core.errors import CollectionError
 from library.codec import encode
 from library.operational_fields import sync
 from library.operational_state import NativeHistory
-from library.primitives import digest, empty
+from library.primitives import LibraryError, digest, empty
 from library.release import Release
 from postgres_fixture import create_store
 from retirement_history import evidence_digest, retained_snapshot, same_package
@@ -29,7 +29,7 @@ def history(phase, retained):
 class ReusedIdTests(unittest.TestCase):
     def snapshot(self, phase, retained, live):
         with patch('library.operational_state.NativeHistory') as native:
-            native.return_value._snapshot_history.return_value = history(phase, retained)
+            native.return_value._snapshot_acquisitions.return_value = history(phase, retained)['acquisitions']
             return retained_snapshot([live], Path('/unused/retirement.yaml'))
 
     def test_new_package_with_the_id_of_a_retired_one_is_not_an_error(self):
@@ -91,6 +91,15 @@ class RetirementGenerationTests(unittest.TestCase):
             self.assertEqual(retained_snapshot([], snapshot), [])
             native.retire(source, record)
             release.client.queue = [retained]
+            self.assertEqual(retained_snapshot([retained], snapshot), [retained])
+            with database.connection(write=True) as db:
+                db.execute("UPDATE retirement_acquisitions SET phase='retired'")
+            with self.assertRaisesRegex(LibraryError, 'Operational consistency mismatch'):
+                release.reconcile()
+            with self.assertRaisesRegex(LibraryError, 'Operational consistency mismatch'):
+                release.candidates(10)
+            self.assertEqual(release.client.deleted, [])
+            native.retire(source, record)
             self.assertEqual(release.reconcile(), 1)
             self.assertEqual(release.client.deleted, [1])
 
@@ -116,6 +125,10 @@ class RetirementGenerationTests(unittest.TestCase):
                 sync(db, 'retired_links', (source, '1', 0), broken)
             with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
                 retained_snapshot([], snapshot)
+            with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
+                release.reconcile()
+            with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
+                release.candidates(10)
 
             with database.connection(write=True) as db:
                 db.execute('DELETE FROM retired_links')
