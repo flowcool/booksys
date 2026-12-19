@@ -141,7 +141,7 @@ class SchedulingTests(unittest.TestCase):
                     return package
                 if method == 'move_package':
                     package['dest'] = params['destination']
-                    file.write_bytes(b'new')
+                    file.write_bytes(b'different size')
                     return None
                 if method == 'status_downloads':
                     return []

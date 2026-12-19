@@ -7,10 +7,11 @@ from pathlib import Path
 import unittest
 from tempfile import TemporaryDirectory
 
-from library.codec import decode, encode
+from library.codec import encode
 from library.operational_state import CollectorState, CopyOperations, apply_completion
 from library.primitives import LibraryError, empty
-from library.operational_fields import sync
+from library.store import Change
+from tests.copy_fixture import copy_operation
 from tests.postgres_fixture import create_store
 
 
@@ -24,25 +25,24 @@ class OperationalRecordsTest(unittest.TestCase):
 
     def test_legacy_record_fidelity_and_scoped_journal_selection(self):
         asset='a'*64
-        raw=encode({'record':{'format':'cbz','size':4,'pages':1,'contested':False,
-            'target':'shared','admission':{'target':'shared'},'extra':{'$booksys':True,'zero':0,'null':None,'infinity':float('inf')},
-            'page_manifest':[{'name':'one','sha256':'b'*64,'size':4}]}})
-        with self.database.connection(write=True) as db:
-            db.execute('INSERT INTO assets(id,revision,payload) VALUES(%s,7,%s)',(asset,raw))
-            sync(db, 'assets', (asset,), decode(raw)['record'])
+        record = {'sha256': asset, 'origins': [], 'format': 'cbz', 'size': 4, 'pages': 1,
+                  'contested': False, 'target': 'shared', 'provisional': {'target': 'shared'},
+                  'extra': {'$booksys': True, 'zero': 0, 'null': None, 'infinity': float('inf')},
+                  'page_manifest': [{'name': 'one', 'sha256': 'b'*64, 'size': 4}]}
+        self.store.commit(Change(upserts={'assets': {asset: record}}), expected_revision=0)
         operations = CopyOperations(self.database, 'admission')
-        for identity, owner in [('ours', asset), ('other', 'b'*64), ('invalid', None)]:
-            operations.phase({'id': identity, 'asset': owner, 'kind': 'legacy', 'manifest': {'book.cbz': ''}})
+        for identity, owner in [('ours', asset), ('other', 'b'*64)]:
+            operations.phase(copy_operation(owner, identity))
         state = CollectorState(Path('unused'), database=self.database)
         state.submission('source', {'status': 'queued', 'package_id': 0, 'links': ['u', 'u'], 'primary_links': []})
         self.assertEqual(state.monitor()['submissions']['source']['links'], ['u', 'u'])
         with self.database.connection() as db:
-            self.assertEqual(db.execute('SELECT payload FROM assets').fetchone()[0],raw)
+            self.assertEqual(encode(self.store.get('assets', asset)), encode(record))
             self.assertEqual(db.execute('SELECT contested,size FROM assets').fetchone(),(False,4))
             self.assertEqual(db.execute("SELECT position,url FROM submission_links WHERE role='links' ORDER BY position").fetchall(),[(0,'u'),(1,'u')])
             self.assertEqual(db.execute("SELECT DISTINCT asset FROM asset_destinations WHERE target='shared'").fetchall(),[(asset,)])
         selected=operations.for_asset(asset,lambda record,key:True)
-        self.assertEqual([record['id'] for record in selected],['invalid','ours'])
+        self.assertEqual([record['id'] for record in selected],['ours'])
 
     def test_deadline_and_uncertain_browser_limit_survive_write(self):
         from library.native_projection import project
@@ -62,15 +62,17 @@ class OperationalRecordsTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT remote_deadline_kind,remote_deadline_at FROM collection_checkpoints').fetchone(),('unrepresentable',None))
 
     def test_stale_completion_cannot_replace_newer_phase(self):
-        old={'id':'copy','kind':'legacy','asset':'a'*64,'phase':'intent','manifest':{}}
+        old=copy_operation('a' * 64, 'copy', phase='transforming')
         owner=CopyOperations(self.database,'admission')
         owner.phase(old)
-        completion=owner.prepare({**old,'phase':'committed'})
-        owner.phase({**old,'phase':'prepared'})
+        completion=owner.prepare({**old,'phase':'committed'}, expected='transforming')
+        assert completion is not None
+        new = copy_operation('a' * 64, 'copy', phase='prepared')
+        owner.phase(new, expected='transforming')
         with self.assertRaisesRegex(LibraryError,'Copy operation result conflict'):
             with self.database.connection(write=True) as db:
                 apply_completion(db,completion)
-        self.assertEqual(owner.get('copy'), {**old, 'phase': 'prepared'})
+        self.assertEqual(owner.get('copy'), new)
         with self.database.connection() as db:
             self.assertEqual(db.execute("SELECT phase FROM copy_operations WHERE id='copy'").fetchone(),
                              ('prepared',))

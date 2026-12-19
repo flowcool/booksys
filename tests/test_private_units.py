@@ -29,7 +29,7 @@ class PrivateUnitsTests(unittest.TestCase):
         state = snapshot('A story - Chapitre 3.cbz', pages=48, web=album)
         store, providers, tasks = Mock(), Mock(spec=Providers), Mock()
         store.result_set.return_value = state
-        store.backend.return_value.working_set.return_value = state
+        store.backend.return_value.discovery_set.return_value = state
         providers.bdnex = None
         providers.events = []
         providers.get.return_value = {'status': 'no_match'}

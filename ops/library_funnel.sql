@@ -1,5 +1,4 @@
 -- Canonical read-only library funnel. Run with search_path set to the Booksys schema.
--- Proven join (2026-12-05): every element of assets.payload.record.origins equals origins.id.
 -- One asset can carry origins from several sources; per-source rows count it once per source.
 WITH origin_source AS MATERIALIZED (
   SELECT o.id, o.state,
@@ -21,22 +20,25 @@ WITH origin_source AS MATERIALIZED (
   FROM origins o
 ),
 asset_record AS MATERIALIZED (
-  SELECT a.id, a.identity_status, a.payload::jsonb -> 'record' AS r FROM assets a
+  SELECT a.id, a.identity_status, a.work_result_status, d.work_result::jsonb AS work,
+         d.details::jsonb AS decision, e.details::jsonb AS evidence
+  FROM assets a LEFT JOIN asset_decision d ON d.asset=a.id
+  LEFT JOIN asset_evidence e ON e.asset=a.id
 ),
 asset_fact AS MATERIALIZED (
   SELECT ar.id AS asset,
-    coalesce(ad.status, 'none') AS admission,
+    coalesce(op.status, 'none') AS admission,
     coalesce(ar.identity_status, 'unknown') AS identity,
-    ar.r #>> '{work_result,status}' AS work_status,
-    ar.r #>> '{work_result,reason_code}' AS reason_code,
+    ar.work_result_status AS work_status,
+    ar.work ->> 'reason_code' AS reason_code,
     EXISTS (SELECT 1 FROM work_items m WHERE m.stage = 'metadata' AND m.item = ar.id
             AND m.input_rev LIKE 'identification-replay:%') AS identification_replay_scheduled,
-    coalesce(ar.r -> 'work_result' ->> 'reason', '(no work result)') AS reason,
-    coalesce(ar.r -> 'work_result' -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
-    jsonb_path_exists(ar.r, '$.barcode.codes[*].isbn') AS has_isbn,
-    coalesce(ar.r -> 'printed' ->> 'status', '(not read)') AS printed,
-    jsonb_array_length(CASE WHEN jsonb_typeof(ar.r -> 'bdnex' -> 'candidates') = 'array'
-      THEN ar.r -> 'bdnex' -> 'candidates' ELSE '[]'::jsonb END) AS bdnex_candidates,
+    coalesce(ar.work ->> 'reason', '(no work result)') AS reason,
+    coalesce(ar.work -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
+    coalesce(jsonb_path_exists(ar.evidence, '$.barcode.codes[*].isbn'), false) AS has_isbn,
+    coalesce(ar.evidence -> 'printed' ->> 'status', '(not read)') AS printed,
+    jsonb_array_length(CASE WHEN jsonb_typeof(ar.decision -> 'bdnex' -> 'candidates') = 'array'
+      THEN ar.decision -> 'bdnex' -> 'candidates' ELSE '[]'::jsonb END) AS bdnex_candidates,
     (SELECT CASE e.detail
         WHEN 'unknown Reading CBZ published' THEN 'published'
         WHEN 'unknown Reading copy already published' THEN 'already_published'
@@ -52,12 +54,11 @@ asset_fact AS MATERIALIZED (
       ) e ON e.at = w.completed_at AND e.from_state = 'claimed' AND e.to_state = 'done'
       WHERE w.stage = 'reading' AND w.item = ar.id AND w.state = 'done') AS reading_outcome
   FROM asset_record ar LEFT JOIN asset_admission ad ON ad.asset = ar.id
+  LEFT JOIN copy_operations op ON (op.namespace,op.id)=('admission',ad.operation)
 ),
 asset_source AS MATERIALIZED (
-  SELECT DISTINCT ar.id AS asset, os.source, os.channel
-  FROM asset_record ar
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(ar.r -> 'origins', '[]'::jsonb)) x(origin)
-  JOIN origin_source os ON os.id = x.origin
+  SELECT DISTINCT ar.source AS asset, os.source, os.channel
+  FROM asset_origin ar JOIN origin_source os ON os.id=ar.target
 ),
 origin_rows AS (
   SELECT source, channel, sum(n) AS origins,

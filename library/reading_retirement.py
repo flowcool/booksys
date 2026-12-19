@@ -195,8 +195,7 @@ class ReadingRetirement:
                 or admission.get('manifest', {}).get('book.cbz') != sha):
             raise LibraryError('Reading handoff does not match the current classified admission')
         verify_admission(self.operations, asset, admission)
-        if any(op['phase'] not in ('committed', 'interrupted', 'capacity_aborted')
-               for op in self.operations.for_asset(asset, lambda op, key: bool(op['asset'] == key))):
+        if self.operations.has_nonterminal(asset):
             raise LibraryError('Admission recovery is pending for this asset')
         path = admission_path(self.root, admission['target'])
         receipt = receipt_for(self.root, admission)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from datetime import date, datetime
+import hashlib
 import json
 import math
 from typing import Any
@@ -107,9 +108,12 @@ def decode(payload: str) -> Any:
         raise CodecError('Invalid encoded legacy value') from exc
 
 
+def value_digest(value: Any) -> str:
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
 def state_digest(state: dict[str, Any]) -> str:
     """Streaming semantic digest; media strings are never concatenated globally."""
-    import hashlib
     from library.primitives import TABLES
     result = hashlib.sha256()
     def add(value: Any) -> None:

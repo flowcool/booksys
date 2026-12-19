@@ -24,8 +24,8 @@ class ReaderReferenceTests(unittest.TestCase):
             store: Store = create_store(self, Path(folder), state)  # type: ignore[no-untyped-call]
             with store._database.connection(write=True) as db:
                 db.execute("""
-                    INSERT INTO assets (id, revision, payload)
-                    SELECT encode(sha256(int4send(n)), 'hex'), 1, '{"record":{}}'
+                    INSERT INTO assets (id, revision, format, size, explicit_nulls, reader_identity)
+                    SELECT encode(sha256(int4send(n)), 'hex'), 1, 'cbz', 1, '{}', '{}'
                     FROM generate_series(1, 2048) AS seed(n)
                 """)
                 db.execute('ANALYZE assets')
@@ -37,5 +37,5 @@ class ReaderReferenceTests(unittest.TestCase):
                         plan = '\n'.join(row[0] for row in db.execute(
                             'EXPLAIN (COSTS OFF) ' + DEFAULT_IN_USE_SQL, (key,)
                         ))
-                    self.assertIn('Index Scan using assets_reader_default', plan)
+                    self.assertIn('Index Only Scan using assets_selection', plan)
                     self.assertIn('Index Cond:', plan)

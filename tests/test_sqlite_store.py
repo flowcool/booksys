@@ -21,8 +21,8 @@ class StoreTests(unittest.TestCase):
                 verify_startup(directory)
 
             with store._database.connection(write=True) as db:
-                db.execute('UPDATE meta SET schema_version=1 WHERE singleton=1')
-            with self.assertRaisesRegex(LibraryError, 'Catalogue authority or schema mismatch'):
+                db.execute('UPDATE meta SET schema_version=2 WHERE singleton=1')
+            with self.assertRaisesRegex(LibraryError, 'Catalogue schema mismatch: expected 3, found 2'):
                 verify_startup(directory)
 
     def test_origin_commit_and_deletion_on_fresh_catalogue(self):
@@ -36,20 +36,6 @@ class StoreTests(unittest.TestCase):
             store.commit(Change(deletes={'origins': ['origin']}), expected_revision=revision)
             self.assertIsNone(store.get('origins', 'origin'))
             store.audit()
-
-    def test_audit_rejects_broken_relation_index(self):
-        with tempfile.TemporaryDirectory() as folder:
-            state = empty()
-            aid = 'a' * 64
-            state['origins']['parent'] = {'source': 'fixture', 'pid': 1, 'fid': 1,
-                                          'path': 'album.cbz', 'sha256': aid, 'availability': 'validated'}
-            state['assets'][aid] = {'sha256': aid, 'size': 1, 'format': 'cbz', 'origins': ['parent']}
-            store = create_store(self, Path(folder), state)
-            store.audit()
-            with store._database.connection(write=True) as db:
-                db.execute('DELETE FROM asset_origin')
-            with self.assertRaisesRegex(LibraryError, 'Catalogue relation index differs from record'):
-                store.audit()
 
     def test_audit_rejects_broken_bundle_link(self):
         from library.codec import encode

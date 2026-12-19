@@ -17,6 +17,7 @@ from booksys_core.errors import ResultInputsChanged
 from library.admission import AdmissionPublisher, settle_pending_classified
 from library.business_stages import BusinessStages
 from library.cli import main, parser, run
+from library.codec import value_digest
 from library.existing_reader_copies import ExistingReaderCopies
 from library.intake import receive
 from library.metadata import Providers
@@ -186,7 +187,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
     def test_first_holding_rollback_refuses_changed_owner_missing_drift_or_collision(self):
         for damage, reason in (
-                ('owner', 'Admission ownership changed'),
+                ('owner', 'Admission differs from its committed operation'),
                 ('missing', 'Published admission target is missing'),
                 ('drifted', 'Managed file drift'),
                 ('retained-drift', 'Managed file drift'),
@@ -205,7 +206,10 @@ class ReaderSelectionTests(unittest.TestCase):
                         **{field: stranded[field] for field in ('status', 'target', 'manifest', 'signature')},
                         'operation': 'a' * 32,
                     }
-                    store.save(state, expected=state['revision'])
+                    with self.assertRaisesRegex(LibraryError, reason):
+                        store.save(state, expected=state['revision'])
+                    self.assertEqual(manifest(target), stranded['manifest'])
+                    continue
                 elif damage == 'missing':
                     target.rename(publisher.recovery / 'outside-this-journal')
                 elif damage == 'drifted':
@@ -400,7 +404,7 @@ class ReaderSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
                 retirement.run(*args, action='retire-and-reclaim')
             alias.unlink()
-            with patch.object(retirement.operations, 'for_asset', return_value=[{'phase': 'prepared'}]):
+            with patch.object(retirement.operations, 'has_nonterminal', return_value=True):
                 with self.assertRaisesRegex(LibraryError, 'Admission recovery is pending'):
                     retirement.run(*args, action='retire-and-reclaim')
             with patch('library.reading_retirement.atomic_yaml', side_effect=RuntimeError('before receipt')):
@@ -757,8 +761,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / previous['target']), previous['manifest'])
 
     def test_published_rollback_refuses_changed_ownership_or_unsafe_paths(self):
-        for damage, reason in (('owner', 'Admission ownership changed'),
-                               ('missing', 'Previous admission target is missing'),
+        for damage, reason in (('missing', 'Previous admission target is missing'),
                                ('drifted', 'Previous admission target failed verification'),
                                ('collision', 'Unadmitted recovery target already exists')):
             with self.subTest(damage=damage):
@@ -769,11 +772,11 @@ class ReaderSelectionTests(unittest.TestCase):
                 old_target = publisher.root / previous['target']
                 old_recovery = publisher.recovery / 'outside-this-journal'
                 retained = publisher.recovery / (stranded['id'] + '-unadmitted')
-                if damage == 'owner':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['operation'] = 'a' * 32
+                state = store.working_set('admit', {'assets': [first]})
+                state['assets'][first]['admission']['operation'] = 'a' * 32
+                with self.assertRaisesRegex(LibraryError, 'Admission differs from its committed operation'):
                     store.save(state, expected=state['revision'])
-                elif damage == 'missing':
+                if damage == 'missing':
                     old_target.rename(old_recovery)
                 elif damage == 'drifted':
                     (old_target / 'fiche.md').write_text('changed')
@@ -807,20 +810,6 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.root / previous['target']).exists())
         self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
-        self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
-
-    def test_published_copy_already_owned_by_the_catalogue_stays_exposed(self):
-        store, _, first, publisher = self.copies()
-        _, stranded = self.strand_replacement(publisher, first)
-        with publication_lock(store.directory, publisher.root):
-            settle_pending_classified(store, publisher.root, publisher.operations)
-            publisher.operations.phase(stranded)
-            self.identify(store, first, {'title': 'Current work'})
-            self.assertTrue(settle_pending_classified(store, publisher.root, publisher.operations))
-
-        self.assertEqual(publisher.operations.get(stranded['id'])['phase'], 'committed')
-        self.assertEqual(store.get('assets', first)['admission']['operation'], stranded['id'])
-        self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
 
     def test_new_classified_copy_commits_prior_readback_before_preparing_its_own(self):
@@ -1029,9 +1018,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.identify(store, second, work, ref_b, 'e2' if edition else None)
                 publisher.publish_asset(first)
                 if reason == 'pages_unavailable':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['transformation'].pop('page_manifest')
-                    store.save(state, expected=state['revision'])
+                    # A copy from before page proofs: neither the operation nor the admission has one.
+                    admission = store.get('assets', first)['admission']
+                    admission['transformation'].pop('page_manifest')
+                    with store.backend()._database.connection(write=True) as db:
+                        db.execute('UPDATE copy_proof SET page_manifest=NULL WHERE operation=%s', (admission['operation'],))
+                        db.execute('UPDATE copy_operations SET proof_digest=%s WHERE id=%s',
+                                   (value_digest(admission['transformation']), admission['operation']))
                 published = publisher.publish_asset(second)
                 self.assertTrue((publisher.root / published['target'] / 'book.cbz').is_file())
                 entry = store.get('assets', second)
@@ -1064,18 +1057,20 @@ class ReaderSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store = create_catalog(self, root / 'state')
+            from tests.copy_fixture import copy_operation
             operations = CopyOperations(store.backend()._database, 'admission')
             for phase in ('committed', 'interrupted', 'capacity_aborted'):
-                operations.phase({'id': phase, 'phase': phase})
+                operations.phase(copy_operation('a' * 64, phase, phase=phase))
             command = ['booksys', '--state', str(store.directory), 'reader-selection', '--isolated',
                        '--library', str(root / 'library'), '--reception', str(root / 'reception'),
                        '--select', 'keep', 'retain', '--apply']
             with (patch('sys.argv', command),
                   patch('library.cli.run', return_value={'status': 'retained'}) as apply,
                   patch.object(CopyOperations, 'records', side_effect=LibraryError('Full journal read'))):
-                for phase in ('published', None, 'interrupted'):
+                for phase in ('published', 'interrupted'):
                     with self.subTest(phase=phase), redirect_stdout(io.StringIO()) as output:
-                        operations.phase({'id': 'candidate', 'phase': phase})
+                        operations.phase(copy_operation('a' * 64, 'candidate', phase=phase),
+                                         expected=None if phase == 'published' else 'published')
                         expected = {'status': 'retained'} if phase == 'interrupted' else {
                             'status': 'blocked', 'reason': 'Reconcile copy journals before a local catalogue write',
                         }

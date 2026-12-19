@@ -194,11 +194,8 @@ def admission_path(root: Path, relative: str) -> Path:
 
 
 def verify_admission(operations: CopyOperations, key: str, admission: dict[str, Any]) -> None:
-    operation = operations.get(admission['operation'])
-    if (not operation or operation.get('phase') != 'committed' or operation.get('asset') != key
-            or operation.get('kind') != 'admission'
-            or any(admission.get(field) != operation.get(field) for field in
-                   ('status', 'signature', 'target', 'manifest', 'transformation'))):
+    committed = operations.admission(key, admission['operation'])
+    if committed is None or committed != admission:
         raise LibraryError('Reader copy differs from its committed operation')
 
 

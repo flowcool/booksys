@@ -549,15 +549,20 @@ class ContinuousReadingTests(unittest.TestCase):
             self.addCleanup(service.close)
             asset = 'f' * 64
             with catalog.backend()._database.connection(write=True) as db:
-                db.execute("INSERT INTO assets (id,revision,payload) "
-                           "SELECT lpad(n::text,64,'0'),0,'{}' FROM generate_series(1,%s) n", (PAGE,))
-                db.execute("INSERT INTO assets (id,revision,payload) VALUES (%s,0,'{}')", (asset,))
-                db.execute("INSERT INTO asset_admission (asset,status) SELECT id,'holding' FROM assets")
-                db.execute("UPDATE asset_admission SET status='classified', operation='fixture-op' WHERE asset=%s",
-                           (asset,))
-                db.execute("INSERT INTO copy_operations (namespace,id,phase,ownership_valid,payload) "
-                           "VALUES ('admission','fixture-op','committed',true,"
-                           "json_build_object('committed_at', %s::timestamptz)::text)", (now,))
+                db.execute("""
+                    INSERT INTO assets (id,revision,format,size,explicit_nulls,reader_identity)
+                    SELECT lpad(n::text,64,'0'),0,'cbz',1,'{}','{}' FROM generate_series(1,%s) n
+                    UNION ALL SELECT %s,0,'cbz',1,'{}'::text[],'{}'::jsonb
+                    """, (PAGE, asset))
+                db.execute("""
+                    INSERT INTO copy_operations
+                        (namespace,id,asset,kind,phase,target,signature,status,schema,created_at,committed_at,proof_digest,residual)
+                    SELECT 'admission', CASE WHEN id=%s THEN 'fixture-op' ELSE id END, id, 'admission','committed',
+                           'book--'||id||'--000000000000','signature',CASE WHEN id=%s THEN 'classified' ELSE 'holding' END,
+                           1,%s,%s,'synthetic','{}'
+                    FROM assets
+                    """, (asset, asset, now, now))
+                db.execute('INSERT INTO asset_admission(asset,operation) SELECT asset,id FROM copy_operations')
 
             with (patch('library.reading_continuous.monotonic') as clock,
                   patch.object(service.actor, 'execute', return_value=StepResult('done')) as publish):

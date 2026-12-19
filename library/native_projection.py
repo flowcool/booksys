@@ -11,7 +11,7 @@ from library.primitives import LibraryError, digest
 from library.stage_model import instant, METHODS
 
 
-def project(queue: str, value: dict[str, Any], *, auxiliary: dict[str, Any] | None = None) -> dict[str, Any]:
+def project(queue: str, value: dict[str, Any]) -> dict[str, Any]:
     items: dict[str, Any] = {}
     bindings: dict[str,Any]={}
     if value.get('version') != 1 or not isinstance(value.get('submissions'), dict) or not isinstance(value.get('categories'), dict):

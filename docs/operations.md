@@ -306,13 +306,11 @@ uses a single snapshot. The journal reflects the time it was read. The report
 also counts receipts whose catalogue record is missing. For those receipts
 the screen can use only the retained reading path.
 
-## Operational schema 2
+## Operational schema 3
 
 Stage workers and the library CLI verify the PostgreSQL authority and schema at
 startup. Standalone mirror routing runs a full catalogue audit.
 
-Schema 2 stores operational scalars and queried collections in typed columns
-and keyed relations. Exact raw values still fence completions. PostgreSQL
-keeps the compact reader identity current on asset inserts and payload updates.
-Historical conversions and index installers remain available in Booksys
-v0.2.88. Use the tooling that matches the retained database for recovery.
+Schema 3 keeps admission proof in the copy operation and points the current
+asset to it. See the [schema map](schema-3.md) for the cold conversion.
+Use tools that match the retained database schema for recovery.

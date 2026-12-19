@@ -200,6 +200,8 @@ class Database:
         connection.autocommit = True
         try:
             connection.execute(sql.SQL('SET search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
+            # Reads touch a few keys through many joins. Stale estimates start JIT: 39 ms to compile a 0.2 ms query.
+            connection.execute('SET jit=off')
         except BaseException:
             connection.close()
             raise

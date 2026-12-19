@@ -32,11 +32,11 @@ class BusinessStages:
         if backend is None:
             raise LibraryError('Independent stages require PostgreSQL authority')
         if keys is None:
-            keys = [key for key, _ in backend.scan('assets', after=after, limit=limit)]
+            keys = backend.scan_ids('assets', after=after, limit=limit)
         references = None
         for key in keys:
             # Discovery needs the decision closure. The executing stage prepares its own write snapshot.
-            state = backend.working_set('identify', {'assets': [key]}, media=False)
+            state = backend.discovery_set(key)
             if key not in state['assets']:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':

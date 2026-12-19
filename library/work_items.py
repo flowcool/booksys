@@ -102,6 +102,7 @@ class WorkItems:
             conn.execute(f'SET search_path TO {self.db.schema}')
             conn.execute("SET lock_timeout='5s'")
             conn.execute("SET statement_timeout='30s'")
+            conn.execute('SET jit=off')           # see postgres.Database._open
             conn.execute("SET idle_in_transaction_session_timeout='60s'")
             self._local.conn = conn
         try:

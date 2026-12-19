@@ -62,6 +62,43 @@ class CopyRecoveryTests(unittest.TestCase):
             self.assertEqual(manifest(writer.root/old['target']), retained)
             self.assertIsNone(catalog.get('assets', asset).get('admission'))
 
+    def test_restart_retires_unprepared_intents_without_exposing_media(self):
+        for phase in ('intent', 'transforming'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                catalog, reception, _, asset = setup_library(root, self)
+                def crash(at, _):
+                    if at == phase:
+                        raise RuntimeError('interrupted before proof')
+                writer = AdmissionPublisher(catalog, reception, root/'library', isolated=True,
+                                            local_recovery=True, fault=crash)
+                with self.assertRaisesRegex(RuntimeError, 'before proof'):
+                    writer.publish_asset(asset)
+                operation, = writer.reconcile(asset=asset)
+                self.assertEqual(operation['phase'], 'interrupted')
+                self.assertFalse((writer.root/operation['target']).exists())
+                self.assertIsNone(catalog.get('assets', asset).get('admission'))
+
+    def test_missing_prepared_proof_stops_recovery_before_exposure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog, reception, _, asset = setup_library(root, self)
+            def crash(at, _):
+                if at == 'prepared':
+                    raise RuntimeError('interrupted before exposure')
+            writer = AdmissionPublisher(catalog, reception, root/'library', isolated=True,
+                                        local_recovery=True, fault=crash)
+            with self.assertRaisesRegex(RuntimeError, 'before exposure'):
+                writer.publish_asset(asset)
+            prepared, = writer.operations.for_asset(asset, writer.operation_applies)
+            with catalog.backend()._database.connection(write=True) as db:
+                db.execute("DELETE FROM copy_proof WHERE namespace='admission' AND operation=%s", (prepared['id'],))
+            with self.assertRaisesRegex(LibraryError, 'Missing transformation proof'):
+                writer.reconcile(asset=asset)
+            self.assertFalse((writer.root/prepared['target']).exists())
+            self.assertEqual(manifest(writer.staging/prepared['id']), prepared['manifest'])
+            self.assertIsNone(catalog.get('assets', asset).get('admission'))
+
     def test_decoder_failure_retains_exit_or_signal_without_untrusted_stderr(self):
         from unittest.mock import Mock
         from library.decode import run

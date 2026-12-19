@@ -1,6 +1,7 @@
 -- Return only the stored inputs needed by the screen, one row at a time.
 WITH members AS (
-    SELECT asset AS id, true AS held, false AS queued FROM asset_admission WHERE status = 'holding'
+    SELECT p.asset AS id, true AS held, false AS queued FROM asset_admission p
+    JOIN copy_operations o ON (o.namespace,o.id)=('admission',p.operation) WHERE o.status='holding'
     UNION ALL
     SELECT id, true, false FROM assets WHERE work_result_status = 'private'
     UNION ALL
@@ -48,8 +49,13 @@ SELECT jsonb_build_object(
 )::text
 FROM cohort c
 JOIN assets a ON a.id = c.id
+LEFT JOIN asset_evidence e ON e.asset=a.id
+LEFT JOIN asset_decision d ON d.asset=a.id
+LEFT JOIN asset_proof p ON p.asset=a.id
 CROSS JOIN LATERAL (
-    SELECT a.payload::jsonb -> 'record' AS record OFFSET 0
+    SELECT coalesce(e.details::jsonb,'{}') || coalesce(d.details::jsonb,'{}')
+        || jsonb_build_object('disposition', a.disposition, 'disposition_reason', a.disposition_reason,
+                              'work_result', d.work_result::jsonb, 'embedded', p.details::jsonb -> 'embedded') AS record
 ) input
 LEFT JOIN LATERAL (
     SELECT jsonb_object_agg(o.id, jsonb_build_object(
