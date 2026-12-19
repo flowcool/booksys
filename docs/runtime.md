@@ -133,7 +133,7 @@ files and does not retry the ambiguous link. An old pending replacement also
 keeps its existing publication record. A downgrade to a release that can replace
 reading files requires disabling reading publication on that release.
 
-## Reading names and one-time relocation
+## Reading names and retained relocation maps
 
 Booksys uses the names in [specification 0003](specs/0003-work-identification-and-metadata.md#reading-names).
 The accepted BD or Manga number gives the volume. The accepted Comics number
@@ -155,41 +155,9 @@ it cannot change the accepted primary number or catalogue identity.
 Published periodicals retain their private admission files. Automatic private
 retirement still applies to classified book admissions only.
 
-Run the one-time inventory from the configured copies environment. Review every
-move, unchanged path, hold and unmanaged path. Extract the inventory's `plan`
-as JSON and approve its exact SHA-256 before apply.
-Start the new worker with `BOOKSYS_READING_PUBLICATION_PAUSE=1` for the
-cutover. The pause stops new reader-facing publication and keeps private
-retirement active. Refresh the inventory while paused. An unexpected receipt
-change invalidates the plan before its first write.
-
-```sh
-python -m library.reading_relocation --state STATE inventory
-python -m library.reading_relocation --state STATE preview MANIFEST SHA256
-python -m library.reading_relocation --state STATE apply MANIFEST SHA256
-python -m library.reading_relocation --state STATE rollback MANIFEST SHA256
-```
-
-Pause other writers to the reader-facing tree. The relocation journal pauses
-normal publication until apply or rollback finishes. Apply creates hard links
-on the same mount and verifies the approved inode and current digest before
-unlinking old names. It copies no CBZ payload bytes. Budget space for directory
-entries and the journal. Keep the same mounted filesystem for retries, or hold
-the move if its recorded device or inode changed. Source and destination
-overlaps stay held. Rollback uses the same manifest and refuses changed
-files or occupied paths. Do it before resuming other writers.
-Remove the pause after verifying the completed move or rollback.
-
-For adult reclassification, use the same commands with `--adult` after
-`--state STATE`. For example, use
-`python -m library.reading_relocation --state STATE --adult inventory`
-to list the moves and holds. The adult journal uses
-`.booksys/reading-adult-relocation.yaml`. Keep the prior naming journal.
-If a CBZ needs the adult rating, the manifest marks it with `tag_adult`.
-An existing periodical stays at the same path under `periodicals/`.
-Allow space for one new CBZ per marked entry. Keep the original file and
-the proof under `.booksys/reading-adult-files/` for rollback. Pause Komga
-and other writers until the post-apply preview passes for the same manifest.
+Keep both historical relocation journals under `.booksys/`.
+Require `phase: complete` or `phase: rolled-back` in each existing journal before upgrading.
+Keep the original reader-facing files and recovery proof.
 Use `reading/adult/` as a separate Komga library root.
 
 The original publication ledger stays immutable. The relocation journal

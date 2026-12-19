@@ -280,7 +280,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
         from library.reading import ReadingPublisher, candidate
         from library.reading_continuous import ReadingContinuous
-        from library.reading_relocation import ReadingRelocation, snapshot_hash
+        from reading_relocation_fixture import record_move
         from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for
 
         store, reception, key, publisher = self.copies()
@@ -328,12 +328,9 @@ class ReaderSelectionTests(unittest.TestCase):
 
         public.write_bytes(edited)
         original_inode = public.stat().st_ino
-        relocation = ReadingRelocation(reading)
-        report = relocation.inventory(store)
-        self.assertEqual(report['held'], [])
-        self.assertEqual(len(report['plan']['moves']), 1)
-        self.assertEqual(relocation.run(report['plan'], snapshot_hash(report['plan']), 'apply')['status'], 'complete')
         effective = reading_root / 'bd/Fixture/Fixture v01 - Revised.cbz'
+        public.rename(effective)
+        record_move(reading, book.issue_key, legacy, str(effective.relative_to(reading_root)))
         self.assertEqual(effective.read_bytes(), edited)
         self.assertEqual(effective.stat().st_ino, original_inode)
         self.assertFalse(public.exists())
@@ -353,7 +350,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
     def test_first_automatic_reclaim_proves_identical_public_bytes(self):
         from library.reading import ReadingPublisher, candidate
-        from library.reading_relocation import ReadingRelocation, snapshot_hash
+        from reading_relocation_fixture import record_move
         from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for, seal_for
 
         store, reception, key, publisher = self.copies()
@@ -378,14 +375,12 @@ class ReaderSelectionTests(unittest.TestCase):
             legacy = public.with_name('T01 - First.cbz')
             public.rename(legacy)
             reading.save({book.issue_key: {**reservations[book.issue_key], 'target': str(legacy.relative_to(root))}})
-            relocation = ReadingRelocation(reading)
-            plan = relocation.inventory(store)['plan']
-            plan_hash = snapshot_hash(plan)
-            self.assertEqual(relocation.run(plan, plan_hash, 'apply')['status'], 'complete')
+            legacy.rename(public)
+            record_move(reading, book.issue_key, str(legacy.relative_to(root)), str(public.relative_to(root)))
             with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
                 retirement.run(*args, action='retire-and-reclaim')
-            self.assertEqual(relocation.run(plan, plan_hash, 'rollback')['status'], 'rolled-back')
-            legacy.rename(public)
+            from library.reading_relocation import ReadingRelocation
+            ReadingRelocation(reading).journal.unlink()
             reading.save(reservations)
 
             public.unlink()

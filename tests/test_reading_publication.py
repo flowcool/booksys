@@ -61,128 +61,26 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(target))
         self.assertEqual(self.publisher.publish(book, None), 'already_published')
 
-    def test_adult_relocation_uses_migrated_path_and_rolls_back_original_bytes(self) -> None:
+    def test_completed_adult_relocation_uses_the_prior_naming_map(self) -> None:
         from dataclasses import replace
-        from unittest.mock import Mock, patch
-        from zipfile import ZipFile
+        from reading_relocation_fixture import record_move
 
-        import yaml
-
-        from library.reading_relocation import ReadingRelocation
-
-        with ZipFile(self.source, 'w') as archive:
-            archive.writestr('001.png', b'page')
-            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy</Genre></ComicInfo>')
-        book = Candidate('a' * 64, hashlib.sha256(self.source.read_bytes()).hexdigest(), self.source,
-                         'BD', 'Series', '1', 'Title')
+        book = self.candidate(family='BD', series='Series')
         self.assertEqual(self.publisher.publish(book, None), 'published')
         original_receipts = self.publisher.journal.read_bytes()
-        catalogue = Mock()
-        result = {'status': 'identified', 'work': {'family': 'BD', 'series': 'Series',
-                                                  'number': '1', 'title': 'New title'}}
-        catalogue.backend.return_value.get.return_value = {'work_result': result}
-        naming = ReadingRelocation(self.publisher)
-        naming.run(naming.inventory(catalogue)['plan'], 'naming', 'apply')
-        old = self.root / 'bd/Series/Series v01 - New title.cbz'
-        new = self.root / 'adult/Series/Series v01 - New title.cbz'
-        result['classification'] = {'provenance': [{'source': 'bedetheque', 'url': 'reference',
-                                                   'field': 'genres', 'value': ['Érotique']}]}
-
-        relocation = ReadingRelocation(self.publisher, adult=True)
-        report = relocation.inventory(catalogue)
-        plan = report['plan']
-        self.assertEqual(report['held'], [])
-        self.assertEqual(plan['moves'][0]['source'], old.relative_to(self.root).as_posix())
-        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
-        self.assertFalse(relocation.journal.exists())
-        self.assertTrue(old.is_file())
-        original_link = os.link
-
-        def link_then_stop(source: Path, target: Path, *, follow_symlinks: bool = True) -> None:
-            original_link(source, target, follow_symlinks=follow_symlinks)
-            if target == new:
-                raise RuntimeError('interrupted after link')
-
-        with patch('library.reading_relocation.os.link', side_effect=link_then_stop):
-            with self.assertRaisesRegex(RuntimeError, 'after link'):
-                relocation.run(plan, 'adult', 'apply')
-        self.assertTrue(old.is_file())
-        self.assertEqual(relocation.run(plan, 'adult', 'apply')['status'], 'complete')
-        self.assertFalse(old.exists())
-        with ZipFile(new) as archive:
-            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
-            self.assertIn(b'<Genre>Fantasy</Genre>', archive.read('ComicInfo.xml'))
-        self.assertEqual(self.publisher.locations()[book.issue_key][0], new.relative_to(self.root).as_posix())
+        original = self.publisher.records()[book.issue_key]['target']
+        named = 'bd/Series/Series v01 - New title.cbz'
+        (self.root / original).rename(self.root / named)
+        record_move(self.publisher, book.issue_key, original, named)
+        adult = 'adult/Series/Series v01 - New title.cbz'
+        (self.root / adult).parent.mkdir(parents=True, mode=0o755)
+        (self.root / named).rename(self.root / adult)
+        record_move(self.publisher, book.issue_key, named, adult, adult=True)
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], adult)
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
         self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
-        naming_journal = naming.journal.read_bytes()
-        with patch.object(yaml, 'load', wraps=yaml.load) as load:
-            self.assertEqual(self.publisher.publish(book, None), 'already_published')
-        self.assertEqual(sum(call.args[0] == naming_journal for call in load.call_args_list), 1)
         next_book = replace(book, asset='b' * 64, issue='2')
-        self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - Title.cbz')
-        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
-        self.assertEqual(relocation.run(plan, 'adult', 'rollback')['status'], 'rolled-back')
-        self.assertEqual(old.read_bytes(), self.source.read_bytes())
-        self.assertFalse(new.exists())
-
-    def test_adult_relocation_tags_periodical_in_place_and_restores_original(self) -> None:
-        from dataclasses import replace
-        from unittest.mock import Mock, patch
-        from zipfile import ZipFile
-
-        from library.readers import sha256
-        from library.reading_relocation import ReadingRelocation
-
-        with ZipFile(self.source, 'w') as archive:
-            archive.writestr('001.png', b'page')
-            archive.writestr('ComicInfo.xml', '<ComicInfo><Genre>Fantasy</Genre></ComicInfo>')
-        book = Candidate('a' * 64, sha256(self.source), self.source, 'Periodical', 'Vécu', '1', '')
-        rated = replace(book, asset='b' * 64, issue='2', name=replace(book.naming(), issue='2', adult=True))
-        for item in (book, rated):
-            self.assertEqual(self.publisher.publish(item, None), 'published')
-        relative = book.naming().target()
-        target = self.root / relative
-        original = target.read_bytes()
-        receipts = self.publisher.journal.read_bytes()
-        rated_target = self.root / rated.naming().target()
-        rated_before = (rated_target.stat().st_ino, rated_target.read_bytes())
-        catalogue = Mock()
-        catalogue.backend.return_value.get.return_value = {'origins': ['adult']}
-        origin = 'telegram-archive/BD_X18/1_Vecu.cbz'
-        catalogue.backend.return_value.get_many.return_value = {'adult': {
-            'path': origin, 'source': 'external:' + origin, 'telegram': {'channel': 1235693416, 'topic': None}}}
-
-        relocation = ReadingRelocation(self.publisher, adult=True)
-        report = relocation.inventory(catalogue)
-        self.assertEqual(report['held'], [])
-        self.assertEqual(report['unchanged'], [rated.naming().target()])
-        plan = report['plan']
-        move, = plan['moves']
-        self.assertEqual((move['source'], move['target'], move['tag_adult']), (relative, relative, True))
-        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
-        self.assertEqual(target.read_bytes(), original)
-        replace_file = os.replace
-
-        def replace_then_stop(source: Path, destination: Path) -> None:
-            replace_file(source, destination)
-            if destination == target:
-                raise RuntimeError('interrupted after replacement')
-
-        with patch('library.reading_relocation.os.replace', side_effect=replace_then_stop):
-            with self.assertRaisesRegex(RuntimeError, 'after replacement'):
-                relocation.run(plan, 'adult', 'apply')
-        self.assertEqual(relocation.run(plan, 'adult', 'apply')['status'], 'complete')
-        kept = self.publisher.private / 'reading-adult-files' / (book.asset + '.original')
-        self.assertEqual(kept.read_bytes(), original)
-        with ZipFile(target) as archive:
-            self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
-            self.assertIn(b'<Genre>Fantasy</Genre>', archive.read('ComicInfo.xml'))
-            self.assertEqual(archive.read('001.png'), b'page')
-        self.assertEqual(relocation.run(plan, 'adult', 'preview')['status'], 'verified')
-        self.assertEqual(relocation.run(plan, 'adult', 'rollback')['status'], 'rolled-back')
-        self.assertEqual(target.read_bytes(), original)
-        self.assertEqual(self.publisher.journal.read_bytes(), receipts)
-        self.assertEqual((rated_target.stat().st_ino, rated_target.read_bytes()), rated_before)
+        self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - The first.cbz')
 
     def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
         from unittest.mock import Mock
@@ -238,13 +136,12 @@ class ReadingPublicationTests(unittest.TestCase):
                               allow_integrals=False, proofs={})
         self.assertEqual(book.naming().target(), 'adult/Series/Series v01.cbz')
 
-    def test_exact_relocation_resumes_hardlink_and_preserves_receipts_and_edited_bytes(self) -> None:
-        from dataclasses import asdict, replace
-        from unittest.mock import patch
+    def test_retained_relocation_blocks_writes_until_complete_and_reserves_aliases(self) -> None:
+        from dataclasses import replace
 
         from library.primitives import LibraryLockBusy
         from library.reading_names import ReadingName
-        from library.reading_relocation import Move, ReadingRelocation, snapshot_hash
+        from reading_relocation_fixture import record_move
 
         book = self.candidate(family='Comics', series='Batman')
         qualified = replace(book, name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
@@ -259,63 +156,16 @@ class ReadingPublicationTests(unittest.TestCase):
         immutable = {'asset': book.asset, 'sha256': book.sha256, 'target': old, 'previous': '', 'pending': False}
         self.publisher.save({book.issue_key: immutable})
         original_journal = self.publisher.journal.read_bytes()
-        info = source.stat()
-        move = Move(book.asset, book.issue_key, qualified.issue_key, book.sha256, old, new,
-                    hashlib.sha256(edited).hexdigest(), len(edited), info.st_dev, info.st_ino, info.st_mtime_ns)
-        plan = {'schema': 1, 'moves': [asdict(move)], 'receipts_sha256': snapshot_hash(self.publisher.records())}
-        relocation = ReadingRelocation(self.publisher)
-        digest = hashlib.sha256(repr(plan).encode()).hexdigest()
-
-        occupied = target.with_name(target.name.lower())
-        occupied.write_bytes(b'unmanaged')
-        with self.assertRaisesRegex(LibraryError, 'case or Unicode collision'):
-            relocation.run(plan, digest, 'preview')
-        occupied.unlink()
-        self.assertEqual(relocation.run(plan, digest, 'preview')['status'], 'verified')
-        self.assertFalse(relocation.journal.exists())
-        with patch('library.reading_relocation.MAX_PLAN_BYTES', 32):
-            with self.assertRaisesRegex(LibraryError, 'journal exceeds its size limit'):
-                relocation.run(plan, digest, 'apply')
-        self.assertTrue(source.is_file())
-        self.assertFalse(target.exists())
-        self.assertFalse(relocation.journal.exists())
-        paused = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None, paused=True)
-        with self.assertRaisesRegex(LibraryLockBusy, 'paused'):
-            paused.publish(qualified, None)
-        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
-        original_link = os.link
-
-        def stop_after_link(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
-            with self.assertRaisesRegex(LibraryLockBusy, 'Another library operation is active'):
-                self.publisher.publish(qualified, None)
-            original_link(source, destination, follow_symlinks=follow_symlinks)
-            raise RuntimeError('interrupted after link')
-
-        with patch('library.reading_relocation.os.link', side_effect=stop_after_link):
-            with self.assertRaisesRegex(RuntimeError, 'interrupted after link'):
-                relocation.run(plan, digest, 'apply')
-        self.assertTrue(source.samefile(target))
+        record_move(self.publisher, book.issue_key, old, new, alias=qualified.issue_key, phase='moving')
         with self.assertRaises(LibraryLockBusy):
             self.publisher.publish(qualified, None)
-        restarted = ReadingRelocation(self.publisher)
-        self.assertEqual(restarted.run(plan, digest, 'apply')['status'], 'complete')
-        self.assertFalse(source.exists())
+        source.rename(target)
+        record_move(self.publisher, book.issue_key, old, new, alias=qualified.issue_key)
+        self.assertEqual(self.publisher.locations()[book.issue_key], (new, qualified.issue_key))
         self.assertEqual(target.read_bytes(), edited)
-        self.assertEqual(target.stat().st_ino, info.st_ino)
         self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
         self.assertEqual(self.publisher.publish(replace(qualified, asset='b' * 64), None), 'already_published')
         self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64), None), 'already_published')
-        with self.assertRaisesRegex(LibraryError, 'qualified start year'):
-            self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None)
-        source.write_bytes(edited)
-        with self.assertRaisesRegex(LibraryError, 'approved current bytes'):
-            restarted.run(plan, digest, 'rollback')
-        source.unlink()
-        self.assertEqual(restarted.run(plan, digest, 'rollback')['status'], 'rolled-back')
-        self.assertEqual(source.read_bytes(), edited)
-        self.assertFalse(target.exists())
-        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
-        self.assertEqual(restarted.run(plan, digest, 'apply')['status'], 'complete')
         new_issue = self.candidate(b'new issue', title='New', asset='c', family='Comics', series='Batman', issue='2')
         new_issue = replace(new_issue, name=ReadingName('Comics', 'Batman', 'New', year=2003, issue='2'))
         self.assertEqual(self.publisher.publish(new_issue, None), 'published')
@@ -323,33 +173,6 @@ class ReadingPublicationTests(unittest.TestCase):
         another_run = self.candidate(b'different run', asset='d', family='Comics', series='Batman')
         another_run = replace(another_run, name=ReadingName('Comics', 'Batman', year=2011, issue='1'))
         self.assertEqual(self.publisher.publish(another_run, None), 'published')
-
-    def test_inventory_holds_only_conflicting_series_folders(self) -> None:
-        from unittest.mock import Mock
-
-        from library.reading_relocation import ReadingRelocation
-
-        catalogue = Mock()
-        catalogue.backend.return_value.get.side_effect = lambda kind, asset, **kwargs: {
-            'work_result': {'status': 'identified', 'work': {
-                'family': 'BD', 'series': series[asset], 'number': numbers[asset]}}}
-        series, numbers, records = {}, {}, {}
-        self.publisher.private.mkdir(mode=0o700)
-        family = self.root / 'bd'
-        family.mkdir(mode=0o755)
-        for letter, name, number in (('a', 'Le Club', '1'), ('b', 'Club', '2'), ('c', 'Unrelated', '1')):
-            book = self.candidate(asset=letter, series=name, issue=number)
-            series[book.asset], numbers[book.asset] = name, number
-            old = f'bd/{name}/T0{number}.cbz'
-            source = self.root / old
-            source.parent.mkdir(mode=0o755)
-            source.write_bytes(b'old bytes')
-            records[book.issue_key] = {'asset': book.asset, 'sha256': book.sha256, 'target': old,
-                                      'previous': '', 'pending': False}
-        self.publisher.save(records)
-        report = ReadingRelocation(self.publisher).inventory(catalogue)
-        self.assertEqual({row['asset'] for row in report['held']}, {'a' * 64, 'b' * 64})
-        self.assertEqual([row['asset'] for row in report['plan']['moves']], ['c' * 64])
 
     def test_oversized_name_intent_does_not_block_ordinary_publication(self) -> None:
         from dataclasses import replace
@@ -929,7 +752,6 @@ class ContinuousReadingTests(unittest.TestCase):
         from library.catalog import Catalog
         from library.operational_state import ProviderCache
         from library.reading_continuous import ReadingContinuous
-        from library.reading_relocation import ReadingRelocation
         from test_library_publish import setup_library
 
         setup = cast(Callable[[Path, unittest.TestCase], tuple[Catalog, Path, Path, str]], setup_library)
@@ -1019,8 +841,6 @@ class ContinuousReadingTests(unittest.TestCase):
                 if target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
-                    if case == 'one-shot':
-                        self.assertEqual(ReadingRelocation(publisher).inventory(catalog)['unchanged'], [target])
                     if case in ('adult-series', 'adult-one-shot'):
                         with ZipFile(reading / target) as archive:
                             self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
