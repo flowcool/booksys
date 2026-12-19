@@ -409,7 +409,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                             state['origins'][oid] = {**previous, **size_fields, 'observed_at': origin['observed_at'],
                                 'transfer_status': 0, 'transfer_error': bool(item.get('error')), 'decoder_readiness': readiness}
                             continue
-                        result = inspect_file(path, stable_seconds=stable_seconds, barcode=True)
+                        result = inspect_file(path, stable_seconds=stable_seconds, barcode=True, managed_intake=True)
                         if result.get('reason') == 'Stage enclosing deadline exceeded':
                             raise RuntimeError(result['reason'])
                         use_bundle = result['status'] == 'bundle' or (

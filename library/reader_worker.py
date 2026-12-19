@@ -331,31 +331,39 @@ def main() -> None:
     path, original_suffix = Path(sys.argv[1]), sys.argv[2]
     operation = sys.argv[3]
     work = Path(sys.argv[4])
-    if operation in ('barcode_pages', 'printed_pages'):
+    if operation in ('barcode_pages', 'intake_barcode_pages', 'printed_pages'):
         from booksys_core.diagnostics import exception_details
         from library.file_pages import BARCODE_METHOD, barcode_hits, boundary, raster, selected_pages
 
         request = json.load(sys.stdin)
-        if sha256(path) != request['asset_sha256']:
+        intake_cbz = operation == 'intake_barcode_pages'
+        manifest = request['manifest']
+        if not intake_cbz and sha256(path) != request['asset_sha256']:
             raise LibraryError('Evidence asset hash drift')
         codes = []
         images = []
         incomplete = False
         issue = ''
-        pages = boundary(request['pages']) if operation == 'barcode_pages' else list(range(1, min(2, request['pages']) + 1))
-        for page, name, data in selected_pages(path, request['format'], request['manifest'],
-                                               pages):
-            try:
-                if operation == 'barcode_pages':
-                    codes.extend(barcode_hits(data, page, name))
-                else:
-                    raster(data, 1568).save(work / f'{page}.jpg', 'JPEG', quality=85)
-                    images.append({'page': page, 'member': name, 'source_sha256': hashlib.sha256(data).hexdigest()})
-            except (LibraryError, OSError, ValueError, RuntimeError) as exc:
-                incomplete = True
-                if not issue:
-                    details = exception_details(exc)
-                    issue = f'Page {page}: {details.get("message") or details["exception_type"]}'
+        barcodes = operation != 'printed_pages'
+        pages = boundary(request['pages']) if barcodes else list(range(1, min(2, request['pages']) + 1))
+        try:
+            for page, name, data in selected_pages(path, request['format'], manifest, pages):
+                try:
+                    if barcodes:
+                        codes.extend(barcode_hits(data, page, name))
+                    else:
+                        raster(data, 1568).save(work / f'{page}.jpg', 'JPEG', quality=85)
+                        images.append({'page': page, 'member': name, 'source_sha256': hashlib.sha256(data).hexdigest()})
+                except (LibraryError, OSError, ValueError, RuntimeError) as exc:
+                    incomplete = True
+                    if not issue:
+                        details = exception_details(exc)
+                        issue = f'Page {page}: {details.get("message") or details["exception_type"]}'
+        except (LibraryError, KeyError, ValueError, TypeError, zipfile.BadZipFile):
+            if not intake_cbz:
+                raise
+            print(json.dumps({'status': 'rejected', 'reason': 'Intake barcode pages differ from the validated CBZ manifest'}))
+            return
         print(json.dumps({'status': 'extracted', 'images': images, 'incomplete': incomplete, 'issue': issue}
                          if operation == 'printed_pages' else
                          {'method': BARCODE_METHOD, 'codes': codes, 'incomplete': incomplete}))
