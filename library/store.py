@@ -411,6 +411,16 @@ class Store:
             self.verify(db)
             return db.execute(DEFAULT_IN_USE_SQL, (key,)).fetchone() is not None
 
+    def scan_ids(self, kind: str, *, after: str = '', limit: int = 100) -> list[str]:
+        """Read the next page of current IDs for a resumable discovery pass."""
+        self._kind(kind)
+        if not 1 <= limit <= 256:
+            raise LibraryError('Invalid discovery page')
+        with self._database.connection() as db:
+            self.verify(db)
+            return [row[0] for row in db.execute(
+                f'SELECT id FROM {kind} WHERE id>%s ORDER BY id LIMIT %s', (after, limit))]
+
     def scan(self, kind: str, *, after: str = '', limit: int = 100,
              filters: dict[str, Any] | None = None) -> list[tuple[str, dict[str, Any]]]:
         """Bounded key scan for periodic discovery; a new pass covers insertions.

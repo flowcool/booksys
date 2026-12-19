@@ -52,7 +52,7 @@ class StageRuntime:
         store = self.tasks.store
         # Scan at most one hundred assets per pass and reuse changed IDs between five-minute full scans.
         if not after and time.monotonic() - self._done_at >= 300:
-            # A full pass reads every asset (844 assets, 65 MB): it also covers the obligations that depend on runtime state.
+            # A full pass covers obligations that depend on runtime state, even for unchanged assets.
             self._pass_revision = store.polled_revision()
             self._pending_keys = []
         elif not after:
@@ -64,10 +64,10 @@ class StageRuntime:
                 self._seen_revision = revision
             chunk, self._pending_keys = self._pending_keys[:100], self._pending_keys[100:]
             return self.business.discover(self.tasks, now=now, keys=chunk) if chunk else 0
-        page = store.scan('assets', after=after, limit=100)
-        count = self.business.discover(self.tasks, now=now, keys=[key for key, _ in page])
+        page = store.scan_ids('assets', after=after, limit=100)
+        count = self.business.discover(self.tasks, now=now, keys=page)
         finished = len(page) < 100
-        state.save_discovery('' if finished else page[-1][0])
+        state.save_discovery('' if finished else page[-1])
         if finished:
             self._done_at = time.monotonic()
             self._seen_revision = self._pass_revision if self._pass_revision is not None else -1
