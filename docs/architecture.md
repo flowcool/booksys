@@ -137,8 +137,11 @@ A failure retains progress and retries the cycle after its normal pause.
 ## Submission and recovery
 
 An item maps to one package. Its name starts with a deterministic hash of its source URL.
-All unique URLs from every hoster are included. The collector does not select a preferred mirror.
-pyLoad applies its own filename and duplicate handling. The pipeline does not verify content identity across mirrors.
+The collector retains all unique URLs from every hoster. The submission sends
+one selected hoster set. See [native pyLoad acquisition](operations.md#native-pyload-acquisition)
+for host priority, the bounded mirror fallback and operator retry.
+pyLoad applies its own filename and duplicate handling. Intake checks archive
+completeness. The pipeline does not verify content identity across mirrors.
 
 The journal records these steps:
 

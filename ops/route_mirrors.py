@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline import Pyload
+from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV
 from library.catalog import Catalog, lock, atomic_yaml
 from mirror_routing import route_package, restore_package
 from mirrors import public_hosts
@@ -57,8 +59,10 @@ def main() -> int:
             NativeHistory(args.journal.parent).route(str(entry['package_id']),operation)
         print(json.dumps({'outcome': 'restored', 'pid': entry['package_id']}))
     else:
+        has_primary = entry.get('primary_links') or (entry.get('links') if entry.get('primary_host') else None)
+        availability = None if has_primary or NATIVE_DOWNLOAD_HOSTS_ENV in os.environ else public_hosts()
         result = route_package(client, args.source, entry, records[args.source], routing_state(Catalog(args.library_state), args.source),
-                               args.reception, args.journal, apply=args.apply, availability=public_hosts())
+                               args.reception, args.journal, apply=args.apply, availability=availability)
         print(json.dumps(result))
     return 0
 
