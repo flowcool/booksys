@@ -184,10 +184,14 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                 if item['status'] == 0:
                     file = reception_path(reception, package['folder'], item['name'])
                     known = origins.get(item['fid'], {})
-                    if known.get('sha256') and sha256(file) != known['sha256']:
+                    stamp = fingerprint(file)
+                    checksum = sha256(file)
+                    if fingerprint(file) != stamp:
+                        raise CollectionError('Completed source changed during routing')
+                    if known.get('sha256') and checksum != known['sha256']:
                         raise CollectionError('Completed file differs from canonical technical proof')
                     operation['files'][str(item['fid'])] = {'path': str(file.relative_to(reception)),
-                        'fingerprint': list(fingerprint(file)), 'sha256': sha256(file)}
+                        'fingerprint': list(stamp), 'sha256': checksum}
         if not apply:
             return {'outcome': 'planned', 'kind': operation['kind'], 'pid': pid, 'stop_active_only': True}
         journal['packages'][key] = operation

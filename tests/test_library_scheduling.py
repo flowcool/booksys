@@ -104,6 +104,49 @@ class SchedulingTests(unittest.TestCase):
                 self.assertEqual(result['outcome'], 'unchanged')
                 self.assertEqual([call.args[0] for call in client.call.call_args_list].count('add_package'), 1)
 
+    def test_routing_hashes_once_before_parking_and_checks_for_drift(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from booksys_core.errors import CollectionError
+        from library.readers import sha256
+        from mirror_routing import route_package
+
+        source = 'https://fixture.bookys-ebooks.com/comics/example'
+        url = 'https://primary.example/one'
+        entry = {'package_id': 7, 'name': 'Booksys-fixture', 'primary_links': [url]}
+        package = {'pid': 7, 'name': entry['name'], 'folder': 'original', 'dest': 1,
+                   'links': [{'fid': 11, 'url': url, 'name': 'book.cbz', 'status': 0}]}
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
+                patch('mirror_routing.sha256', wraps=sha256) as hash_file:
+            root = Path(temp)
+            reception = root / 'in'
+            file = reception / 'original/book.cbz'
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b'old')
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
+            history.return_value.routing.return_value = {'schema': 1, 'packages': {}}
+            state = {'origins': {'o': {'source': source, 'pid': 7, 'fid': 11,
+                                       'availability': 'validated', 'sha256': sha256(file)}}}
+
+            def call(method, **params):
+                if method == 'get_package_data':
+                    return package
+                if method == 'move_package':
+                    package['dest'] = params['destination']
+                    file.write_bytes(b'new')
+                    return None
+                if method == 'status_downloads':
+                    return []
+                self.fail(method)
+
+            client = Mock(admission=None, mutation=None)
+            client.call.side_effect = call
+            with self.assertRaisesRegex(CollectionError, 'Completed source changed during routing'):
+                route_package(client, source, entry, {}, state, reception, root / 'routing.yaml', apply=True)
+            hash_file.assert_called_once_with(file)
+            self.assertEqual(history.return_value.route.call_args.args[1]['phase'], 'parked')
+
     def test_native_fallback_delay_recovers_a_stopped_package_without_writes(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

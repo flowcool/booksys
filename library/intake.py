@@ -377,7 +377,6 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                             and previous.get('path') == origin['path']
                             and known.get('status') == 'validated' and known.get('size') == stamp[2]
                             and known.get('format') == path.suffix.lower().lstrip('.')
-                            and sha256(path) == previous['sha256']
                             and sha256(path) == previous['sha256'] and list(fingerprint(path)) == stamp):
                         state['origins'][oid] = {**previous, **size_fields, 'fingerprint': stamp,
                             'availability': 'validated', 'reason': '',
