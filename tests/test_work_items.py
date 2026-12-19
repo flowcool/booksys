@@ -200,7 +200,6 @@ class WorkItemsTests(unittest.TestCase):
                 self.assertTrue(work.retry(item, 'TimeoutError: unavailable', timedelta(minutes=5), now=T0))
                 for days in (1, 7, 30):
                     at = T0 + timedelta(days=days)
-                    self.assertEqual(work.revive(stage, now=at), 0)
                     self.assertEqual(work.add(stage, 'poison', input_rev='r1', method='m1', next_at=at, now=at), 'same')
                     self.assertIsNone(work.claim(stage, 'w', now=at))
                 self.assertEqual(self.state(stage, 'poison'), 'failed')
@@ -233,7 +232,6 @@ class WorkItemsTests(unittest.TestCase):
             assert item is not None and item.attempts == 1
             work.retry(item, error, timedelta(minutes=5), now=at)
             self.assertEqual(sum(event[2] == 'failed' for event in work.events('metadata', 'm')), expected)
-            work.revive('metadata', now=at + timedelta(hours=7))
 
 
 if __name__ == '__main__':

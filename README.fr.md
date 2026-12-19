@@ -15,7 +15,6 @@ Chaque étape dispose de son propre processus de traitement.
 
 | Service | Rôle |
 | --- | --- |
-| `controller` | Sert la page web et les commandes HTTP dans son propre processus. |
 | `discovery` | Détecte les travaux à créer et actualise les observations. |
 | `collection` | Collecte les pages et les liens de la source. |
 | `intake` | Examine les fichiers reçus et valide leur format. |
@@ -58,7 +57,6 @@ Préparer les éléments suivants avant le démarrage :
    Préserver la configuration pyLoad, ses comptes et les téléchargements originaux.
 4. Sélectionner le réseau externe existant avec `BOOKSYS_NETWORK`.
    Fournir le groupe de contrôle avec `BOOKSYS_CGROUP_PARENT`.
-   Définir les adresses et noms HTTP attendus.
 5. Activer les cinq étapes avec
    `BOOKSYS_WORK_STAGES=collection,intake,metadata,copies,routing`.
    Fournir les autres variables obligatoires indiquées dans le fichier Compose.
@@ -110,7 +108,7 @@ Vérifier les services et leurs journaux :
 
 ```bash
 docker compose --env-file .env -f compose.stack.yaml ps
-docker compose --env-file .env -f compose.stack.yaml logs --since 10m controller collection intake metadata copies routing
+docker compose --env-file .env -f compose.stack.yaml logs --since 10m discovery collection intake metadata copies routing
 ```
 
 [`ops/health.py`](ops/health.py) affiche l'âge de l'observation pyLoad,

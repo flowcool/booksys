@@ -133,17 +133,6 @@ def schema(db: DeadlineConnection) -> None:
     db.execute('CREATE TABLE attachments (digest TEXT COLLATE \"C\" PRIMARY KEY, encoding TEXT COLLATE \"C\" NOT NULL, '
                'original_length INTEGER NOT NULL, relative_path TEXT COLLATE \"C\" NOT NULL)')
 
-    db.execute('CREATE TABLE operator_rows(id TEXT COLLATE \"C\" PRIMARY KEY,source_ref TEXT COLLATE \"C\" NOT NULL,title TEXT COLLATE \"C\" NOT NULL,'
-               'author TEXT COLLATE \"C\" NOT NULL,isbn TEXT COLLATE \"C\" NOT NULL,series TEXT COLLATE \"C\" NOT NULL,status TEXT COLLATE \"C\" NOT NULL,'
-               'transfer TEXT COLLATE \"C\" NOT NULL,intake TEXT COLLATE \"C\" NOT NULL,identity TEXT COLLATE \"C\" NOT NULL,publication TEXT COLLATE \"C\" NOT NULL,'
-               'reason TEXT COLLATE \"C\" NOT NULL,ocr TEXT COLLATE \"C\" NOT NULL,search_text TEXT COLLATE \"C\" NOT NULL,payload TEXT COLLATE \"C\" NOT NULL)')
-    for column in ('source_ref', 'title', 'series', 'status', 'transfer', 'intake', 'identity', 'publication'):
-        db.execute(f'CREATE INDEX operator_rows_{column} ON operator_rows({column},source_ref,id)')
-    db.execute('CREATE TABLE operator_sort(id TEXT COLLATE \"C\" NOT NULL REFERENCES operator_rows(id) ON DELETE CASCADE, '
-               'field TEXT COLLATE \"C\" NOT NULL,value BYTEA NOT NULL,PRIMARY KEY(id,field))')
-    db.execute('CREATE INDEX operator_sort_order ON operator_sort(field,value,id)')
-
-
 class Store:
     def __init__(self, directory: Path, *, authority: str, database: Database | None = None):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', authority):
@@ -204,7 +193,6 @@ class Store:
                     sync(db,kind,(ident,),record)
                     store._relations(db, kind, ident, record)
                     store._validate_links(db, kind, ident, record)
-            store._refresh_rows(db, {kind: set(state[kind]) for kind in TABLES})
         from library.stage_tasks import StageTasks
         StageTasks.upgrade(store, importing=import_identity is not None)
         from library.versioned import install
@@ -439,101 +427,6 @@ class Store:
                 + ' ORDER BY id LIMIT %s', (after, *(filters[key] for key in sorted(filters) if filters[key] is not None), limit)).fetchall()
             return [(row[0], self.restore(row[1],media=False,typed=(kind,row[2:]))) for row in rows]
 
-    def _refresh_rows(self, db: DeadlineConnection, changed: dict[str, set[str]]) -> None:
-        from library.projection import operator_row
-        affected = set(changed.get('origins', set()))
-        assets = set(changed.get('assets', set()))
-        for aid in assets:
-            affected.update(row[0] for row in db.execute('SELECT id FROM origins WHERE asset_id=%s', (aid,)))
-        def get(kind: str, ident: str | None) -> dict[str, Any]:
-            row = db.execute(f'SELECT payload FROM {kind} WHERE id=%s', (ident,)).fetchone()
-            return self.restore(row[0], media=False) if row else {}
-        for oid in sorted(affected):
-            origin = get('origins', oid)
-            if not origin:
-                db.execute('DELETE FROM operator_rows WHERE id=%s', (oid,))
-                continue
-            asset = get('assets', origin.get('sha256'))
-            value = operator_row(oid, origin, asset, {})
-            columns = ('source_id', 'title', 'author', 'isbn', 'series', 'status', 'transfer',
-                       'intake', 'identity', 'publication', 'reason', 'ocr')
-            db.execute('INSERT INTO operator_rows VALUES (' + ','.join(['%s'] * 15) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(c+'=excluded.'+c for c in ('source_ref','title','author','isbn','series','status','transfer','intake','identity','publication','reason','ocr','search_text','payload')),
-                       (oid, *(value[key] for key in columns),
-                        ' '.join(str(value[key]) for key in ('title', 'author', 'isbn', 'series', 'reason')).casefold(),
-                        json.dumps(value, ensure_ascii=False, allow_nan=False)))
-
-            from library.sorting import storage_key
-            for name in columns[1:]:
-                db.execute('INSERT INTO operator_sort VALUES (%s,%s,%s) '
-                           'ON CONFLICT(id,field) DO UPDATE SET value=excluded.value',
-                           (oid,name,storage_key(str(value[name]))))
-
-    def operator_page(self, *, filters: dict[str, str] | None = None, search: str = '',
-                      sort: str = 'title', cursor: str | None = None, limit: int = 50, descending: bool = False, page: int = 1) -> dict[str, Any]:
-        import re
-        filters = filters or {}
-        allowed = ('status', 'transfer', 'intake', 'identity', 'publication')
-        if (type(page) is not int or not 1 <= page <= 200000 or set(filters) - set(allowed) or sort not in ('title', 'author', 'isbn', 'series', 'reason', 'ocr', *allowed)
-                or type(descending) is not bool or type(search) is not str or len(search) > 240 or type(limit) is not int or not 1 <= limit <= 50
-                or any(type(v) is not str or len(v) > 240 for v in filters.values())):
-            raise LibraryError('Invalid operator query')
-        shape = hashlib.sha256(encode([filters, search, sort, limit, descending]).encode()).hexdigest()
-        offset, expected = (page - 1) * limit, None
-        if cursor:
-            try:
-                token = json.loads(base64.b64decode(cursor, altchars=b'-_', validate=True)) if len(cursor) <= 2048 else {}
-                if (set(token) != {'shape', 'revision', 'offset'} or token['shape'] != shape
-                        or type(token['offset']) is not int or not 0 <= token['offset'] <= 10000000):
-                    raise ValueError('cursor')
-                offset, expected = token['offset'], token['revision']
-            except (ValueError, TypeError, KeyError) as exc:
-                raise LibraryError('Invalid operator cursor') from exc
-        with self._database.connection() as db:
-            revision, _ = self.check(db)
-            freshness = self._freshness(db)
-            if expected is not None and expected != freshness:
-                raise LibraryError('Stale operator cursor')
-            conditions, values = [], []
-            for name in sorted(filters):
-                conditions.append(name + '=%s')
-                values.append(filters[name])
-            if search:
-                conditions.append('strpos(search_text,%s)>0')
-                values.append(search.casefold())
-            where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
-            direction = ' DESC' if descending else ''
-            groups = db.execute('WITH matches AS (SELECT source_ref,min(id) AS representative FROM operator_rows'
-                + where + ' GROUP BY source_ref) SELECT m.source_ref,r.' + sort + ',r.payload FROM matches m '
-                'JOIN operator_rows r ON r.id=m.representative JOIN operator_sort s ON s.id=r.id '
-                'AND s.field=%s ORDER BY s.value' + direction + ',m.source_ref LIMIT %s OFFSET %s',
-                (*values,sort,limit+1,offset)).fetchall()
-            result = []
-            for source, _, representative in groups[:limit]:
-                rows = db.execute('SELECT payload FROM operator_rows WHERE source_ref=%s ORDER BY id LIMIT 51',
-                                  (source,)).fetchall()
-                result.append({'id': source, 'representative': json.loads(representative), 'rows': [json.loads(row[0]) for row in rows[:50]],
-                               'children_after': json.loads(rows[49][0])['id'] if len(rows) > 50 else None})
-            counts = db.execute('SELECT count(DISTINCT source_ref),count(*) FROM operator_rows' + where, values).fetchall()[0]
-            facets = {name: [row[0] for row in db.execute(f'SELECT DISTINCT {name} FROM operator_rows ORDER BY {name}')]
-                      for name in allowed}
-            next_cursor = base64.urlsafe_b64encode(json.dumps({'shape': shape, 'revision': freshness,
-                         'offset': offset + limit}).encode()).decode() if len(groups) > limit else None
-            return {'schema': 1, 'revision': revision, 'groups': result, 'cursor': next_cursor,
-                    'counts': {'sources': counts[0], 'origins': counts[1]}, 'facets': facets, 'page': page,
-                    'pages': max(1, (counts[0] + limit - 1) // limit)}
-
-    def operator_children(self, source: str, *, after: str = '', limit: int = 50) -> dict[str, Any]:
-        import re
-        if (not isinstance(source, str) or not re.fullmatch('[0-9a-f]{64}', source)
-                or not isinstance(after, str) or len(after) > 128 or type(limit) is not int or not 1 <= limit <= 50):
-            raise LibraryError('Invalid source child query')
-        with self._database.connection() as db:
-            revision, _ = self.check(db)
-            rows = db.execute('SELECT id,payload FROM operator_rows WHERE source_ref=%s AND id>%s ORDER BY id LIMIT %s',
-                              (source, after, limit + 1)).fetchall()
-            return {'revision': revision, 'rows': [json.loads(row[1]) for row in rows[:limit]],
-                    'children_after': rows[limit - 1][0] if len(rows) > limit else None}
-
     def working_set(self, action: str, refs: dict[str, list[str]], *, media: bool = True,
                     _db: DeadlineConnection | None = None,
                     _payloads: dict[str, dict[str, tuple[str, dict[str, Any]]]] | None = None) -> dict[str, Any]:
@@ -638,9 +531,6 @@ class Store:
                     if source == kind:
                         if relations[name].get(ident, set()) != set(expected.get(name, [])):
                             raise LibraryError('Catalogue relation index differs from record')
-
-    def backup(self, destination: Path) -> Store:
-        raise LibraryError('SQLite restore is retired; recover current PostgreSQL state forward')
 
     @staticmethod
     def _guard_keys(state: dict[str, Any], claims: dict[str, list[str]] | None = None) -> set[str]:
@@ -786,7 +676,6 @@ class Store:
                                 if target == kind:
                                     for owner,payload in db.execute(f'SELECT e.id,e.payload FROM {source} e JOIN {name} r ON e.id=r.source WHERE r.target=%s',(ident,)):
                                         self._validate_links(db,source,owner,self.restore(payload,media=False))
-                        self._refresh_rows(db,{kind:set(change.upserts.get(kind,{}))|set(change.deletes.get(kind,[])) for kind in TABLES})
                         for obligation in obligations or []:
                             if now is None:
                                 raise LibraryError('Obligations require time')

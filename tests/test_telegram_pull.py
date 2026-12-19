@@ -255,7 +255,6 @@ class TelegramPullTests(unittest.TestCase):
 
     def test_webtoon_receipts_reach_review_or_publish_cbz_through_normal_queues(self):
         from PIL import Image
-        from library.api import PublicAPI
         from library.stage_runtime import StageRuntime
         from library.telegram_pull import TelegramPull
 
@@ -303,11 +302,11 @@ class TelegramPullTests(unittest.TestCase):
         target = indexed["admission"]["target"]
         self.assertTrue(target.startswith("webtoon/Sample Series/7/"))
         self.assertTrue((self.root / "library" / target / "book.cbz").is_file())
+        self.assertEqual(indexed["work_result"]["status"], "webtoon")
+        self.assertEqual(missing["work_result"]["collection"], "webtoon")
+        self.assertEqual(conflict["work_result"]["collection"], "webtoon")
         self.assertEqual(missing["work_result"]["reason_code"], "webtoon_missing_index_title")
         self.assertEqual(conflict["work_result"]["reason_code"], "webtoon_conflicting_series")
-        api = PublicAPI(self.root, host="localhost", reception=runtime.reception)
-        counts = api.invoke("status", {"host": "localhost", "origin": "", "token": "", "payload": {}})["counts"]
-        self.assertEqual((counts["webtoon_assets"], counts["webtoon_review_assets"], counts["webtoon_copies"]), (1, 2, 1))
         providers.bdnex.match.assert_not_called()
 
     def test_concurrent_registration_and_conflict_keep_one_origin_and_task(self):

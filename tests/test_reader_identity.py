@@ -8,8 +8,7 @@ from unittest.mock import Mock, patch
 
 from library.admission import AdmissionPublisher
 from library.codec import encode
-from library.primitives import LibraryError, empty
-from library.reader_identity import backfill, install
+from library.primitives import empty
 from library.reader_selection import identity
 from library.store import query_values
 from tests.postgres_fixture import create_store
@@ -22,43 +21,6 @@ class ReaderIdentityTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = create_store(self, Path(folder.name), empty())
         self.database = self.store._database
-
-    def test_batch_resume_and_legacy_writes(self):
-        # Simulate the table layout before the candidate and a stopped partial run.
-        with self.database.connection(write=True) as db:
-            db.execute('ALTER TABLE assets DROP COLUMN reader_identity')
-            db.execute('DROP TRIGGER set_reader_identity ON assets')
-            legacy_sql = 'INSERT INTO assets (id, revision, payload) VALUES (%s, 7, %s)'
-            raw = encode({'record': {'work_result': {'status': 'identified', 'work': {'title': 'First'}}}})
-            db.execute(legacy_sql, ('first', raw))
-            db.execute(legacy_sql, ('unknown', encode({'record': {}})))
-        with self.assertRaisesRegex(LibraryError, 'conversion required'):
-            self.store.classified_works()
-        with self.database.connection(write=True) as db:
-            install(db, self.database.schema)
-            db.execute("UPDATE assets SET reader_identity=reader_identity_v1(payload) WHERE id='first'")
-        with self.assertRaisesRegex(LibraryError, 'conversion required'):
-            self.store.classified_works()
-
-        report = backfill(self.database, authority='test', seconds=30, batch_size=1)
-        self.assertEqual((report['assets_updated'], report['assets_checked']), (1, 2))
-        repeat = backfill(self.database, authority='test', seconds=30, batch_size=1)
-        self.assertEqual((repeat['assets_updated'], repeat['assets_checked']), (0, 2))
-        with self.database.connection(write=True) as db:
-            self.assertEqual(db.execute("SELECT payload,revision FROM assets WHERE id='first'").fetchone(), (raw, 7))
-            self.assertEqual(db.execute('SELECT schema_version,global_revision FROM meta').fetchone(), (2, 0))
-            # The previous worker's INSERT and ON CONFLICT path never names the new column.
-            raw = encode({'record': {'work_result': {'status': 'identified', 'work': {'title': 'Replacement'}}}})
-            upsert = legacy_sql + ' ON CONFLICT(id) DO UPDATE SET payload=excluded.payload'
-            db.execute(upsert, ('new', raw))
-            db.execute(upsert, ('first', raw))
-            self.assertEqual(db.execute("""
-                SELECT id,reader_identity #>> '{work,title}' FROM assets ORDER BY id
-            """).fetchall(), [('first', 'Replacement'), ('new', 'Replacement'), ('unknown', None)])
-        with self.database.connection(write=True) as db:
-            db.execute("UPDATE assets SET reader_identity='{}' WHERE id='first'")
-        with self.assertRaisesRegex(LibraryError, 'readback mismatch: assets first'):
-            backfill(self.database, authority='test', seconds=30)
 
     def test_classified_order_and_selection_match_legacy_query(self):
         work_result = {

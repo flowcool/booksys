@@ -208,7 +208,6 @@ class ExternalOriginTests(unittest.TestCase):
     def test_webtoon_pdf_publishes_and_a_series_decision_refreshes_the_cbz(self) -> None:
         from xml.etree import ElementTree
 
-        from library.api import PublicAPI
         from library.mangaupdates import lookup, STATE_FILE
         from library.stage_runtime import StageRuntime
 
@@ -264,11 +263,7 @@ class ExternalOriginTests(unittest.TestCase):
                     self.assertEqual(xml.findtext('Writer'), 'Sample Writer')
                 self.assertEqual(hashlib.sha256((originals/row['path']).read_bytes()).hexdigest(), key)
 
-                api = PublicAPI(root, host='localhost', reception=root/'downloads')
-                status = api.invoke('status', {'host': 'localhost', 'origin': '', 'token': '', 'payload': {}})
-                self.assertEqual(status['counts']['webtoon_assets'], 1)
-                self.assertEqual(status['counts']['webtoon_copies'], 1)
-                self.assertEqual(status['counts']['identification_attempted_assets'], 0)
+                self.assertEqual(catalog.get('assets', key)['work_result']['status'], 'webtoon')
                 providers.bdnex.match.assert_not_called()
 
     def test_telegram_cli_refuses_unbound_or_unfinished_inputs(self) -> None:

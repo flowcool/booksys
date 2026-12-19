@@ -108,7 +108,7 @@ The producer uses schema 1. Each scope directory contains a head with
 `index_title` or `index_review`. The stored path adds the
 `telegram-archive/` prefix to the feed's archive-relative path.
 
-Use Activity diagnostics for discovery. The event detail gives the scope and
+Use `ops/diagnostics.py` for discovery diagnostics. The event detail gives the scope and
 page. A current head is idle. A missing head or committed page retries on its
 next turn. A damaged page or conflicting receipt blocks that scope. Ask the
 producer to verify a new stream. Disable pull during the stream change. Select
@@ -269,10 +269,7 @@ for later review. Keep `webtoon-series.yaml` with the Booksys state backups.
 
 The copy worker applies accepted references to ComicInfo on its next discovery
 pass. It uses the same journal and recovery procedure as other managed copies.
-For the identification yield, divide `identified_assets` by
-`identification_attempted_assets` in `/api/status` when the denominator is
-positive. Read `webtoon_assets`, `webtoon_review_assets` and `webtoon_copies`
-separately.
+Use the library funnel to inspect unresolved and admitted assets.
 
 ## Replay retired intake
 
@@ -285,44 +282,6 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
-## Copy-journal lookup index
-
-Before activating the indexed copy-journal reader on an existing authority,
-stop the application roles and run from the candidate image with the migration
-credential: `python -m library.copy_operation_index --dsn-file <private-migration-dsn> --schema booksys`.
-This explicit, repeatable operation creates `copy_operation_asset_v1(text)` and
-`copy_operations_asset_v1`. It reads existing journals to build the index. It
-does not rewrite journal payloads or change task outcomes. Fresh isolated stores
-install the same index at creation. The function body is versioned and must not
-be replaced under an existing index.
-
-The reader selects only the requested asset and malformed ownership scopes.
-Malformed unrelated journals still stop recovery through the existing checks.
-If the install fails, its transaction rolls back; do not activate the new reader.
-For application rollback, restore the preceding image through normal activation
-and retain this additive function/index. No historical conversion is required.
-
-## Reader-reference lookup index
-
-Before deploying the first release with indexed reader-reference checks, stop
-the Booksys application writers and keep PostgreSQL running. From the
-candidate worker image, run:
-
-```sh
-python -m library.reader_reference_index --dsn-file <private-migration-dsn> --schema booksys
-```
-
-The command builds a partial index from the retained asset records and
-refreshes planner statistics. It can run again safely. Fresh catalogues create
-the index at initialization. If installation fails, keep the preceding
-release and restore the service state. If the application rolls back later,
-retain the additive index.
-
-After deployment, preview each approved pair with the reader-selection command
-and compare its journal and paths with the reviewed preview. Stop on any
-failure or difference. See [Reader copy selection](reader-selection.md).
-
-
 ## Library funnel
 
 `ops/library_funnel.py` prints the canonical read-only funnel: origins per
@@ -330,8 +289,7 @@ source and channel, distinct assets per admission status, unresolved assets
 with their evidence, the top unresolved reasons and open work items. The query
 is `ops/library_funnel.sql`. It joins each element of
 `assets.payload.record.origins` to `origins.id`. An asset with origins from
-several sources counts once per source. Do not add a view to the Booksys
-schema: schema conversion fingerprints every relation and requires a primary key.
+several sources counts once per source.
 
 ```bash
 python3 -I ops/library_funnel.py --psql-command '<read-only psql wrapper>' \
@@ -366,97 +324,14 @@ uses a single snapshot. The journal reflects the time it was read. The report
 also counts receipts whose catalogue record is missing. For those receipts
 the screen can use only the retained reading path.
 
-## Operational schema 2 conversion
+## Operational schema 2
 
 Stage workers and the library CLI verify the PostgreSQL authority and schema at
-startup without a full catalogue scan. The library controller and the standalone
-package retirement and mirror routing tools still run the full catalogue audit.
+startup. Standalone package retirement and mirror routing run a full catalogue
+audit.
 
 Schema 2 stores operational scalars and queried collections in typed columns
-and keyed relations. Existing raw payloads, journals, source evidence, hashes
-and file references remain intact. Exact raw values still fence completions.
-Workers require schema 2. They never convert schema 1 at startup. Old workers
-reject schema 2. Do not mix writer versions.
-
-Run the explicit conversion from the exact candidate with all application
-writers stopped. Use a consistent isolated database copy first. Retain the
-source dump and technical recovery set. The credential must belong to a
-migration role and use an owned private file. Use a new report path in an
-existing writable directory. The qualified conversion budget is 1800 seconds;
-the CLI default is 600 seconds.
-
-```sh
-python -m library.operational_conversion \
-  --dsn-file /private/migration.dsn \
-  --schema booksys \
-  --authority YOUR_AUTHORITY_ID \
-  --writers-stopped \
-  --seconds 1800 \
-  --report /private/proof/operational-schema-2.json
-```
-
-The command locks the existing tables. It converts in one transaction. It
-validates promoted values, ordered relations and current admission manifests.
-It compares every original column value and raw payload hash before and after
-conversion. It installs change-token triggers and selects schema 2 only after
-these checks. It does not call providers, native download services or media
-readers. It does not reset retries, deadlines or uncertain operations.
-
-An incompatible value stops conversion with its table and row key. Keep the
-diagnostic and resolve the value's accepted semantics before retrying. A failed
-transaction leaves schema 1 and its rows unchanged. A report that only says
-`conversion_started` is not success. If commit acknowledgement is lost, read
-back the schema marker and retain the report before any dependent action.
-
-After successful conversion, run the reader identity conversion below if the
-candidate requires it. Bind the exact candidate with the existing activation
-command while roles remain stopped. Recreate the selected roles
-through the deployment runbook. Verify the delivered version and business
-progress. This conversion command does not authorize a live migration or start
-workers. After schema selection or new writes, retain later data and effects
-and repair forward. Do not restore the old dump over later business writes or
-restart an old image against schema 2.
-
-The focused conversion test is `tests.test_operational_conversion`. Set
-`BOOKSYS_TEST_PG_DSN_FILE` to a private credential for a throwaway PostgreSQL
-18.6 instance. The tests create separate random schemas. Never point this
-variable at shared mutable state.
-
-## Reader identity conversion on schema 2
-
-The copies worker reads a compact identity projection from `assets.reader_identity`.
-PostgreSQL computes it on insert and when the payload is written. Schema version
-2 and the original payloads remain in place. The candidate requires the
-completed conversion. If the source uses schema 1, run the schema 2 conversion
-above first.
-
-1. Stop all Booksys application writers and verify they are stopped. Keep the
-   database running. Retain a consistent source dump and the technical recovery
-   set. Use the exact candidate worker image for the following one-shot command.
-2. Run as the PostgreSQL migration role (`booksys_migration` for Booksys Lab).
-   Supply the selected authority ID and the private migration DSN file. Use a
-   new report path on a retained mount.
-
-   ```sh
-   python -m library.operational_conversion --reader-identity \
-     --dsn-file /private/migration.dsn --schema booksys \
-     --authority YOUR_AUTHORITY_ID --writers-stopped --seconds 600 \
-     --report /private/proof/reader-identity.json
-   ```
-
-3. Before recreating roles, read the report. Require `conversion_committed`,
-   schema version 2, the expected authority ID and `assets_checked` equal to
-   the asset count. The command verifies every value against its payload.
-   Recreate the roles with the candidate tag in the normal deployment order,
-   with intake last.
-
-The command commits batches of 200 rows. A failed or interrupted run keeps
-completed batches. Keep the writers stopped, retain the previous report and
-rerun with a fresh report path. A report that says `conversion_started` requires
-readback. A repeat run checks every row again. Stop on a readback mismatch and
-retain the asset ID from the diagnostic.
-
-To roll back the application, recreate the roles with the preceding worker
-tag. Keep the column, trigger and later data. v0.2.65 uses schema 2 and explicit
-asset column lists, so it can write with the additive schema. The same trigger
-keeps the projection current during rollback.
+and keyed relations. Exact raw values still fence completions. PostgreSQL
+keeps the compact reader identity current on asset inserts and payload updates.
+Historical conversions and index installers remain available in Booksys
+v0.2.88. Use the tooling that matches the retained database for recovery.

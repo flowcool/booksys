@@ -25,7 +25,6 @@ Compose defines the application, database, downloader and browser boundaries.
 | Service | Responsibility | Boundary |
 | --- | --- | --- |
 | postgres | Operational state, policies and work_items | Local storage and private socket |
-| controller | HTTP pages and catalogue observations | HTTP runs in the controller process |
 | discovery | Discover obligations and refresh observations | Retained source policy and request budgets |
 | collection, intake, metadata, copies, routing | Process work_items | Stage ownership and recoverable file operations |
 | evidence | Read printed text | Separate reader container with bounded reads and one job at a time |
@@ -36,7 +35,7 @@ Compose defines the application, database, downloader and browser boundaries.
 
 Images contain application code and dependencies.
 Stage workers and the library CLI check PostgreSQL authority and schema at
-startup. The library controller also runs a full catalogue audit.
+startup.
 Historical SQLite/YAML files remain evidence. Runtime does not fall back to them.
 External files retain media and immutable proof.
 Reconcile uncertain operations before dependent effects.

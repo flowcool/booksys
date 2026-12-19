@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as directory:
         with Image.open(io.BytesIO(archive.read(outcome['page_manifest'][0]['name']))) as page_image:
             assert page_image.format == 'JPEG' and page_image.size == (1250, 417)
 
-roles = ("library.cli", "library.stage_worker", "ops.library_service")
+roles = ("library.cli", "library.stage_worker")
 for role in roles:
     result = subprocess.run([sys.executable, "-m", role, "--help"],
         capture_output=True, text=True, timeout=20, check=True)

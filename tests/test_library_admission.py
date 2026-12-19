@@ -234,9 +234,8 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryError, 'destination scope'):
                 operations.for_asset('a'*64, publisher.operation_applies)
 
-    def test_copy_scope_index_matches_existing_ownership_checks_and_preserves_history(self):
+    def test_scoped_reads_match_existing_ownership_checks_and_preserve_history(self):
         import re
-        from library.copy_operation_index import schema
         from library.operational_state import CopyOperations
         from library.primitives import empty, LibraryError
         from postgres_fixture import create_store
@@ -248,11 +247,6 @@ class AdmissionTests(unittest.TestCase):
                         'target': 'holding/y--'+'b'*64+'--'+'c'*12,
                         'phase': 'prepared', 'manifest': {'book.cbz': 'immutable proof'}}
             operations.phase(original)
-            with store._database.connection(write=True) as db:
-                db.execute('DROP INDEX copy_operations_asset_v1')
-                db.execute('DROP FUNCTION copy_operation_asset_v1(text)')
-                schema(db)
-                schema(db)
             self.assertEqual(operations.get('retained'), original)
             cases = [original, {**original, 'target': original['target']+'\n'},
                      {**original, 'kind': 'other', 'target': 'legacy'},

@@ -685,24 +685,6 @@ class CopyOperations:
             sync(db,'copy_operations',(self.namespace,value['id']),value)
 
 
-class StatusObservations:
-    def __init__(self, database: Database):self._database=database
-    def cycle(self) -> dict[str,Any]:return self._read('cycle_status')
-    def retirement(self) -> dict[str,Any]:return self._read('retirement_observation')
-    def routing(self) -> dict[str,Any]:return self._read('routing_scheduler')
-    def save_cycle(self,value: dict[str,Any]) -> None:self._write('cycle_status',value)
-    def save_retirement(self,value: dict[str,Any]) -> None:self._write('retirement_observation',value)
-    def save_routing(self,value: dict[str,Any]) -> None:self._write('routing_scheduler',value)
-    def _read(self, table: str) -> dict[str,Any]:
-        with self._database.connection() as db:
-            row=db.execute(f'SELECT payload FROM {table} WHERE singleton=1').fetchone()
-            result: dict[str,Any]=decode(row[0]) if row else {}
-            return result
-    def _write(self, table: str, value: dict[str,Any]) -> None:
-        with self._database.connection(write=True) as db:
-            db.execute(f'INSERT INTO {table} VALUES (1,%s) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload',(encode(value),))
-
-
 def source_binding(db: DeadlineConnection, task: Task) -> dict[str,Any] | None:
     if not task.source:return None
     from library.codec import decode

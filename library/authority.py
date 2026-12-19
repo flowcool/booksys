@@ -18,7 +18,7 @@ from library.primitives import LibraryError
 ROOT = Path(__file__).resolve().parents[1]
 TOP_LEVEL = ('booksys.py', 'pipeline.py', 'fiches.py', 'mirrors.py',
              'mirror_routing.py', 'retirement_history.py',
-             'ops/library_service.py', 'ops/library_cycle.py', 'ops/retire_packages.py',
+             'ops/library_cycle.py', 'ops/retire_packages.py',
              'ops/route_mirrors.py')
 FIELDS = {'schema', 'backend', 'authority_id', 'catalogue_path', 'source_digest',
           'source_semantic_sha256', 'code_sha256', 'runtime', 'compatible_legacy_commit'}
@@ -26,7 +26,7 @@ _cache: tuple[Any, str] | None = None
 
 
 def code_digest(root: Path = ROOT) -> str:
-    """Hash the exact application bundle shared by the controller and images."""
+    """Hash the exact application bundle used by the application images."""
     global _cache
     paths = [root / name for name in TOP_LEVEL]
     for directory in ('library', 'booksys_core'):

@@ -223,45 +223,7 @@ services:
       read_only: true
       bind:
         create_host_path: false
-  controller:
-    <<: *business
-    environment:
-      <<: *business_env
-    mem_limit: 2048m
-    memswap_limit: 2048m
-    cpus: '1'
-    container_name: ${COMPOSE_PROJECT_NAME:?missing}-controller
-    ports:
-    - ${BOOKSYS_WEB_BIND_ADDRESS:?Preserve the existing web listen address}:${BOOKSYS_WEB_PORT:-8768}:8768
-    command:
-    - ops/library_service.py
-    - --root
-    - /data/booksys/library-lab
-    - --credentials
-    - /secrets/pyload.json
-    - --independent-queues
-    - --listen
-    - 0.0.0.0
-    - --public-host
-    - ${BOOKSYS_PUBLIC_HOST:?Preserve the operator endpoint}
-    - --public-origin
-    - ${BOOKSYS_PUBLIC_ORIGIN:-}
-    - --pyload
-    - http://pyload:8000
-    healthcheck:
-      test:
-      - CMD
-      - /app/.venv/bin/python
-      - -c
-      - import http.client; client=http.client.HTTPConnection('127.0.0.1',8768,timeout=2); client.request('GET','/',headers={'Host':'${BOOKSYS_PUBLIC_HOST}'}); assert client.getresponse().status==200
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
   discovery:
-    depends_on:
-      controller:
-        condition: service_healthy
     <<: *business
     volumes: &external_volumes
     - *vol_work
@@ -331,9 +293,6 @@ services:
       retries: 3
       start_period: 30s
   collection:
-    depends_on:
-      controller:
-        condition: service_healthy
     <<: *business
     environment:
       <<: *business_env
@@ -370,9 +329,6 @@ services:
       retries: 3
       start_period: 30s
   intake:
-    depends_on:
-      controller:
-        condition: service_healthy
     <<: *business
     volumes: *external_volumes
     environment:
@@ -411,9 +367,6 @@ services:
       start_period: 30s
   metadata:
     <<: *business
-    depends_on:
-      controller:
-        condition: service_healthy
     mem_limit: 1024m
     memswap_limit: 1024m
     cpus: '1'
@@ -426,9 +379,6 @@ services:
       retries: 3
       start_period: 30s
   copies:
-    depends_on:
-      controller:
-        condition: service_healthy
     <<: *business
     volumes: *external_volumes
     environment:
@@ -466,9 +416,6 @@ services:
       retries: 3
       start_period: 30s
   routing:
-    depends_on:
-      controller:
-        condition: service_healthy
     <<: *business
     environment:
       <<: *business_env

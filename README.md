@@ -6,8 +6,8 @@ Local Bookys collector, pyLoad submission pipeline and portable comic-library to
 This is a personal MIT project. Issues and contributions carry no support or
 response-time commitment.
 
-The current runtime uses PostgreSQL as its only operational authority. A
-controller serves HTTP in its own process. Independent workers use work_items
+The current runtime uses PostgreSQL as its only operational authority.
+Independent workers use work_items
 for collection, intake, metadata, copies and routing. Byparr owns the retained
 browser session. Archive validation and CBZ conversion run in the application.
 
