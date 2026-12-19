@@ -102,11 +102,18 @@ absence of pending media effects. Validate grants with the application
 role and compare canonical digests and queue decisions on the cold copy.
 A mismatch blocks the cut.
 
-Check the private `ops/queue_progress.sql` at the same time. Its BDneX and
-work-result extraction must join asset_decision and read details and
-work_result. `ops/requeue_no_match.sql` already reads work_result_status.
-Audit other private or ad hoc callers against the new columns before the
-old relations disappear.
+The private operational checkout has these schema 2 query callers.
+Update or retire them before that checkout uses the converted database.
+
+| Script | Read from schema 3 |
+|---|---|
+| `ops/queue_progress.sql` | Read BDneX from asset_decision.details and work evidence from asset_decision.work_result. |
+| `ops/retry_metadata_size_limit.py` | Read attempts from asset_decision.work_result. Keep the existing asset_metadata and work_items joins. |
+| `ops/prioritize_adult_queue.sh` | Join asset_origin to origins on target. |
+| `ops/trust_map.py` | Read current status from the admission operation and sample fields from asset_decision.work_result. |
+| `ops/verify_reading_batch.py` | Read target and status from the admission operation. Check the asset in the join and use the keyed file digest. Remove the ownership_valid read. |
+| `ops/quarantine_assets.sh`, `ops/webtoon_pilot_copy.sh` | Read target and status from the admission operation. |
+| `ops/requeue_no_match.sql` | The existing work_result_status query still applies. |
 
 C2 still owns the Bookys fiche and cover writer. Its `fiche_progress` table
 uses status, signature, fiche_relative, cover_relative and retry_after.
