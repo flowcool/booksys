@@ -22,6 +22,7 @@ from tests.copy_fixture import admission, copy_operation
 ASSET = 'a' * 64
 OLD = 'b' * 32
 CURRENT = 'c' * 32
+PROTOTYPE = 'd' * 32
 
 
 def seed(root, namespace, dsn):
@@ -53,6 +54,7 @@ def seed(root, namespace, dsn):
     with database.connection(write=True) as db:
         db.execute('ALTER SEQUENCE work_events_id_seq RESTART WITH 42')
         db.execute("INSERT INTO native_effect VALUES (1,'{\"schema\":1,\"state\":\"clear\"}')")
+        db.execute("INSERT INTO cycle_status VALUES (1,'{\"status\": \"old\"}')")
     state = store.export()
     return encode({'state': state, 'operations': operations.records(), 'digest': store.semantic_digest(),
                    'decision': projection(state, ASSET)})
@@ -89,9 +91,27 @@ class Schema3Conversion(unittest.TestCase):
                                '--authority', 'conversion', '--proof', str(self.root / proof), *args],
                               cwd=self.repo, capture_output=True, text=True)
 
+    def add_prototype(self):
+        self.prototype = json.dumps({'id': PROTOTYPE, 'asset': ASSET, 'kind': 'create', 'phase': 'committed', 'schema': 1,
+                                     'target': 'old-name', 'created_at': '2026-11-08T08:52:05+00:00', 'manifest': {}})
+        with self.database.connection(write=True) as db:
+            db.execute("INSERT INTO copy_operations(namespace,id,payload,asset,kind,phase,target,schema,created_at) "
+                       "VALUES ('admission',%s,%s,%s,'create','committed','old-name',1,'2026-11-08T08:52:05+00:00')",
+                       (PROTOTYPE, self.prototype, ASSET))
+
+    def test_an_admission_that_needs_a_prototype_operation_blocks(self):
+        self.add_prototype()
+        with self.database.connection(write=True) as db:
+            db.execute("UPDATE copy_operations SET kind='create',payload=(payload::jsonb || '{\"kind\":\"create\"}')::text WHERE id=%s", (OLD,))
+        checked = self.cli('--check', 'check.json')
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        self.assertEqual(json.loads((self.root / 'check.json').read_text())['mismatches'],
+                         {'previous_admission': {'count': 1, 'ids': [CURRENT]}})
+
     def test_convert_preserves_logical_records_and_supersedes_fiche_work(self):
         from library.operational_state import CopyOperations
 
+        self.add_prototype()
         with psycopg.connect(self.dsn) as db:
             db.execute("DO $$ BEGIN CREATE ROLE booksys_app LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
             db.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO booksys_app').format(sql.Identifier(self.namespace)))
@@ -110,11 +130,15 @@ class Schema3Conversion(unittest.TestCase):
         state = store.export()
         self.assertEqual(self.expected, encode({'state': state, 'digest': store.semantic_digest(),
             'operations': CopyOperations(self.database, 'admission').records(), 'decision': projection(state, ASSET)}))
+        self.assertEqual(json.loads((self.root / 'convert.json').read_text())['history_rows'],
+                         [['copy_operations', PROTOTYPE], ['cycle_status', '1']])
         with self.database.connection() as db:
             self.assertEqual(db.execute('SELECT stage,state,last_error FROM work_items ORDER BY stage').fetchall(),
                              [('collection', 'superseded', 'Bookys fiche writer retired in schema 3'), ('metadata', 'ready', '')])
             self.assertEqual(db.execute("SELECT id FROM work_events ORDER BY id").fetchall(), [(1,), (2,), (42,)])
             self.assertEqual(db.execute("SELECT last_value,is_called FROM work_events_id_seq").fetchone(), (43, False))
+            self.assertEqual(db.execute('SELECT family,id,payload FROM schema2_history ORDER BY family').fetchall(),
+                             [('copy_operations', PROTOTYPE, self.prototype), ('cycle_status', '1', '{"status": "old"}')])
 
     def test_copy_mismatch_blocks_convert_even_with_the_rehearsal_option(self):
         with self.database.connection(write=True) as db:

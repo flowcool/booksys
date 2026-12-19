@@ -26,7 +26,10 @@ from library.store import Store, asset_schema
 REPLACED = ('assets', 'asset_origin', 'asset_destinations', 'asset_metadata', 'asset_admission',
             'copy_operations', 'copy_operation_files')
 RETIRED = ('operator_sort', 'operator_rows', 'fiche_progress')
-EMPTY = ('routing_scheduler', 'retirement_observation', 'cycle_status')
+STALE = ('routing_scheduler', 'retirement_observation', 'cycle_status')
+# The first prototype wrote these kinds before admissions existed.
+PROTOTYPE = ('create', 'withdraw', 'restore')
+HISTORY = 'schema2_history'
 TERMINAL = ('committed', 'interrupted', 'capacity_aborted')
 ORIGIN_COLUMNS = ('work_id', 'edition_id', 'next_attempt', 'identity_status', 'technical_status',
                   'resolution_status', 'disposition', 'admission_status')
@@ -82,6 +85,11 @@ def inspect(db, prefix=''):
                         namespace, key = first, second
                         expected = dict(zip(copy_columns, typed[:-2], strict=True))
                         phase = record['phase']
+                        if record['kind'] in PROTOTYPE and phase == 'committed':
+                            # Kept whole in the history. A reference from an admission still blocks.
+                            if namespace != 'admission' or record['id'] != key or record['kind'] != expected['kind']:
+                                note(findings, 'copy_projection', key)
+                            continue
                         if phase not in TERMINAL:
                             note(drains, 'copy_phase', key)
                         if phase not in (*TERMINAL, *copy_records.TRANSITIONS):
@@ -162,6 +170,20 @@ def note(group, kind, key):
         bucket['ids'].append(key)
 
 
+def history(db, present):
+    """Read the exact rows that schema 3 keeps outside its live tables."""
+    rows = db.execute("SELECT 'copy_operations',id,payload FROM copy_operations WHERE kind=ANY(%s) AND phase='committed'",
+                      (list(PROTOTYPE),)).fetchall()
+    for table in sorted(present.intersection(STALE)):
+        rows += db.execute(sql.SQL('SELECT {},singleton::text,payload FROM {}').format(
+            sql.Literal(table), sql.Identifier(table))).fetchall()
+    return sorted(rows)
+
+
+def kept(db):
+    return fingerprint(sorted(db.execute(f'SELECT family,id,payload FROM {HISTORY}').fetchall()))
+
+
 def alter(db, namespace):
     db.execute('CREATE SCHEMA schema2_conversion')
     for table in REPLACED:
@@ -173,9 +195,10 @@ def alter(db, namespace):
     install_identity(db)
     db.execute('DROP INDEX IF EXISTS origins_destination_memberships_v1')
     db.execute('ALTER TABLE origins ' + ','.join('DROP COLUMN ' + column for column in ORIGIN_COLUMNS))
-    for table in (*RETIRED, *EMPTY):
+    for table in (*RETIRED, *STALE):
         db.execute(sql.SQL('DROP TABLE IF EXISTS {}').format(sql.Identifier(table)))
     versioned.install_in(db, namespace, ('copy_operations', 'asset_admission'))
+    db.execute(f'CREATE TABLE {HISTORY}(family TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(family,id))')
 
 
 def converted(db, family):
@@ -276,7 +299,7 @@ def run(db, namespace, authority, mode, evidence, allow_drain=False):
         tables = root['tables']
         logical = {family: fingerprint(converted(db, family)) for family in ('copies', 'assets')}
         if (root['authority'] != authority or root['namespace'] != namespace or logical != root['logical']
-                or retained(db, tables) != root['retained'] or queue(db, False) != root['queue']):
+                or retained(db, tables) != root['retained'] or queue(db, False) != root['queue'] or kept(db) != root['history']):
             raise LibraryError('Schema 3 readback differs from conversion proof')
         if db.execute("""
             SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid
@@ -310,19 +333,18 @@ def run(db, namespace, authority, mode, evidence, allow_drain=False):
         elif state['state'] == 'uncertain':
             note(drains, 'native_effect', 'singleton')
     present = set(relations(db))
-    for table in present.intersection(EMPTY):
-        count, = db.execute(sql.SQL('SELECT count(*) FROM {}').format(sql.Identifier(table))).fetchone()
-        if count:
-            mismatches['nonempty_' + table] = {'count': count, 'ids': ['singleton']}
+    old_rows = history(db, present)
     report = {'authority': authority, 'namespace': namespace, 'logical': logical, 'mismatches': mismatches,
-              'drain_failures': drains, 'keys': inventory, 'peak_database_bytes': size(db)}
+              'drain_failures': drains, 'keys': inventory, 'peak_database_bytes': size(db),
+              'history': fingerprint(old_rows), 'history_rows': [[family, key] for family, key, _ in old_rows]}
     if mode == 'check' or mismatches or (drains and not allow_drain):
         return report
-    tables = sorted(present - set((*REPLACED, *RETIRED, *EMPTY, 'table_changes')))
+    tables = sorted(present - set((*REPLACED, *RETIRED, *STALE, 'table_changes')))
     start = monotonic()
     settled = settle_fiches(db)
     baseline, old_queue = retained(db, tables), queue(db, True)
     alter(db, namespace)
+    db.cursor().executemany(f'INSERT INTO {HISTORY} VALUES (%s,%s,%s)', old_rows)
     for identity in order:
         raw, = db.execute("SELECT payload FROM schema2_conversion.copy_operations WHERE namespace='admission' AND id=%s", (identity,)).fetchone()
         copy_records.insert(db, 'admission', decode(raw))
@@ -341,17 +363,18 @@ def run(db, namespace, authority, mode, evidence, allow_drain=False):
         if new != old:
             raise LibraryError(f'Schema 3 {family} digest differs from schema 2')
         emit('readback_' + family, start, **new)
-    if retained(db, tables) != baseline or queue(db, False) != old_queue:
+    if retained(db, tables) != baseline or queue(db, False) != old_queue or kept(db) != report['history']:
         raise LibraryError('Retained state or queue inputs changed')
     db.execute(sql.SQL('DROP TABLE {}').format(
         sql.SQL(',').join(sql.Identifier('schema2_conversion', table) for table in REPLACED)))
     db.execute('DROP SCHEMA schema2_conversion')
     db.execute('DROP FUNCTION IF EXISTS destination_memberships_v1(text)')
     db.execute('DROP FUNCTION IF EXISTS copy_operation_asset_v1(text)')
-    writable = sorted(set(relations(db)) - present | (set(REPLACED) & set(relations(db))))
+    writable = sorted(set(relations(db)) - present - {HISTORY} | (set(REPLACED) & set(relations(db))))
     if db.execute("SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='booksys_app')").fetchone()[0]:
         db.execute(sql.SQL('GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO booksys_app').format(
             sql.SQL(',').join(map(sql.Identifier, writable))))
+        db.execute(f'GRANT SELECT ON {HISTORY} TO booksys_app')
         db.execute('GRANT SELECT ON SEQUENCE work_events_id_seq TO booksys_app')
     report.update(tables=tables, retained=baseline, queue=old_queue, writable=writable, settled_fiches=settled)
     db.execute('UPDATE meta SET schema_version=3 WHERE singleton=1')
