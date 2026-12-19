@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["mypy==1.19.1", "types-PyYAML", "types-beautifulsoup4"]
+dev = ["mypy==2.4.1", "types-PyYAML", "types-beautifulsoup4"]
 
 [tool.mypy]
 strict = true
