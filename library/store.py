@@ -83,6 +83,16 @@ def schema(db: DeadlineConnection) -> None:
         """)
     for column in ('source_ref', 'pid', 'fid', 'asset_id'):
         db.execute(f'CREATE INDEX origins_{column} ON origins({column},id)')
+    db.execute("""
+        CREATE TABLE origin_parent(
+            source TEXT COLLATE "C" PRIMARY KEY REFERENCES origins(id) DEFERRABLE INITIALLY DEFERRED,
+            target TEXT COLLATE "C" NOT NULL REFERENCES origins(id) DEFERRABLE INITIALLY DEFERRED)
+        """)
+    db.execute('CREATE INDEX origin_parent_target ON origin_parent(target,source)')
+    asset_schema(db)
+
+
+def asset_schema(db: DeadlineConnection) -> None:
     asset_records.schema(db)
     db.execute("""
         CREATE TABLE asset_origin(
@@ -92,12 +102,6 @@ def schema(db: DeadlineConnection) -> None:
             PRIMARY KEY(source,position), UNIQUE(source,target))
         """)
     db.execute('CREATE INDEX asset_origin_target ON asset_origin(target,source)')
-    db.execute("""
-        CREATE TABLE origin_parent(
-            source TEXT COLLATE "C" PRIMARY KEY REFERENCES origins(id) DEFERRABLE INITIALLY DEFERRED,
-            target TEXT COLLATE "C" NOT NULL REFERENCES origins(id) DEFERRABLE INITIALLY DEFERRED)
-        """)
-    db.execute('CREATE INDEX origin_parent_target ON origin_parent(target,source)')
     copy_records.schema(db)
 
 
