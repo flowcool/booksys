@@ -27,8 +27,8 @@ REPLACED = ('assets', 'asset_origin', 'asset_destinations', 'asset_metadata', 'a
             'copy_operations', 'copy_operation_files')
 RETIRED = ('operator_sort', 'operator_rows', 'fiche_progress')
 STALE = ('routing_scheduler', 'retirement_observation', 'cycle_status')
-# The first prototype wrote these kinds before admissions existed.
-PROTOTYPE = ('create', 'withdraw', 'restore')
+# The first prototype wrote this namespace before admissions existed. v0.2.88 already refuses it.
+PROTOTYPE = 'publication'
 HISTORY = 'schema2_history'
 TERMINAL = ('committed', 'interrupted', 'capacity_aborted')
 ORIGIN_COLUMNS = ('work_id', 'edition_id', 'next_attempt', 'identity_status', 'technical_status',
@@ -85,9 +85,11 @@ def inspect(db, prefix=''):
                         namespace, key = first, second
                         expected = dict(zip(copy_columns, typed[:-2], strict=True))
                         phase = record['phase']
-                        if record['kind'] in PROTOTYPE and phase == 'committed':
+                        if namespace == PROTOTYPE and phase == 'committed':
                             # Kept whole in the history. A reference from an admission still blocks.
-                            if namespace != 'admission' or record['id'] != key or record['kind'] != expected['kind']:
+                            files = dict(db.execute(f'SELECT name,digest FROM {prefix}copy_operation_files '
+                                                    'WHERE namespace=%s AND operation=%s', (namespace, key)))
+                            if record['id'] != key or files != record['manifest']:
                                 note(findings, 'copy_projection', key)
                             continue
                         if phase not in TERMINAL:
@@ -172,8 +174,8 @@ def note(group, kind, key):
 
 def history(db, present):
     """Read the exact rows that schema 3 keeps outside its live tables."""
-    rows = db.execute("SELECT 'copy_operations',id,payload FROM copy_operations WHERE kind=ANY(%s) AND phase='committed'",
-                      (list(PROTOTYPE),)).fetchall()
+    rows = db.execute("SELECT 'copy_operations',id,payload FROM copy_operations WHERE namespace=%s AND phase='committed'",
+                      (PROTOTYPE,)).fetchall()
     for table in sorted(present.intersection(STALE)):
         rows += db.execute(sql.SQL('SELECT {},singleton::text,payload FROM {}').format(
             sql.Literal(table), sql.Identifier(table))).fetchall()

@@ -98,13 +98,18 @@ class Schema3Conversion(unittest.TestCase):
                                      'target': 'old-name', 'created_at': '2026-11-08T08:52:05+00:00', 'manifest': {}})
         with self.database.connection(write=True) as db:
             db.execute("INSERT INTO copy_operations(namespace,id,payload,asset,kind,phase,target,schema,created_at) "
-                       "VALUES ('admission',%s,%s,%s,'create','committed','old-name',1,'2026-11-08T08:52:05+00:00')",
+                       "VALUES ('publication',%s,%s,%s,'create','committed','old-name',1,'2026-11-08T08:52:05+00:00')",
                        (PROTOTYPE, self.prototype, ASSET))
 
     def test_an_admission_that_needs_a_prototype_operation_blocks(self):
         self.add_prototype()
         with self.database.connection(write=True) as db:
-            db.execute("UPDATE copy_operations SET kind='create',payload=(payload::jsonb || '{\"kind\":\"create\"}')::text WHERE id=%s", (OLD,))
+            files = db.execute('SELECT name,digest FROM copy_operation_files WHERE operation=%s', (OLD,)).fetchall()
+            payload, = db.execute("DELETE FROM copy_operations WHERE id=%s RETURNING payload", (OLD,)).fetchone()
+            db.execute('DELETE FROM copy_operation_files WHERE operation=%s', (OLD,))
+            db.execute("INSERT INTO copy_operations(namespace,id,payload,phase) VALUES ('publication',%s,%s,'committed')", (OLD, payload))
+            db.cursor().executemany("INSERT INTO copy_operation_files(namespace,operation,name,digest) VALUES ('publication',%s,%s,%s)",
+                                    [(OLD, *row) for row in files])
         checked = self.cli('--check', 'check.json')
         self.assertEqual(checked.returncode, 1, checked.stderr)
         self.assertEqual(json.loads((self.root / 'check.json').read_text())['mismatches'],

@@ -81,8 +81,8 @@ seals and restoration intents in their existing locations.
 - Block B already removed operator_rows and operator_sort. Schema 3 also omits
   routing_scheduler, retirement_observation and cycle_status. Their last
   rows are stale. The conversion keeps each exact row in `schema2_history`,
-  with the committed operations of the first prototype (kinds create,
-  withdraw and restore). No worker reads this table. An admission that
+  with the committed operations of the first prototype (namespace
+  publication). No worker reads this table. An admission that
   refers to a prototype operation blocks the conversion.
   The finished `ops/drop_backfill_tables.sql` is retired.
 
