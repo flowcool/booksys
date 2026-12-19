@@ -1,14 +1,17 @@
-"""Change tokens and the cache they validate (needs BOOKSYS_SCRATCH_DSN, a disposable PostgreSQL)."""
+"""Change tokens and the cache they validate against disposable PostgreSQL."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import unittest
 import uuid
 
 DSN = os.environ.get('BOOKSYS_SCRATCH_DSN', '')
+if not DSN and (path := os.environ.get('BOOKSYS_TEST_PG_DSN_FILE')):
+    DSN = Path(path).read_text().strip()
 
 
-@unittest.skipUnless(DSN, 'BOOKSYS_SCRATCH_DSN is not set')
+@unittest.skipUnless(DSN, 'isolated PostgreSQL required')
 class VersionedTests(unittest.TestCase):
     def setUp(self) -> None:
         import psycopg
@@ -77,6 +80,32 @@ class VersionedTests(unittest.TestCase):
             self.assertEqual(self.read(), {'from-a': '1', 'from-b': '2'}, 'the count must have invalidated the cache')
         finally:
             a.close()
+
+    def test_trim_after_a_late_commit_cannot_restore_an_old_token(self) -> None:
+        from library import versioned
+        with self.psycopg.connect(DSN) as late:
+            late.execute(f'SET search_path TO {self.schema}')
+            late.execute("INSERT INTO t1 VALUES ('late','1')")
+            self.write("INSERT INTO t1 VALUES ('first','2')")
+            self.assertEqual(self.read(), {'first': '2'})
+        self.assertGreater(versioned.trim(self.database), 0)
+        self.assertEqual(self.read(), {'first': '2', 'late': '1'})
+
+    def test_rollback_does_not_invalidate_a_committed_view(self) -> None:
+        self.write("INSERT INTO t1 VALUES ('first','1')")
+        self.assertEqual(self.read(), {'first': '1'})
+        with self.psycopg.connect(DSN) as rolled_back:
+            rolled_back.execute(f'SET search_path TO {self.schema}')
+            rolled_back.execute("DELETE FROM t1")
+            rolled_back.rollback()
+        self.assertEqual(self.read(), {'first': '1'})
+        self.assertEqual(self.loads, 1)
+
+    def test_missing_change_table_does_not_cache(self) -> None:
+        self.write('DROP TABLE table_changes CASCADE')
+        self.assertEqual(self.read(), {})
+        self.assertEqual(self.read(), {})
+        self.assertEqual(self.loads, 2)
 
     def test_trim_keeps_the_token_valid(self) -> None:
         from library import versioned

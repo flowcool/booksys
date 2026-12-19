@@ -1,10 +1,19 @@
 """pyLoad reuses a deleted package's id. A reused id must not freeze the pipeline."""
+import copy
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from booksys_core.errors import CollectionError
-from retirement_history import retained_snapshot, same_package
+from library.codec import encode
+from library.operational_fields import sync
+from library.operational_state import NativeHistory
+from library.primitives import digest, empty
+from library.release import Release
+from postgres_fixture import create_store
+from retirement_history import evidence_digest, retained_snapshot, same_package
 
 
 def package(pid, name, fid=1, status=0):
@@ -19,7 +28,8 @@ def history(phase, retained):
 
 class ReusedIdTests(unittest.TestCase):
     def snapshot(self, phase, retained, live):
-        with patch('retirement_history.read_history', return_value=history(phase, retained)):
+        with patch('library.operational_state.NativeHistory') as native:
+            native.return_value._snapshot_history.return_value = history(phase, retained)
             return retained_snapshot([live], Path('/unused/retirement.yaml'))
 
     def test_new_package_with_the_id_of_a_retired_one_is_not_an_error(self):
@@ -43,6 +53,76 @@ class ReusedIdTests(unittest.TestCase):
         self.assertTrue(same_package(package(1, 'a', status=0), package(1, 'a', status=12)))
         self.assertFalse(same_package(package(1, 'a'), package(1, 'b')))
         self.assertFalse(same_package(package(1, 'a', fid=1), package(1, 'a', fid=2)))
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class RetirementGenerationTests(unittest.TestCase):
+    def test_pending_recovery_and_snapshot_see_changes_without_sharing_records(self):
+        class Downloader:
+            def __init__(self):
+                self.queue = []
+                self.deleted = []
+
+            def call(self, operation, *, write=False, package_ids=None):
+                if operation == 'get_queue_data':
+                    return copy.deepcopy(self.queue)
+                if operation == 'get_collector_data':
+                    return []
+                if operation == 'delete_packages' and write:
+                    self.deleted.extend(package_ids)
+                    self.queue = []
+                    return None
+                raise AssertionError(operation)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = create_store(self, root, empty())._database
+            native = NativeHistory(root, database=database)
+            release = Release(Downloader(), database, root, root, hooks_safe=lambda: True)
+            snapshot = root / 'package-retirement.yaml'
+            source = 'synthetic-source'
+            retained = package(1, 'Booksys-fixture')
+            record = {'phase': 'deleting', 'release': True, 'source': source, 'created_at': '2026-01-01T00:00:00+00:00',
+                      'submission': {}, 'packages': {'1': retained}, 'origins': {'synthetic-origin': ['proof']},
+                      'routing': {}, 'files': {}, 'unrelated': {}}
+            record['evidence_digest'] = evidence_digest(record)
+
+            self.assertEqual(release.reconcile(), 0)
+            self.assertEqual(retained_snapshot([], snapshot), [])
+            native.retire(source, record)
+            release.client.queue = [retained]
+            self.assertEqual(release.reconcile(), 1)
+            self.assertEqual(release.client.deleted, [1])
+
+            first = retained_snapshot([], snapshot)
+            expected = [{**retained, 'retirement': 'retired', 'retirement_source': source,
+                         'retirement_recorded_at': record['created_at'], 'live': False,
+                         'retirement_proof': {'origins': record['origins'], 'files': {}}}]
+            self.assertEqual(digest(first), digest(expected))
+            first[0]['retirement_proof']['origins'].clear()
+            first[0]['links'].clear()
+            self.assertEqual(retained_snapshot([], snapshot), expected)
+            self.assertEqual(release.reconcile(), 0)
+
+            reused = copy.deepcopy(retained)
+            reused['links'][0]['url'] = 'synthetic-replacement'
+            self.assertEqual(retained_snapshot([reused], snapshot), [reused])
+            with self.assertRaisesRegex(CollectionError, 'reappeared'):
+                retained_snapshot([retained], snapshot)
+
+            broken = {**retained['links'][0], 'url': 'synthetic-corruption'}
+            with database.connection(write=True) as db:
+                db.execute("UPDATE retired_links SET payload=%s", (encode(broken),))
+                sync(db, 'retired_links', (source, '1', 0), broken)
+            with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
+                retained_snapshot([], snapshot)
+
+            with database.connection(write=True) as db:
+                db.execute('DELETE FROM retired_links')
+                db.execute('DELETE FROM retired_packages')
+                db.execute('DELETE FROM retirement_acquisitions')
+            self.assertEqual(retained_snapshot([], snapshot), [])
+            self.assertEqual(release.reconcile(), 0)
 
 
 if __name__ == '__main__':

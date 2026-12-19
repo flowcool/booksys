@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import copy
 import stat
+from bisect import bisect_right
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
@@ -11,13 +13,26 @@ if TYPE_CHECKING:
     from library.store import Store, SourceProgress
 
 from library.primitives import LibraryError, digest
-from library.stage_model import Task
+from library.stage_model import METHODS, Task
 from library.operational_fields import records, sync, values
 
 MAX_SOURCES = 16
 
 
 from library.stage_model import Scan as Scan
+
+
+@dataclass(frozen=True)
+class _SourceProjection:
+    # Private to SourcePolicy and its scan caller. The cached view is read-only.
+    view: dict[str, Any]
+    keys: tuple[str, ...]
+    members: str
+    entities: list[str]
+
+    def page_after(self, cursor: str, limit: int) -> tuple[tuple[str, ...], bool]:
+        start = bisect_right(self.keys, cursor)
+        return self.keys[start:start + limit], len(self.keys) > start + limit
 
 
 class SourcePolicy:
@@ -27,7 +42,6 @@ class SourcePolicy:
             from library.catalog import Catalog
             store = Catalog(path.parent).backend()
         self.store = store
-        self._journal_memo: dict[tuple[str, str | None], tuple[tuple[tuple[int, int, int, int], ...], dict[str, Any]]] = {}
 
     @classmethod
     def create(cls, path: Path, *, store: Store | None = None) -> SourcePolicy:
@@ -105,34 +119,24 @@ class SourcePolicy:
             db.execute('UPDATE source_registry SET payload=%s WHERE id=%s', (encode(retained), source))
             sync(db,'source_registry',(source,),retained)
 
-    def _snapshot(self, db: DeadlineConnection, source: str, view: dict[str, Any], stamp: str, cursor: str, *, expected: str | None=None) -> None:
+    def _snapshot(self, db: DeadlineConnection, source: str, projection: _SourceProjection, stamp: str,
+                  cursor: str, *, expected: str) -> None:
         from library.codec import encode, decode
         from library.postgres import guards
         guards(db, {'source:' + source})
         row = db.execute('SELECT payload FROM source_registry WHERE id=%s', (source,)).fetchone()
         if not row:
             raise LibraryError('source_policy_missing')
-        if expected is not None and row[0]!=expected:
+        if row[0] != expected:
             raise LibraryError('source_cursor_changed')
         value = decode(row[0])
+        view = projection.view
         value.update(cursor=cursor,sha256=view['_source_sha256'],last_scan=stamp)
         value.pop('inputs',None)
         if view.get('_native'):
             value['native']={'queue':view['_native']['queue']}
         db.execute('UPDATE source_registry SET payload=%s WHERE id=%s', (encode(value),source))
         sync(db,'source_registry',(source,),value)
-        members=[]
-        for entity,record in view['items'].items():
-            key=source+':'+entity
-            native=view.get('_native',{})
-            guard_value=native.get('guards',{}).get(entity,{})
-            binding=native.get('bindings',{}).get(entity)
-            if binding is not None:
-                binding={**binding,'registration_kind':value.get('kind','monitor'),'projection_guard':guard_value}
-            kind, identity, original, registration_kind = values('source_inputs', binding or {})
-            members.append({'entity':key,'input_revision':record['input_revision'],'method':record['method'],
-                'guard':digest(guard_value),'binding':encode(binding) if binding is not None else None,
-                'kind':kind,'identity':identity,'original':original,'registration_kind':registration_kind})
         db.execute('INSERT INTO source_inputs(source,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind) '
                    'SELECT %s,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind '
                    'FROM jsonb_to_recordset(%s::jsonb) AS i(entity text,input_revision text,method text,guard text,binding text,'
@@ -145,9 +149,9 @@ class SourcePolicy:
                    'source_inputs.kind,source_inputs.identity,source_inputs.original,source_inputs.registration_kind) '
                    'IS DISTINCT FROM (excluded.input_revision,excluded.method,excluded.guard,excluded.binding,'
                    'excluded.kind,excluded.identity,excluded.original,excluded.registration_kind)',
-                   (source,json.dumps(members,ensure_ascii=False)))
+                   (source,projection.members))
         db.execute('DELETE FROM source_inputs WHERE source=%s AND NOT entity=ANY(%s::text[])',
-                   (source,[row['entity'] for row in members]))
+                   (source,projection.entities))
 
     def prepare_progress(self, task: Task, result: dict[str, Any], *, completions: list[Any] | None = None,
                          reconciled: bool = False) -> SourceProgress:
@@ -195,38 +199,82 @@ class SourcePolicy:
         with self.store._database.connection() as db:
             StageTasks._verify_source(db,task)
 
+    @staticmethod
+    def _project(source: str, kind: str, view: dict[str, Any]) -> _SourceProjection:
+        from library.codec import encode
+        view['_source_sha256'] = digest(view)
+        members = []
+        native = view['_native']
+        for entity, record in view['items'].items():
+            guard_value = native['guards'].get(entity, {})
+            binding = native['bindings'].get(entity)
+            if binding is not None:
+                binding = {**binding, 'registration_kind': kind, 'projection_guard': guard_value}
+            member_kind, identity, original, registration_kind = values('source_inputs', binding or {})
+            members.append({
+                'entity': source + ':' + entity, 'input_revision': record['input_revision'], 'method': record['method'],
+                'guard': digest(guard_value), 'binding': encode(binding) if binding is not None else None,
+                'kind': member_kind, 'identity': identity, 'original': original, 'registration_kind': registration_kind,
+            })
+        return _SourceProjection(view, tuple(sorted(view['items'])), json.dumps(members, ensure_ascii=False),
+                                 [row['entity'] for row in members])
+
     def journal(self, path: Path, *, queue: str | None = None) -> dict[str, Any]:
         """Project registered canonical rows; the path is bootstrap provenance only."""
+        projection, registration = self._scan_projection(path, queue)
+        return {**copy.deepcopy(projection.view), '_source_registration': registration}
+
+    def _scan_projection(self, path: Path, queue: str | None) -> tuple[_SourceProjection, str]:
         from library.codec import decode
         from library.operational_state import CollectorState
-        ident=digest({'queue':queue,'path':str(path.absolute())})
-        with self.store._database.connection() as db:
-            row=db.execute('SELECT payload FROM source_registry WHERE id=%s',(ident,)).fetchone()
+        from library.versioned import cached_in
+
+        ident = digest({'queue': queue, 'path': str(path.absolute())})
+        database = self.store._database
+        with database.connection() as db:
+            row = db.execute('SELECT payload FROM source_registry WHERE id=%s', (ident,)).fetchone()
             if row is None:
                 raise LibraryError('source_policy_missing')
-            source=decode(row[0])
-        if queue is None:
-            raise LibraryError('Native source queue required')
-        value=CollectorState(path.parent,database=self.store._database).native_view(queue,source.get('kind','monitor'))
+            if queue is None:
+                raise LibraryError('Native source queue required')
+            registration: str = row[0]
+            kind: str = decode(registration).get('kind', 'monitor')
+            active = db.execute("SELECT item,input_rev,method,source,attempts,claimed_by,ready_at FROM work_items "
+                                "WHERE stage=%s AND state='claimed' AND source=%s LIMIT 1", (queue, ident)).fetchone()
+            if active is not None:
+                view = CollectorState.native_view_in(db, queue, kind)
+                self._apply_claimed_input(db, queue, ident, active, view)
+                return self._project(ident, kind, view), registration
+
+            def load(db: DeadlineConnection) -> _SourceProjection:
+                return self._project(ident, kind, CollectorState.native_view_in(db, queue, kind))
+
+            projection: _SourceProjection = cached_in(
+                database, db, 'source-projection:' + ident + ':' + kind + ':' + METHODS.get(queue, ''),
+                CollectorState.NATIVE_VIEW_TABLES,
+                load, detached=False)
+            return projection, registration
+
+    @staticmethod
+    def _apply_claimed_input(db: DeadlineConnection, queue: str, source: str, active: tuple[Any, ...],
+                             view: dict[str, Any]) -> None:
         # A running operation owns its original accepted input. Its own bounded
         # checkpoints are continuation, not a new business generation.
         from library.stage_tasks import StageTasks
-        with self.store._database.connection() as db:
-            active=db.execute("SELECT item,input_rev,method,source,attempts,claimed_by,ready_at FROM work_items "
-                              "WHERE stage=%s AND state='claimed' AND source=%s LIMIT 1",(queue,ident)).fetchone()
-            if active:
-                from library.work_actor import task_view
-                from library.work_items import Item
-                guard_row=db.execute('SELECT guard FROM source_inputs WHERE source=%s AND entity=%s',(ident,active[0])).fetchone()
-                task=task_view(Item(queue,*active),source_guard=guard_row[0] if guard_row else '');local=task.entity.split(':',1)[1]
-                binding=StageTasks._source_binding(db,task)
-                try:StageTasks._verify_source(db,task)
-                except LibraryError:pass  # A real changed input keeps its new projection and fences the owner.
-                else:
-                    if binding is not None and binding['kind']=='category' and local in value['items']:
-                        value['items'][local]['input_revision']=task.input_revision
-                        value['_native']['inputs'][local]=task.input_revision
-                        value['_native']['bindings'][local]={k:v for k,v in binding.items() if k not in ('registration_kind','projection_guard')}
-        value['_source_sha256']=digest(value)
-        value['_source_registration']=row[0]
-        return value
+        from library.work_actor import task_view
+        from library.work_items import Item
+
+        guard_row = db.execute('SELECT guard FROM source_inputs WHERE source=%s AND entity=%s',
+                               (source, active[0])).fetchone()
+        task = task_view(Item(queue, *active), source_guard=guard_row[0] if guard_row else '')
+        binding = StageTasks._source_binding(db, task)
+        try:
+            StageTasks._verify_source(db, task)
+        except LibraryError:
+            return  # A changed input keeps its new projection and fences the owner.
+        local = task.entity.split(':', 1)[1]
+        if binding is not None and binding['kind'] == 'category' and local in view['items']:
+            view['items'][local]['input_revision'] = task.input_revision
+            view['_native']['inputs'][local] = task.input_revision
+            view['_native']['bindings'][local] = {
+                k: v for k, v in binding.items() if k not in ('registration_kind', 'projection_guard')}
