@@ -22,6 +22,24 @@ class ReaderIdentityTest(unittest.TestCase):
         self.store = create_store(self, Path(folder.name), empty())
         self.database = self.store._database
 
+    def test_payload_writes_keep_reader_identity_current(self):
+        insert = 'INSERT INTO assets (id, revision, payload) VALUES (%s, 7, %s)'
+        raw = encode({'record': {'work_result': {'status': 'identified', 'work': {'title': 'First'}}}})
+        replacement = encode({'record': {'work_result': {'status': 'identified', 'work': {'title': 'Replacement'}}}})
+        with self.database.connection(write=True) as db:
+            db.execute(insert, ('first', raw))
+            db.execute(insert, ('unknown', encode({'record': {}})))
+            self.assertEqual(db.execute("""
+                SELECT reader_identity #>> '{work,title}' FROM assets WHERE id='first'
+            """).fetchone(), ('First',))
+
+            upsert = insert + ' ON CONFLICT(id) DO UPDATE SET payload=excluded.payload'
+            db.execute(upsert, ('new', replacement))
+            db.execute(upsert, ('first', replacement))
+            self.assertEqual(db.execute("""
+                SELECT id,reader_identity #>> '{work,title}' FROM assets ORDER BY id
+            """).fetchall(), [('first', 'Replacement'), ('new', 'Replacement'), ('unknown', None)])
+
     def test_classified_order_and_selection_match_legacy_query(self):
         work_result = {
             'status': 'identified',

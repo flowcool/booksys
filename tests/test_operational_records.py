@@ -71,6 +71,9 @@ class OperationalRecordsTest(unittest.TestCase):
             with self.database.connection(write=True) as db:
                 apply_completion(db,completion)
         self.assertEqual(owner.get('copy'), {**old, 'phase': 'prepared'})
+        with self.database.connection() as db:
+            self.assertEqual(db.execute("SELECT phase FROM copy_operations WHERE id='copy'").fetchone(),
+                             ('prepared',))
 
 
 if __name__=='__main__':
