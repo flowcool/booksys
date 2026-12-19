@@ -69,10 +69,10 @@ class SchedulingTests(unittest.TestCase):
             self.assertEqual(method, 'move_package')
 
         client.call.side_effect = call
-        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
-                patch('retirement_history.read_history', return_value={'acquisitions': {}}):
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history:
             journal = Path(temp) / 'routing.yaml'
             saved = {'schema': 1, 'packages': {}}
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
             history.return_value.routing.side_effect = lambda: deepcopy(saved)
             history.return_value.route.side_effect = lambda pid, value: saved['packages'].update({pid: deepcopy(value)})
             with patch.dict('os.environ', BOOKSYS_NATIVE_DOWNLOAD_HOSTS='short.example,primary.example'):

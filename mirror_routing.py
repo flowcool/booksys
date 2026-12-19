@@ -103,18 +103,22 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
     if not (host == 'bookys-ebooks.com' or host.endswith('.bookys-ebooks.com')):
         raise CollectionError('Mirror routing requires a tracked Bookys source')
     with lock(path.with_suffix('.lock')):
-        journal = NativeHistory(path.parent).routing()
-        if journal.get('schema') != 1 or not isinstance(journal.get('packages'), dict):
-            raise CollectionError('Invalid mirror routing journal')
-        from retirement_history import history_path, read_history
-        retired = read_history(history_path(path))['acquisitions'].get(source)
-        if retired and retired.get('phase') in ('deleting', 'retired'):
-            if (retired['submission']['package_id'] != entry['package_id']
-                    or retired['submission']['name'] != entry['name']):
+        from retirement_history import validate_history
+        history = NativeHistory(path.parent)
+        retired = validate_history(history.retirements(sources=[source]))['acquisitions'].get(source)
+        if retired and retired.get('source') != source:
+            raise CollectionError('Retirement source ownership changed')
+        if retired and retired['phase'] in ('deleting', 'retired'):
+            submission = retired['submission']
+            if (submission['package_id'] != entry['package_id'] or submission['name'] != entry['name']
+                    or digest(submission) != digest(entry)):
                 raise CollectionError('Retirement submission ownership changed')
             if retired['phase'] != 'retired':
                 raise CollectionError('Removal intent needs reconciliation before routing')
             return {'outcome': 'retired', 'pid': entry['package_id']}
+        journal = history.routing()
+        if journal.get('schema') != 1 or not isinstance(journal.get('packages'), dict):
+            raise CollectionError('Invalid mirror routing journal')
         package = owned_package(client, entry)
         pid = package['pid']; key = str(pid)
         operation = journal['packages'].get(key)
