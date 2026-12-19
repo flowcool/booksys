@@ -122,6 +122,29 @@ def export_catalogue(directory: Path, records: dict[str, Any], journal: dict[str
          "fiche_paths_relative_to": os.environ.get('BOOKSYS_FICHE_ROOT', 'package download root'),
          "items": items})
 
+def export_collection(directory: Path, downloader: Pyload) -> None:
+    """Export committed collection state under the pipeline lock."""
+    from mirrors import logical_snapshot
+    with (directory / "pipeline.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        store = CollectorState(directory)
+        records = store.captured()['items']
+        journal = store.monitor()
+        progress = store.fiches()
+        packages = {p['pid']: p for p in logical_snapshot(downloader, directory / 'mirror-routing.yaml')}
+        export_catalogue(directory, records, journal, packages, progress)
+        export_links(records, directory)
+
+
+def export_completed_pass(directory: Path, downloader: Pyload) -> None:
+    try:
+        export_collection(directory, downloader)
+    except Exception as exc:
+        # The category checkpoint is already committed.
+        from booksys_core.diagnostics import emit, exception_details
+        emit(service='collector', stage='collection', code='degraded', **exception_details(exc))
+
+
 def run_fiche_once(directory: Path, browser: Byparr, downloader: Pyload, root: Path,
                    minimum_free: int = 0, *, source_only: str | None = None,
                    completions: list[OperationalCompletion] | None = None) -> bool:
@@ -199,7 +222,6 @@ def run_fiche_once(directory: Path, browser: Byparr, downloader: Pyload, root: P
             else:
                 CollectorState(directory).fiche(source,progress['items'][source])
             break
-        export_catalogue(directory, state["items"], journal, packages, progress)
         return attempted
 
 def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
@@ -258,26 +280,29 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
             raise CollectionError('BOOKSYS_RECOVER_CAPTURED requires exact source digests')
         pending = journal.get('pending_submissions', {})
         parts = urlsplit(category)
+        saved_recovery = set(cursor.get('recovery', [])) if cursor else set()
         recovery: set[str] = set()
-        for source in cursor.get('recovery', []) if cursor else records:
+        for source in records if not cursor or approved else saved_recovery:
             if journal['submissions'].get(source, {}).get('status') == 'queued':
                 continue
             record = records.get(source, {})
             ownership = pending.get(source, {})
+            refusal = ownership.get('refusal', {})
             source_parts = urlsplit(source)
-            legacy_approved = (not ownership and bool(approved)
-                               and source_parts.scheme == parts.scheme
-                               and source_parts.netloc == parts.netloc
-                               and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
-                               and digest(source) in approved)
-            if ((ownership.get('category') == category or legacy_approved)
+            approved_here = (bool(approved)
+                             and source_parts.scheme == parts.scheme
+                             and source_parts.netloc == parts.netloc
+                             and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
+                             and digest(source) in approved)
+            if cursor and source not in saved_recovery and (not approved_here or refusal):
+                continue
+            if ((ownership.get('category') == category or not ownership and approved_here)
                     and '*' in record.get('complete_hosters', [])
                     and not record.get('pending_downloads')
                     and record.get('downloads')
                     and all(row.get('urls') for row in record['downloads'].values())):
                 # A deferred pass may have recorded failures before yielding
                 # without a new category checkpoint. Retry those next cycle.
-                refusal = ownership.get('refusal', {})
                 if not refusal.get('at') or refusal['at'] <= (prior or {}).get('last_cycle', ''):
                     recovery.add(source)
         counts: dict[str, Any] = {'pages': 0, 'queued': 0, 'skipped': 0}
@@ -364,7 +389,10 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                         reserve(0)
                         source = items[0]
                         submission = journal['submissions'].get(source, {})
-                        if submission.get('status') == 'queued':
+                        ownership = pending.get(source, {})
+                        if (submission.get('status') == 'queued'
+                                or cursor and source not in saved_recovery
+                                and ownership.get('category') == category and ownership.get('refusal')):
                             counts['skipped'] += 1
                         else:
                             record = records.get(source)
@@ -418,10 +446,11 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                                    expected=(encode(prior) if prior is not None else None,)))
             else:
                 store.category(category, value)
-            return counts
         finally:
             REQUEST_GUARD.reset(token)
             downloader.fetch_image = previous_image
             if isinstance(fetch, Byparr) and configured_timeout is not None:
                 fetch.timeout = configured_timeout
-            export_links(records, directory)
+    if completions is None and not counts.get("continued"):
+        export_completed_pass(directory, downloader)
+    return counts

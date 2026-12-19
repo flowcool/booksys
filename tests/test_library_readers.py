@@ -56,12 +56,58 @@ class ReaderTests(unittest.TestCase):
             with zipfile.ZipFile(source, 'w') as archive:
                 for page in (10, 4, 1, 7, 2, 5, 6, 3):
                     archive.writestr(f'{page}.png', encoded.getvalue() if page in (2, 3, 10) else image_bytes())
+            from library.readers import sha256
             with patch('library.decode.WORK_ROOT', str(work)):
-                result = inspect_file(source, stable_seconds=0, barcode=True)
+                baseline = inspect_file(source, stable_seconds=0, barcode=True)
+                with patch('library.readers.sha256', wraps=sha256) as hash_file:
+                    result = inspect_file(source, stable_seconds=0, barcode=True, managed_intake=True)
+                hash_file.assert_called_once_with(source)
+            baseline['barcode'].pop('scanned_at')
+            result['barcode'].pop('scanned_at')
+            self.assertEqual(result, baseline)
         self.assertEqual(result['status'], 'validated', result)
         self.assertEqual(result['barcode']['asset_sha256'], result['sha256'])
         self.assertEqual([(hit['page'], hit['member'], hit['isbn']) for hit in result['barcode']['codes']],
                          [(2, '2.png', '9782723499460'), (8, '10.png', '9782723499460')])
+
+    def test_managed_cbz_keeps_digest_and_barcode_proof_at_intake_boundaries(self):
+        from library.decode import run
+        from library.primitives import LibraryError
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, replacement = root / 'book.cbz', root / 'swap.cbz'
+            for path, tail in ((source, b'x'), (replacement, b'y')):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('1.png', image_bytes())
+                    archive.comment = tail
+            self.assertEqual(source.stat().st_size, replacement.stat().st_size)
+
+            def inspect_with(change):
+                def altered(operation, path, *args):
+                    if change == 'timeout' and operation == 'intake_barcode_pages':
+                        raise LibraryError('Decoder timed out')
+                    result = run(operation, path, *args)
+                    if operation == 'validate':
+                        if change == 'member':
+                            result['page_manifest'][0]['sha256'] = '0' * 64
+                        elif change == 'missing digest':
+                            result.pop('input_sha256')
+                        elif change == 'missing manifest':
+                            result.pop('page_manifest')
+                        elif change == 'swap':
+                            replacement.replace(source)
+                    return result
+
+                with patch('library.decode.run', side_effect=altered):
+                    return inspect_file(source, stable_seconds=0, barcode=True, managed_intake=True)
+
+            for change in ('member', 'missing digest', 'missing manifest', 'swap'):
+                with self.subTest(change=change):
+                    self.assertEqual(inspect_with(change)['status'], 'rejected')
+            timeout = inspect_with('timeout')
+            self.assertEqual(timeout['status'], 'validated')
+            self.assertTrue(timeout['barcode']['incomplete'])
 
     def test_single_comic_size_boundary(self):
         size = 2_147_483_648

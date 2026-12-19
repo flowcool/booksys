@@ -180,6 +180,13 @@ class NativeStages:
             result=replace(result,source_progress=progress)
         return result
 
+    def export_completed_pass(self, result: StepResult) -> None:
+        progress = result.source_progress
+        if progress and any(completion.kind == 'category' and not completion.value.get('continuation')
+                            for completion in progress.completions):
+            from booksys_core.collection import export_completed_pass
+            export_completed_pass(self.collector, self.client)
+
     def _execute(self, task: Task, *, now: datetime, completions: list[OperationalCompletion]) -> StepResult:
         value: Any
         if task.stage == 'intake' and task.entity.startswith('external-'):

@@ -183,13 +183,15 @@ class ReadingContinuous:
         self.catalogue_revision, self.metadata_pending = revision, metadata
         self.queued_reading = queued
 
-    def retire_step(self) -> None:
+    def retire_step(self, *, discover: bool = True, claim: bool = True) -> str:
         if self.retirement_work is None or self.retirement_actor is None:
-            return
+            return 'idle'
         now = datetime.now(timezone.utc)
         try:
-            if self.gate(now):
-                return
+            if not discover:
+                return self.retirement_actor.step(now=now) if claim else 'idle'
+            if closed := self.gate(now):
+                return closed
             records = self.publisher.records(cache=self.journal_cache)
             with self.store._database.connection() as db:
                 admissions = self.current_admissions(db)
@@ -227,7 +229,7 @@ class ReadingContinuous:
                 self.retirement_full_at = stamp + (POLL_SECONDS if self.retirement_catch_up else FULL_CHECK_SECONDS)
             self.retirement_pending.difference_update(priority)
             self.retirement_records, self.retirement_admissions = records, admissions
-            self.retirement_actor.step(now=now)
+            return self.retirement_actor.step(now=now) if claim else 'idle'
         except psycopg.Error as exc:
             raise LibraryError('Reading retirement queue storage unavailable') from exc
 

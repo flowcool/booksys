@@ -54,8 +54,9 @@ class WorkActor:
                  gate: Callable[[datetime], str] = lambda stamp: '',
                  clock: Callable[[], datetime] | None = None,
                  receipt: Callable[[Task], tuple[str, str] | StepResult] | None = None,
-                 claim: Callable[[datetime], Item | None] | None = None):
-        self.receipt, self.claim = receipt, claim
+                 claim: Callable[[datetime], Item | None] | None = None,
+                 after_done: Callable[[StepResult], None] | None = None):
+        self.receipt, self.claim, self.after_done = receipt, claim, after_done
         self.store, self.work, self.queue = store, work, queue
         self.execute, self.ready, self.gate, self.clock = execute, ready, gate, clock
         self.worker = queue
@@ -245,6 +246,8 @@ class WorkActor:
                 if outcome not in ('done', 'retry', 'defer'):
                     raise LibraryError('Unknown business step outcome')
                 self._commit(item, step, outcome, now)
+        if outcome == 'done' and self.after_done is not None:
+            self.after_done(step)
         self._report_result(item, outcome, diagnostic, duration_ms=int((time.monotonic() - started) * 1000))
         return outcome
 

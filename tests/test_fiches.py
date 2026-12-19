@@ -61,12 +61,14 @@ class FicheTests(unittest.TestCase):
     def test_existing_queue_enrichment_resumes_cover_without_recollecting_or_writes(self):
         import yaml
         from unittest.mock import patch
-        from pipeline import run_fiche_once, save
+        from pipeline import main, run_fiche_once
         package = {"folder": "example", "pid": 8, "links": [{"fid": 9, "name": "example.cbz", "statusmsg":"finished", "plugin":"Host", "size":3}]}
         class Api:
+            def __init__(self, attempts=()):
+                self.attempts = attempts
             def call(self, method, **kwargs):
-                assert method in ("get_queue_data", "get_collector_data") and not kwargs, "Enrichment must never write to pyLoad"
-                return [package] if method == "get_queue_data" else []
+                assert method in ("get_queue_data", "get_collector_data") and not kwargs, "Unexpected pyLoad request"
+                return [package, *self.attempts] if method == "get_queue_data" else []
         class Browser:
             calls = 0
             image_calls = 0
@@ -85,16 +87,12 @@ class FicheTests(unittest.TestCase):
             CollectorState(state).capture(SOURCE,{"title":"Example","downloads":{}})
             CollectorState(state).submission(SOURCE,{"status":"queued","package_id":8})
             self.assertTrue(run_fiche_once(state,browser,Api(),root,minimum_free=0))
-            catalog=yaml.safe_load((state/"catalogue.yaml").read_text())
-            self.assertEqual(catalog["items"][SOURCE]["fiche_relative"],"example/fiche.md")
+            self.assertFalse((state/"catalogue.yaml").exists())
             self.assertIn("A description",(root/"example/fiche.md").read_text())
             with patch("pipeline.time.time",return_value=99999999999):
                 self.assertTrue(run_fiche_once(state,browser,Api(),root,minimum_free=0))
             self.assertEqual(browser.calls,1)
             self.assertEqual(archive.read_bytes(),b"abc")
-            catalog=yaml.safe_load((state/"catalogue.yaml").read_text())
-            self.assertEqual(catalog["items"][SOURCE]["cover_relative"],"example/couverture.jpg")
-            self.assertEqual(catalog["items"][SOURCE]["fiche_status"],"complete")
             package["links"][0]["name"]="renamed.cbz"
             self.assertTrue(run_fiche_once(state,browser,Api(),root,minimum_free=0))
             self.assertIn("renamed.cbz",(root/"example/fiche.md").read_text())
@@ -114,6 +112,30 @@ class FicheTests(unittest.TestCase):
                 self.assertTrue(run_fiche_once(state,browser,Api(),root,minimum_free=0))
             self.assertEqual((root/"example/couverture.jpg").read_bytes(),saved_cover)
             self.assertEqual(browser.image_calls,2)
+            self.assertFalse((state/"catalogue.yaml").exists())
+            self.assertFalse((state/"all-links.txt").exists())
+            CollectorState(state).capture(SOURCE, {
+                "title": "<untrusted>",
+                "downloads": {"target": {"hoster": "Host", "urls": ["https://files.example/a"]}},
+            })
+            attempt = {**package, "pid": 10, "folder": "fallback", "mirror_source": SOURCE}
+            credentials = state/"credentials.json"
+            credentials.write_text('{"api_key":"fixture"}')
+            with patch.dict("os.environ", BOOKSYS_COLLECTION_DIR=str(state)), \
+                    patch("sys.argv", ["pipeline.py", "--directory", str(state), "--credentials",
+                                       str(credentials), "--export"]), \
+                    patch("pipeline.Pyload", return_value=Api([attempt])), \
+                    patch("pipeline.Byparr", side_effect=AssertionError("unexpected browser")):
+                self.assertEqual(main(), 0)
+            catalog = yaml.safe_load((state/"catalogue.yaml").read_text())
+            self.assertTrue(catalog["source_text_is_untrusted"])
+            item = catalog["items"][SOURCE]
+            self.assertEqual(item["title"], "<untrusted>")
+            self.assertEqual(item["fiche_relative"], "example/fiche.md")
+            self.assertEqual(item["cover_relative"], "example/couverture.jpg")
+            self.assertEqual(item["fiche_status"], "complete")
+            self.assertEqual(item["attempt_packages"], [{"pid": 10, "folder": "fallback", "dest": None}])
+            self.assertEqual((state/"all-links.txt").read_text(), "https://files.example/a\n")
 
     def test_cover_fetch_uses_solved_identity_and_rejects_other_hosts(self):
         from unittest.mock import patch

@@ -100,7 +100,8 @@ class StageRuntime:
             return WorkActor(self.tasks.store, work, queue, execute, ready=self.ready,
                              gate=lambda stamp: self.queue_gate(queue, stamp),
                              clock=lambda: datetime.now(timezone.utc),
-                             receipt=receipt if queue in ('copies', 'routing') else None)
+                             receipt=receipt if queue in ('copies', 'routing') else None,
+                             after_done=self.native.export_completed_pass if queue == 'collection' else None)
         raise LibraryError('Stage ' + queue + ' is not listed in BOOKSYS_WORK_STAGES: the stage_tasks actors were removed')
 
     def queue_gate(self, stage: str, stamp: datetime) -> str:

@@ -284,7 +284,7 @@ class ReaderSelectionTests(unittest.TestCase):
         from library.reading import ReadingPublisher, candidate
         from library.reading_continuous import ReadingContinuous
         from library.reading_relocation import ReadingRelocation, snapshot_hash
-        from library.reading_retirement import ReadingRetirement, receipt_for
+        from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for
 
         store, reception, key, publisher = self.copies()
         work = {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}
@@ -343,12 +343,156 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(reading.journal.read_bytes(), immutable)
         self.assertEqual(receipt_for(publisher.root, admission), receipt)
         worker.retire_step()
-        retirement = ReadingRetirement(store, reception, publisher.root, reading)
-        result = retirement.run(key, current['id'], current_digest,
-                                action='restore', published_sha=published_digest)
-        self.assertEqual(result['status'], 'restored')
+        arguments = ['reading_retirement', '--state', str(store.directory), '--reception', str(reception),
+                     '--library', str(publisher.root), 'restore', key, current['id'], current_digest,
+                     '--published-sha256', published_digest]
+        output = io.StringIO()
+        with patch('sys.argv', arguments), patch('library.reading_retirement.configured', return_value=reading), \
+                redirect_stdout(output):
+            retirement_main()
+        self.assertEqual(json.loads(output.getvalue())['status'], 'restored')
         self.assertEqual(manifest(path), current['manifest'])
         self.assertFalse(public.exists())
+
+    def test_first_automatic_reclaim_proves_identical_public_bytes(self):
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_relocation import ReadingRelocation, snapshot_hash
+        from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for, seal_for
+
+        store, reception, key, publisher = self.copies()
+        self.identify(store, key, {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}, '12345')
+        current = publisher.publish_asset(key)
+        private = publisher.root / current['target'] / 'book.cbz'
+        original = reception / 'package/album.cbz'
+        original_bytes = original.read_bytes()
+        expected = current['manifest']['book.cbz']
+        root = publisher.root.parent / 'reading'
+        root.mkdir(mode=0o755)
+        reading = ReadingPublisher(root, store.directory, check_mount=lambda: None)
+        book = candidate(store, publisher.root, key)
+        public = root / reading.target(book)
+        reading.publish(book, None)
+        same_bytes = public.read_bytes()
+        retirement = ReadingRetirement(store, reception, publisher.root, reading)
+        args = (key, current['id'], expected)
+
+        with patch.object(retirement, '_reconstruct', side_effect=AssertionError('unexpected reconstruction')):
+            reservations = reading.records()
+            legacy = public.with_name('T01 - First.cbz')
+            public.rename(legacy)
+            reading.save({book.issue_key: {**reservations[book.issue_key], 'target': str(legacy.relative_to(root))}})
+            relocation = ReadingRelocation(reading)
+            plan = relocation.inventory(store)['plan']
+            plan_hash = snapshot_hash(plan)
+            self.assertEqual(relocation.run(plan, plan_hash, 'apply')['status'], 'complete')
+            with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
+                retirement.run(*args, action='retire-and-reclaim')
+            self.assertEqual(relocation.run(plan, plan_hash, 'rollback')['status'], 'rolled-back')
+            legacy.rename(public)
+            reading.save(reservations)
+
+            public.unlink()
+            with self.assertRaises(FileNotFoundError):
+                retirement.run(*args, action='retire-and-reclaim')
+            public.write_bytes(b'changed')
+            public.chmod(0o644)
+            with self.assertRaisesRegex(LibraryError, 'bytes changed'):
+                retirement.run(*args, action='retire-and-reclaim')
+            public.write_bytes(same_bytes)
+            original.write_bytes(b'changed')
+            with self.assertRaisesRegex(LibraryError, 'bytes changed'):
+                retirement.run(*args, action='retire-and-reclaim')
+            original.write_bytes(original_bytes)
+            alias = public.with_name(public.name.upper())
+            alias.write_bytes(b'case collision')
+            with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
+                retirement.run(*args, action='retire-and-reclaim')
+            alias.unlink()
+            with patch.object(retirement.operations, 'for_asset', return_value=[{'phase': 'prepared'}]):
+                with self.assertRaisesRegex(LibraryError, 'Admission recovery is pending'):
+                    retirement.run(*args, action='retire-and-reclaim')
+            with patch('library.reading_retirement.atomic_yaml', side_effect=RuntimeError('before receipt')):
+                with self.assertRaisesRegex(RuntimeError, 'before receipt'):
+                    retirement.run(*args, action='retire-and-reclaim')
+            self.assertEqual(private.read_bytes(), same_bytes)
+            self.assertIsNone(receipt_for(publisher.root, store.get('assets', key)['admission']))
+            reclaimed = retirement.run(*args, action='retire-and-reclaim')
+
+        self.assertEqual(reclaimed['status'], 'reclaimed')
+        self.assertFalse(private.exists())
+        self.assertEqual(public.read_bytes(), same_bytes)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        retained = Path(reclaimed['recovery_path'])
+        self.assertFalse(retained.exists())
+        receipt = receipt_for(publisher.root, store.get('assets', key)['admission'])
+        self.assertEqual(receipt['proof_method'], 'identical_public_cbz')
+        self.assertIsNotNone(seal_for(retained.parent, receipt))
+
+        arguments = ['reading_retirement', '--state', str(store.directory), '--reception', str(reception),
+                     '--library', str(publisher.root), 'restore', *args]
+        output = io.StringIO()
+        with patch('sys.argv', arguments), patch('library.reading_retirement.configured', return_value=reading), \
+                redirect_stdout(output):
+            retirement_main()
+        self.assertEqual(json.loads(output.getvalue())['status'], 'restored')
+        self.assertEqual(private.read_bytes(), same_bytes)
+
+    def test_interrupted_automatic_reclaim_uses_reconstruction(self):
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_retirement import ReadingRetirement, atomic_yaml, retirement_path
+
+        for boundary in ('receipt', 'move', 'seal'):
+            with self.subTest(boundary=boundary):
+                store, reception, key, publisher = self.copies()
+                self.identify(store, key, {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}, '12345')
+                current = publisher.publish_asset(key)
+                expected = current['manifest']['book.cbz']
+                root = publisher.root.parent / 'reading'
+                root.mkdir(mode=0o755)
+                reading = ReadingPublisher(root, store.directory, check_mount=lambda: None)
+                book = candidate(store, publisher.root, key)
+                public = root / reading.target(book)
+                reading.publish(book, None)
+                retirement = ReadingRetirement(store, reception, publisher.root, reading)
+                private = publisher.root / current['target'] / 'book.cbz'
+                retained = retirement_path(publisher.root, current['id']) / 'book.cbz'
+                args = (key, current['id'], expected)
+                move = retirement._move
+
+                def interrupt_write(path, *args, **kwargs):
+                    atomic_yaml(path, *args, **kwargs)
+                    if boundary == 'receipt' and path.name == 'receipt.yaml':
+                        raise RuntimeError('interrupted after receipt')
+                    if boundary == 'seal' and path.name == 'reclaimed.yaml':
+                        public.write_bytes(b'changed after seal')
+
+                def interrupt_move(*paths):
+                    move(*paths)
+                    if boundary == 'move':
+                        raise RuntimeError('interrupted after move')
+
+                error = LibraryError if boundary == 'seal' else RuntimeError
+                with patch('library.reading_retirement.atomic_yaml', side_effect=interrupt_write), \
+                        patch.object(retirement, '_move', side_effect=interrupt_move):
+                    with self.assertRaises(error):
+                        retirement.run(*args, action='retire-and-reclaim')
+                self.assertEqual(sha256(private if boundary == 'receipt' else retained), expected)
+                unlink = Path.unlink
+
+                def interrupt_after_unlink(path, *args, **kwargs):
+                    unlink(path, *args, **kwargs)
+                    if path == retained:
+                        raise RuntimeError('interrupted after unlink')
+
+                with patch.object(retirement, '_reconstruct', wraps=retirement._reconstruct) as rebuild, \
+                        patch.object(Path, 'unlink', autospec=True, side_effect=interrupt_after_unlink):
+                    with self.assertRaisesRegex(RuntimeError, 'after unlink'):
+                        retirement.run(*args, action='retire-and-reclaim')
+                    rebuild.assert_called_once()
+                self.assertEqual(retirement.run(*args, action='retire-and-reclaim')['status'], 'reclaimed')
+                self.assertFalse(retained.exists())
+                self.assertFalse(private.exists())
+                self.assertEqual(sha256(reception / 'package/album.cbz'), key)
 
     def test_exact_reading_handoff_allows_reversible_private_retirement(self):
         from library.reading import ReadingPublisher, candidate
