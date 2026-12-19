@@ -1,18 +1,16 @@
 """One retained collection, routing or retirement step; native downloads stay in pyLoad."""
 from __future__ import annotations
 
-import math
 import os
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from booksys_core.errors import CollectionError
-from booksys_core.network_admission import BudgetWait
 from library.catalog import Catalog
 from library.primitives import LibraryError, digest, lock
 from library.stage_model import Task, StepResult, Obligation, METHODS
@@ -236,13 +234,8 @@ class NativeStages:
         if task.stage == 'collection':
             from booksys_core.collection import run_once, run_fiche_once
             if task.entity.split(':')[-1].startswith('category-'):
-                try:
-                    value = run_once(self.collector, self.browser, self.client, category=source,
-                                     completions=completions)
-                except BudgetWait as exc:
-                    budget_due = (datetime.fromtimestamp(exc.due, timezone.utc) if math.isfinite(exc.due)
-                                  else now + timedelta(minutes=5))
-                    return StepResult('defer', due_at=budget_due, diagnostic={'reason': 'provider_budget'})
+                value = run_once(self.collector, self.browser, self.client, category=source,
+                                 completions=completions)
             else:
                 import os
                 fiche_root = Path(os.environ.get('BOOKSYS_FICHE_ROOT', str(self.reception)))
