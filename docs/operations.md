@@ -328,8 +328,7 @@ the screen can use only the retained reading path.
 ## Operational schema 2
 
 Stage workers and the library CLI verify the PostgreSQL authority and schema at
-startup. Standalone package retirement and mirror routing run a full catalogue
-audit.
+startup. Standalone mirror routing runs a full catalogue audit.
 
 Schema 2 stores operational scalars and queried collections in typed columns
 and keyed relations. Exact raw values still fence completions. PostgreSQL

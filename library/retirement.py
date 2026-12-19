@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import copy
-from contextlib import ExitStack, nullcontext
-from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,7 @@ from booksys_core.network_admission import native_operation, native_receipt
 from library.relocation import matches_retained
 from library.primitives import LibraryError, LibraryLockBusy, digest, lock, now
 from library.operational_state import CollectorState,NativeHistory,OperationalCompletion
-from library.intake import reception_path
+from library.reception import reception_path
 from library.origins import resolve_asset, verify_source_parts
 from library.readers import fingerprint, sha256
 from mirrors import host_sets, link_identity
@@ -22,50 +21,12 @@ from retirement_history import evidence_digest, history_path, package_identity, 
 
 class Retirement:
     def __init__(self, client: Any, store: Catalog, reception: Path,
-                 submissions: Path, captured: Path, *, scripts: Path | None = None,
-                 fault: Callable[[str], None] = lambda _: None, concurrent: bool = False):
+                 submissions: Path, captured: Path, *, scripts: Path | None = None):
         self.client, self.store, self.reception = client, store, reception
         self.submissions, self.captured = submissions, captured
         self.routing = submissions.parent / 'mirror-routing.yaml'
         self.path = history_path(self.routing)
-        self.fault = fault
         self.scripts = scripts
-        self.concurrent = concurrent
-
-    def reconcile(self) -> None:
-        for source, record in read_history(self.path)['acquisitions'].items():
-            if record['phase'] == 'deleting':
-                self.process(source, apply=True)  # Confirms absence only; never resends.
-
-    def run(self, *, apply: bool = False, limit: int = 1,
-            inspection_limit: int = 8) -> list[dict[str, Any]]:
-        history = read_history(self.path)
-        entries = CollectorState(self.submissions.parent).monitor()['submissions']
-        # A source without technical origins cannot pass retirement. This local
-        # shortlist avoids native reads for the unprocessed historical backlog.
-        evidenced = {o['source'] for _, o in self.store.records('origins')
-                     if o.get('availability') in ('validated', 'bundle', 'multipart_member')}
-        sources = sorted(s for s, e in entries.items() if e.get('status') == 'queued'
-                         and history['acquisitions'].get(s, {}).get('phase') != 'retired'
-                         and (not apply or s in evidenced or s in history['acquisitions']))
-        cursor = history.get('cursor')
-        if cursor in sources:
-            index = sources.index(cursor) + 1
-            sources = sources[index:] + sources[:index]
-        outcomes = []
-        removed = 0
-        for source in sources[:max(0, inspection_limit)]:
-            result = self.process(source, apply=apply)
-            outcomes.append(result | {'source': source})
-            if apply:
-                with lock(self.submissions.parent / 'pipeline.lock', blocking=False):
-                    history = read_history(self.path)
-                    history['cursor'] = source
-                    NativeHistory(self.path.parent).retirement_cursor(source)
-            removed += result['outcome'] in ('retired', 'eligible')
-            if removed >= max(1, limit):
-                break
-        return outcomes
 
     def _hooks_safe(self) -> bool:
         config = self.client.call('get_plugin_config')
@@ -146,7 +107,7 @@ class Retirement:
                     or sha256(path) != proof['sha256']):
                 raise LibraryError('Retained source changed during retirement')
 
-    def _confirm(self, history: dict[str, Any], operation: dict[str, Any], completions: list[OperationalCompletion] | None = None) -> dict[str, Any]:
+    def _confirm(self, operation: dict[str, Any], completions: list[OperationalCompletion] | None = None) -> dict[str, Any]:
         live = self.client.call('get_queue_data') + self.client.call('get_collector_data')
         by_pid = {str(p['pid']): {f['fid'] for f in p['links']} for p in live}
         for pid, fids in operation['unrelated'].items():
@@ -161,9 +122,8 @@ class Retirement:
         return {'outcome': 'retired', 'source': operation['source'],
                 'package_ids': [p['pid'] for p in operation['packages'].values()]}
 
-    def process(self, source: str, *, apply: bool = False, completions: list[OperationalCompletion] | None = None,
-                task_attempt: tuple[str, int] | None = None,
-                receipt_only: dict[str, Any] | None = None) -> dict[str, Any]:
+    def process(self, source: str, *, completions: list[OperationalCompletion] | None = None,
+                task_attempt: tuple[str, int] | None = None) -> dict[str, Any]:
         from booksys_core.downloader import references
         from booksys_core.values import digest
         # Collector -> routing -> catalogue is the shared lock order. No catalogue
@@ -172,32 +132,21 @@ class Retirement:
             try:
                 held.enter_context(lock(self.submissions.parent / 'pipeline.lock', blocking=False))
                 held.enter_context(lock(self.routing.with_suffix('.lock'), blocking=False))
-                held.enter_context(nullcontext() if self.concurrent else
-                                   lock(self.store.directory / 'library.lock', blocking=False))
             except LibraryLockBusy:
                 return {'outcome': 'waiting', 'reason': 'processing_lock_busy'}
             held.enter_context(references([{'kind': 'source', 'id': digest(source)},
                                            {'kind': 'operation', 'id': digest(['retirement', source])}]))
             with native_operation(self.client, 'retirement:' + source, self.path):
-                result = self._process(source, apply=apply,completions=completions, task_attempt=task_attempt, receipt_only=receipt_only)
-                if apply and result['outcome'] == 'retired':
+                result = self._process(source, completions=completions, task_attempt=task_attempt)
+                if result['outcome'] == 'retired':
                     native_receipt(digest(result))
                 return result
 
-    def _process(self, source: str, *, apply: bool, completions: list[OperationalCompletion] | None = None,
-                 task_attempt: tuple[str, int] | None = None,
-                 receipt_only: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _process(self, source: str, *, completions: list[OperationalCompletion] | None = None,
+                 task_attempt: tuple[str, int] | None = None) -> dict[str, Any]:
         history = read_history(self.path)
         prior = history['acquisitions'].get(source)
-        if receipt_only is not None and (prior != receipt_only or prior is None
-                                        or prior['phase'] not in ('deleting', 'retired')):
-            raise LibraryError('Retirement receipt operation changed')
         if prior and prior['phase'] == 'retired':
-            if receipt_only is not None:
-                live = self.client.call('get_queue_data') + self.client.call('get_collector_data')
-                if any(str(p['pid']) in prior['packages'] and same_package(prior['packages'][str(p['pid'])], p) for p in live):
-                    raise LibraryError('Retired package reappeared during readback')
-                self._verify_files(prior)
             return {'outcome': 'retired', 'source': source, 'already_retired': True}
         pending = [s for s, r in history['acquisitions'].items() if r['phase'] == 'deleting' and s != source]
         if pending:
@@ -206,9 +155,7 @@ class Retirement:
             live = self.client.call('get_queue_data') + self.client.call('get_collector_data')
             if any(str(p['pid']) in prior['packages'] and same_package(prior['packages'][str(p['pid'])], p) for p in live):
                 raise LibraryError('Removal is uncertain; inspect target without automatic resend')
-            if not apply:
-                return {'outcome': 'reconcile', 'source': source}
-            return self._confirm(history, prior,completions)
+            return self._confirm(prior, completions)
         entries = CollectorState(self.submissions.parent).monitor()['submissions']
         records = CollectorState(self.captured.parent).captured()['items']
         entry, record = entries.get(source), records.get(source)
@@ -256,20 +203,8 @@ class Retirement:
         for item in package['links']:
             if str(item['fid']) in route.get('input_folders', {}):
                 item['input_folder'] = route['input_folders'][str(item['fid'])]
-        backend = self.store.backend()
-        refs: dict[str, list[str]] = {'origins': []}
-        if self.concurrent:
-            from library.stage_inputs import origin_refs
-            refs = origin_refs(self.store, source)
-        elif backend is not None:
-            cursor = None
-            while True:
-                page = backend.page('origins', filters={'source_ref': source}, cursor=cursor, limit=100)
-                refs['origins'].extend(row['id'] for row in page['items'])
-                cursor = page['cursor']
-                if cursor is None:
-                    break
-        state = (self.store.result_set if self.concurrent else self.store.working_set)('retire', refs, media=False)
+        from library.stage_inputs import origin_refs
+        state = self.store.result_set('retire', origin_refs(self.store, source), media=False)
         if not route:
             original_fids = {o['fid'] for o in state['origins'].values()
                              if o['source'] == source and o['pid'] == package['pid'] and not o.get('parent_origin')}
@@ -311,8 +246,6 @@ class Retirement:
                 file = reception_path(self.reception, str(Path(relative).parent), Path(relative).name)
                 if file.exists():
                     self._file_proof(relative, proofs)
-        if not apply:
-            return {'outcome': 'eligible', 'source': source, 'package_ids': ids}
         operation = {'phase': 'prepared', 'created_at': now(), 'source': source,
                      'submission': entry, 'packages': {str(p['pid']): copy.deepcopy(p) for p in owned},
                      'origins': {oid: o for oid, o in state['origins'].items() if o['source'] == source and o['pid'] in ids},
@@ -323,14 +256,11 @@ class Retirement:
             operation['task_attempt'] = list(task_attempt)
         operation['diagnostic_operation'] = digest(['retirement', source])
         operation['evidence_digest'] = evidence_digest(operation)
-        history['acquisitions'][source] = operation
         NativeHistory(self.path.parent).retire(operation['source'],operation)
-        self.fault('prepared')
-        if self.concurrent:
-            conflict = getattr(state, 'conflict', None)
-            if conflict is None:
-                raise LibraryError('Concurrent retirement requires scoped authority')
-            self.store.verify_result(conflict)
+        conflict = getattr(state, 'conflict', None)
+        if conflict is None:
+            raise LibraryError('Concurrent retirement requires scoped authority')
+        self.store.verify_result(conflict)
         for p in owned:
             if p['dest'] != 0:
                 self.client.call('move_package', write=True, destination=0, package_id=p['pid'])
@@ -352,8 +282,7 @@ class Retirement:
         operation['phase'] = 'deleting'
         NativeHistory(self.path.parent).retire(operation['source'],operation)
         self.client.call('delete_packages', write=True, package_ids=ids)
-        self.fault('removed')
         remaining = self.client.call('get_queue_data') + self.client.call('get_collector_data')
         if any(p['pid'] in ids for p in remaining):
             raise LibraryError('Removal not confirmed; preserve intent and inspect')
-        return self._confirm(history, operation,completions)
+        return self._confirm(operation, completions)

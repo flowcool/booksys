@@ -279,7 +279,7 @@ class NativeStages:
                 from library.retirement import Retirement
                 from library.runtime import configured_scripts
                 value = Retirement(self.client, self.catalog, self.reception, self.collector/'monitor.yaml',
-                    self.collector/'state.yaml', scripts=configured_scripts(), concurrent=True).process(source, apply=True,completions=completions,task_attempt=attempt)
+                    self.collector/'state.yaml', scripts=configured_scripts()).process(source, completions=completions, task_attempt=attempt)
             else:
                 raise LibraryError('Not a native source stage')
         if (task.stage == 'retirement' and isinstance(value, dict)

@@ -28,7 +28,7 @@ RUN /app/.venv/bin/python -c 'import zxingcpp; assert zxingcpp.BarcodeFormat.EAN
 COPY booksys.py pipeline.py fiches.py mirrors.py mirror_routing.py retirement_history.py ./
 COPY booksys_core ./booksys_core
 COPY library ./library
-COPY ops/library_cycle.py ops/retire_packages.py ops/route_mirrors.py ./ops/
+COPY ops/library_cycle.py ops/route_mirrors.py ./ops/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/booksys/
 COPY third_party/ /usr/share/doc/booksys/third_party/
 ENV PSYCOPG_IMPL=c PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/app/.venv/bin:$PATH

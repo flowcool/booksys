@@ -172,7 +172,7 @@ def main() -> None:
                                     from library.retirement import Retirement
                                     from library.runtime import configured_scripts
                                     hooks = Retirement(runtime.client, runtime.catalog, args.reception, args.collector/'monitor.yaml',
-                                                       args.collector/'state.yaml', scripts=configured_scripts(), concurrent=True)._hooks_safe
+                                                       args.collector/'state.yaml', scripts=configured_scripts())._hooks_safe
                                     moved = Release(runtime.client, runtime.catalog.backend()._database, args.reception,
                                                       args.collector, hooks_safe=hooks).run(limit=40)  # one delete call per batch
                                     if moved['released']:
