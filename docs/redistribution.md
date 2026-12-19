@@ -17,7 +17,7 @@ The source inventory must still be qualified against each exact built artifact.
 
 Before redistributing an image set, apply this checklist:
 
-1. Read the exact image SBOM and installed package/source versions. Keep all
+1. List installed packages and source versions from the exact image. Keep all
    upstream copyright, license and attribution files. Preserve notices for
    Camoufox/browser components, fonts and native libraries as well as Python packages.
 2. Retain an archive of the exact Byparr revision, its dependency lock and build

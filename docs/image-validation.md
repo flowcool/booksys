@@ -37,8 +37,8 @@ and SHA256 checks; update both together against the upstream release.
 The helper verifies source labels and the executable OCI config digest. Docker
 loads the OCI archive directly. The loaded manifest digest must equal the
 retained manifest digest before a probe can start. The original
-archive remains intact, including available attestations. A later release can
-promote that archive without rebuilding. The daemon copy is only a probe input.
+archive stays intact for promotion by digest. Docker loads a separate copy for
+the probes.
 
 The probe has no external network, host mounts, capabilities or writable root
 filesystem. It uses bounded memory, process count, CPU and a temporary filesystem.
@@ -72,7 +72,6 @@ GitHub workflow execution and registry publication require separate observed
 evidence. Local validation proves only the recorded local artifact.
 
 References: [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/),
-[Docker attestations](https://docs.docker.com/build/metadata/attestations/),
 [GitHub secure Actions](https://docs.github.com/en/actions/reference/security/secure-use),
 [Trivy image inputs](https://trivy.dev/docs/latest/target/container_image/).
 

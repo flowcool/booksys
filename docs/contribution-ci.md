@@ -16,7 +16,8 @@ This user-owned repository has no merge queue. Agents merge pull requests with
 update-branch are enabled. `.github/rulesets/main.json` records the active ruleset.
 
 The offline suite runs across three parallel module groups. New test modules
-go in group 3 until the next rebalance. Each image uses the common exact-artifact probe/scan workflow. The suite installs native
+go in group 3 until the next rebalance. Each image uses the same probe and scan
+workflow for its exact archive. The suite installs native
 archive/PDF tools and uses Node from the runner image. The existing
 core and library type checks run on Python 3.14, the current runtime interpreter.
 The declared source compatibility remains >=3.11. The suite uses a pinned,
