@@ -18,6 +18,8 @@ class SourcePageTests(unittest.TestCase):
         from unittest.mock import Mock, patch
         import yaml
         from pipeline import main, run_once
+        from booksys_core.browser_outcomes import BrowserOutcome, Outcome
+        from booksys_core.scheduler import Deferred
 
         package = {"folder": "example", "pid": 8, "links": [{"fid": 9, "name": "example.cbz"}]}
         attempt = {**package, "pid": 10, "folder": "fallback", "mirror_source": SOURCE}
@@ -36,11 +38,16 @@ class SourcePageTests(unittest.TestCase):
             store.submission(SOURCE, {"status": "queued", "package_id": 8})
             downloader = Mock()
             downloader.call.side_effect = native
-            fetch = Mock(spec=lambda url: HTML, return_value=HTML)
+            fetch = Mock(spec=lambda url: HTML, side_effect=[
+                BrowserOutcome(Outcome('browser_busy', 'local')), HTML, HTML,
+            ])
+            stamp = 1_800_000_000
             with patch("booksys_core.collection.CRAWL_PAGES", 1), \
                     patch("booksys_core.collection.catalogue", return_value=([], None)):
-                run_once(state, fetch, downloader)
-            self.assertEqual(fetch.call_args.args, (SOURCE,))
+                with self.assertRaises(Deferred):
+                    run_once(state, fetch, downloader, clock=lambda: stamp)
+                run_once(state, fetch, downloader, clock=lambda: stamp + 60)
+            self.assertEqual([call.args for call in fetch.call_args_list[:2]], [(SOURCE,), (SOURCE,)])
             page = store.captured()["items"][SOURCE]["page"]
             self.assertEqual(page["details"]["Catégorie"], "Comics")
             self.assertIn("Second paragraph", page["description"])

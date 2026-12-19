@@ -1,6 +1,7 @@
 """Sequential collection policies with durable item and batch boundaries."""
 from __future__ import annotations
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -256,6 +257,30 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
             status = downloader.call('status_server')
             if status['pause'] or not status['download']:
                 raise CollectionError('pyLoad downloads are paused or disabled')
+            capture_after = (prior or {}).get('page_capture_after', '')
+            request_ref = journal.get('schedule', {}).get('request_ref')
+            if request_ref or (not cursor and not recovery):
+                missing = (source for source, entry in journal['submissions'].items()
+                           if entry['status'] == 'queued' and source in records and 'page' not in records[source])
+                if request_ref:
+                    # An interrupted browser request must retry the same URL.
+                    capture = next((source for source in missing
+                                    if hashlib.sha256(source.encode()).hexdigest() == request_ref), None)
+                else:
+                    capture = min(missing, key=lambda source: (source <= capture_after, source), default=None)
+                    if capture is None:
+                        capture_after = ''
+                if capture is not None:
+                    content = bounded_fetch(capture)
+                    try:
+                        records[capture]['page'] = extract_page(content, capture)
+                    except BrowserError as exc:
+                        from booksys_core.diagnostics import emit, exception_details
+                        emit(service='collector', stage='collection', code='waiting',
+                             refs=[{'kind': 'source', 'id': digest(capture)}], **exception_details(exc))
+                    else:
+                        store.capture(capture, records[capture])
+                    capture_after = capture
             try:
                 if recovery:
                     # Finish this recovery slice before requesting catalogue
@@ -263,11 +288,7 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                     for source in sorted(recovery):
                         if visited >= max_items:
                             raise PassBudgetReached()
-                        record = records[source]
-                        if 'page' not in record:
-                            record['page'] = extract_page(bounded_fetch(source), source)
-                            store.capture(source, record)
-                        submit(source, record)
+                        submit(source, records[source])
                         recovery.remove(source)
                         visited += 1
                     raise PassBudgetReached()
@@ -338,25 +359,8 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 pass
             value = {**(prior or {}), 'deep_page': deep_page,
                      'last_cycle': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
-            missing = (source for source, entry in journal['submissions'].items()
-                       if entry['status'] == 'queued' and source in records and 'page' not in records[source])
-            after = value.get('page_capture_after', '')
-            missing_source = min(missing, key=lambda source: (source <= after, source), default=None)
-            if missing_source is not None:
-                try:
-                    content = bounded_fetch(missing_source)
-                except (PassBudgetReached, Deferred, BudgetWait):
-                    pass
-                else:
-                    try:
-                        records[missing_source]['page'] = extract_page(content, missing_source)
-                    except BrowserError as exc:
-                        from booksys_core.diagnostics import emit, exception_details
-                        emit(service='collector', stage='collection', code='waiting',
-                             refs=[{'kind': 'source', 'id': digest(missing_source)}], **exception_details(exc))
-                    else:
-                        store.capture(missing_source, records[missing_source])
-                    value['page_capture_after'] = missing_source
+            if capture_after:
+                value['page_capture_after'] = capture_after
             else:
                 value.pop('page_capture_after', None)
             if pages or recovery:

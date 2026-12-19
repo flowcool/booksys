@@ -485,7 +485,6 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(refusal['at'], '2026-01-01T00:00:00+00:00')
             self.assertIn('No complete captured set', refusal['message'])
             self.assertEqual(journal['submissions'][missing_page]['status'], 'queued')
-            self.assertEqual(state.captured()['items'][missing_page]['page']['description'], 'Retained page')
             self.assertEqual(len(packages), 2)
 
             pages.side_effect = None
