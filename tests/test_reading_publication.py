@@ -795,6 +795,44 @@ class ContinuousReadingTests(unittest.TestCase):
                 self.assertFalse(any('::json' in query or 'LEFT JOIN work_items w' in query
                                      for query in statements))
 
+    def test_startup_checks_later_pages_at_the_normal_poll_interval(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+
+        from library.reading_continuous import PAGE, POLL_SECONDS, ReadingContinuous
+        from library.stage_model import StepResult
+        from postgres_fixture import create_catalog
+
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            catalog = create_catalog(self, base / 'state')
+            root = base / 'reading'
+            root.mkdir(mode=0o755)
+            publisher = ReadingPublisher(root, catalog.directory, check_mount=lambda: None)
+            now = datetime.now(timezone.utc)
+            service = ReadingContinuous(catalog, base / 'library', publisher, now - timedelta(minutes=1))
+            self.addCleanup(service.close)
+            asset = 'f' * 64
+            with catalog.backend()._database.connection(write=True) as db:
+                db.execute("INSERT INTO assets (id,revision,payload) "
+                           "SELECT lpad(n::text,64,'0'),0,'{}' FROM generate_series(1,%s) n", (PAGE,))
+                db.execute("INSERT INTO assets (id,revision,payload) VALUES (%s,0,'{}')", (asset,))
+                db.execute("INSERT INTO asset_admission (asset,status) SELECT id,'holding' FROM assets")
+                db.execute("UPDATE asset_admission SET status='classified', operation='fixture-op' WHERE asset=%s",
+                           (asset,))
+                db.execute("INSERT INTO copy_operations (namespace,id,phase,ownership_valid,payload) "
+                           "VALUES ('admission','fixture-op','committed',true,"
+                           "json_build_object('committed_at', %s::timestamptz)::text)", (now,))
+
+            with (patch('library.reading_continuous.monotonic') as clock,
+                  patch.object(service.actor, 'execute', return_value=StepResult('done')) as publish):
+                clock.return_value = 10
+                self.assertEqual(service.step(), 'idle')
+                clock.return_value += POLL_SECONDS
+                self.assertEqual(service.step(), 'done')
+                self.assertEqual(publish.call_args.args[0].entity, asset)
+                self.assertEqual(publish.call_args.args[0].input_revision, 'fixture-op')
+
     def test_waits_for_pending_metadata_without_a_reading_claim(self) -> None:
         from datetime import datetime, timedelta, timezone
         from typing import Callable, cast
@@ -1207,9 +1245,12 @@ class ContinuousReadingTests(unittest.TestCase):
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
+        from library.french_metadata import ONE_SHOT_PROOF_METHOD
         from library.reading_continuous import ReadingContinuous
+        from library.stage_model import StepResult
         from library.work_items import WorkItems
         from test_library_publish import setup_library
 
@@ -1255,6 +1296,15 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertTrue(work.fail(retry, 'Still ineligible under current rules', now=now))
         current.discover(now)
         self.assertIsNone(current.claim(now))
+        self.assertEqual(current.step(), 'idle')
+
+        state = catalog.working_set('admit', {'assets': [asset_id]})
+        state['assets'][asset_id]['work_result']['one_shot_proof'] = {'method': ONE_SHOT_PROOF_METHOD}
+        catalog.save(state, expected=state['revision'])
+        with patch.object(current.actor, 'execute', return_value=StepResult('done')) as publish:
+            self.assertEqual(current.step(), 'done')
+        self.assertEqual(publish.call_args.args[0].input_revision, operation)
+        self.assertEqual(publish.call_args.args[0].method, current.method + ':one-shot')
 
     def test_stale_claim_cannot_finish_after_a_method_reset(self) -> None:
         from datetime import datetime, timedelta, timezone

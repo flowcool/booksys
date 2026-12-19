@@ -121,7 +121,8 @@ class ReadingContinuous:
         self.pending: set[str] = set()
         self.retirement_pending: set[str] = set()
         self.full_at = self.retirement_full_at = 0.0
-        self.policy_sweep = False
+        # Give pre-existing work a normal-speed pass on startup and after a policy change.
+        self.catch_up = self.retirement_catch_up = True
 
     def close(self) -> None:
         self.work.close()
@@ -168,7 +169,7 @@ class ReadingContinuous:
             if policy != self.policy:
                 self.after = ''
                 self.full_at = stamp
-                self.policy_sweep = True
+                self.catch_up = True
         self.pending.update(item for item, _, _ in queued - self.queued_reading)
         priority = sorted(self.pending)[:PAGE]
         full = stamp >= self.full_at
@@ -176,8 +177,8 @@ class ReadingContinuous:
             self.discover(now, records, priority=priority, full=full)
         self.pending.difference_update(priority)
         if full:
-            self.policy_sweep = self.policy_sweep and bool(self.after)
-            self.full_at = stamp + (POLL_SECONDS if self.policy_sweep else FULL_CHECK_SECONDS)
+            self.catch_up = self.catch_up and bool(self.after)
+            self.full_at = stamp + (POLL_SECONDS if self.catch_up else FULL_CHECK_SECONDS)
         self.records, self.admissions, self.policy = records, admissions, policy
         self.catalogue_revision, self.metadata_pending = revision, metadata
         self.queued_reading = queued
@@ -223,7 +224,8 @@ class ReadingContinuous:
                                                     method=RETIRE_METHOD, now=now)
             if full:
                 self.retirement_after = page[-1] if len(page) == PAGE else ''
-                self.retirement_full_at = stamp + FULL_CHECK_SECONDS
+                self.retirement_catch_up = self.retirement_catch_up and bool(self.retirement_after)
+                self.retirement_full_at = stamp + (POLL_SECONDS if self.retirement_catch_up else FULL_CHECK_SECONDS)
             self.retirement_pending.difference_update(priority)
             self.retirement_records, self.retirement_admissions = records, admissions
             self.retirement_actor.step(now=now)
@@ -232,7 +234,7 @@ class ReadingContinuous:
 
     def reclaim(self, task: Task, now: datetime) -> StepResult:
         assert self.retirement is not None
-        records = self.publisher.records()
+        records = self.publisher.records(cache=self.journal_cache)
         reading = reservation(records, task.entity)
         if reading is None or reading['pending']:
             return StepResult('done', diagnostic={'detail': 'Reading handoff is not complete'})
@@ -408,8 +410,8 @@ class ReadingContinuous:
 
     def publish(self, task: Task, now: datetime) -> StepResult | WorkBlock:
         try:
-            records = self.publisher.records()
-            locations = self.publisher.locations(records)
+            records = self.publisher.records(cache=self.journal_cache)
+            locations = self.publisher.locations(records, cache=self.journal_cache)
             prior = reservation(records, task.entity)
             if prior is not None:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
@@ -435,7 +437,7 @@ class ReadingContinuous:
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
-                                        legacy_keys=self.publisher.legacy_keys(records))
+                                        legacy_keys=self.publisher.legacy_keys(records, cache=self.journal_cache))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
         except (ReadingPeriodicalConflict, ScreenedPublication) as exc:
