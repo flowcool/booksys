@@ -108,7 +108,8 @@ The producer uses schema 1. Each scope directory contains a head with
 `index_title` or `index_review`. The stored path adds the
 `telegram-archive/` prefix to the feed's archive-relative path.
 
-Use `ops/diagnostics.py` for discovery diagnostics. The event detail gives the scope and
+Read recent discovery events with `docker compose logs --since 10m --tail 200 discovery`.
+The event detail gives the scope and
 page. A current head is idle. A missing head or committed page retries on its
 next turn. A damaged page or conflicting receipt blocks that scope. Ask the
 producer to verify a new stream. Disable pull during the stream change. Select
