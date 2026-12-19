@@ -185,8 +185,11 @@ def insert(db: DeadlineConnection, namespace: str, value: dict[str, Any]) -> Non
             residual[name] = spelling
     if type(value.get('asset')) is not str:
         raise LibraryError('Copy journal has unknown conflict scope')
-    target = PurePosixPath(value.get('target') or '.')
-    if target.is_absolute() or '..' in target.parts or not target.parts or target.parts[0] != ADMISSION_ROOTS.get(value.get('status')):
+    target_text = value.get('target')
+    if not isinstance(target_text, str):
+        raise LibraryError('Copy journal has unknown destination scope')
+    target = PurePosixPath(target_text)
+    if target.is_absolute() or '..' in target.parts or not target.parts or target.parts[0] != ADMISSION_ROOTS.get(value['status']):
         raise LibraryError('Copy journal has unknown destination scope')
     transform = value.get('transformation')
     selected = selection.retain(db, value.get('reader_selection'))
