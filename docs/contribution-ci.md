@@ -7,24 +7,16 @@ There is no workflow-level path filter. GitHub activation must be verified after
 ## Required results
 
 Require `required`, `secrets`, `dependency-review` and `codeql` after verifying their
-actual check names on the first PR. `required` aggregates the validation jobs. It
-fails for failures or cancellation. Docs-only PRs skip image builds and the full
-suite, but run workflow/security policy checks and generic Compose validation.
-A failed scope calculation selects all slices. A failed scope job fails the aggregate.
-Weekly and manual validation run all slices and publish nothing.
+actual check names on the first PR. `required` needs every validation job to
+succeed. Code and documentation changes run the same jobs. Weekly and manual
+validation run the same jobs without publication.
 
 This user-owned repository has no merge queue. Agents merge pull requests with
 `gh pr merge <n> --repo flowcool/booksys --auto --merge`. Auto-merge and
 update-branch are enabled. `.github/rulesets/main.json` records the active ruleset.
 
-`ops/ci_scope.py` compares complete local Git ranges. PRs use the merge base and
-both PR SHAs, not a paginated file API. Renames include old and new paths. Library
-modules select both application and library images. Byparr runs when its build
-inputs, probe inputs or workflow files change. Missing diff history selects all
-slices.
-Any selected slice runs the complete offline suite across three parallel module
-groups. New test modules go in group 3 until the next rebalance. Each selected
-image uses the common exact-artifact probe/scan workflow. The suite installs native
+The offline suite runs across three parallel module groups. New test modules
+go in group 3 until the next rebalance. Each image uses the common exact-artifact probe/scan workflow. The suite installs native
 archive/PDF tools and uses Node from the runner image. The existing
 core and library type checks run on Python 3.14, the current runtime interpreter.
 The declared source compatibility remains >=3.11. The suite uses a pinned,

@@ -3,8 +3,7 @@
 Validation uses GitHub-hosted runners and read-only repository tokens. It does
 not log into a registry, publish an image or access an installation. PRs,
 `main` pushes, manual validation and the weekly run use the same image workflow.
-CI scopes image checks to changes in their inputs. Renames include both paths.
-The required check accepts image skips only when the scope excluded them.
+CI runs all image checks on each validation run. The required check needs all jobs to succeed.
 
 Install the locked dev environment with `uv sync --locked --extra dev`.
 The workflow declares Python 3.14. The application minimum remains Python 3.11.
