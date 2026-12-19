@@ -54,7 +54,7 @@ def sample(root, namespace, incompatible_schema):
     history = [previous, current, peer, duplicate]
     for operation in history:
         operations.phase(operation)
-    work = {'status': 'identified', 'work': {'family': 'BD', 'series': 'Les Horizons',
+    work = {'status': 'identified', 'identification_method': 'series-index-v1', 'work': {'family': 'BD', 'series': 'Les Horizons',
             'number': '1', 'title': 'L’Étoile du Nord', 'author': 'An Author'},
             'concordant_candidates': [{'source': 'bedetheque', 'edition_ref': 'edition',
                                        'provenance': {'canonical_album_ref': 'album'}}]}
