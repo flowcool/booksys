@@ -111,18 +111,6 @@ docker compose --env-file .env -f compose.stack.yaml ps
 docker compose --env-file .env -f compose.stack.yaml logs --since 10m discovery collection intake metadata copies routing
 ```
 
-[`ops/health.py`](ops/health.py) affiche l'âge de l'observation pyLoad,
-les travaux par étape, les motifs d'attente, les conteneurs et les erreurs récentes.
-Il lit l'état sans le modifier.
-Ses chemins de laboratoire, son filtre de noms de conteneurs et son groupe
-de contrôle sont encore fixes. Les adapter à l'installation avant usage.
-Le script ne propose pas encore d'option pour les sélectionner.
-Dans une copie adaptée et avec l'environnement Python installé :
-
-```bash
-uv run --no-sync python ops/health.py
-```
-
 Un processus actif ne prouve pas que les travaux progressent.
 Vérifier aussi la fraîcheur des observations, les motifs d'attente et les erreurs.
 
