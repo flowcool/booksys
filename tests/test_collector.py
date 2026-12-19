@@ -359,6 +359,76 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         self.assertNotIn('continuation', journal['categories'][DEFAULT_CATEGORY])
 
+    def test_completed_captures_recover_outside_catalogue_with_durable_refusal(self):
+        from booksys_core.collection import run_once
+        from booksys_core.downloader import Pyload
+
+        category = 'https://catalogue.example/comics/new'
+        older = 'https://catalogue.example/comics/1-synthetic'
+        refused = 'https://catalogue.example/comics/2-synthetic'
+        current = 'https://catalogue.example/comics/3-synthetic'
+        unrelated = 'https://catalogue.example/other/4-synthetic'
+        packages = {}
+        client = Pyload('http://127.0.0.1:8000', 'fixture')
+
+        def native(method, *, write=False, **params):
+            if method == 'status_server':
+                return {'pause': False, 'download': True}
+            if method in ('get_queue', 'get_collector'):
+                return [p.copy() for p in packages.values()
+                        if p['dest'] == (1 if method == 'get_queue' else 0)]
+            if method == 'add_package':
+                pid = len(packages) + 1
+                packages[pid] = {'pid': pid, 'name': params['name'], 'dest': 0,
+                                 'links': [{'url': url} for url in params['links']]}
+                return pid
+            if method == 'get_package_data':
+                return packages[params['package_id']].copy()
+            if method == 'move_package':
+                packages[params['package_id']]['dest'] = 1
+                return None
+            self.fail(method)
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example'), \
+                patch('booksys_core.collection.ScheduledCalls'), \
+                patch('booksys_core.collection.catalogue', return_value=([current], None)), \
+                patch('booksys_core.collection.CRAWL_PAGES', 1), \
+                patch.object(client, '_call', side_effect=native):
+            directory = Path(folder)
+            create_store(self, directory, empty())
+            state = CollectorState(directory)
+            state.category(category, {'deep_page': 6})
+            for source, host in ((older, 'files.example'), (refused, 'other.example'),
+                                 (current, 'files.example'), (unrelated, 'files.example')):
+                state.capture(source, {'title': 'Synthetic', 'complete_hosters': ['*'],
+                                       'downloads': {'row': {'hoster': host,
+                                                             'urls': [f'https://{host}/{source.rsplit("/", 1)[-1]}']}}})
+            state.submission(current, {'status': 'queued', 'package_id': 99})
+
+            for _ in range(5):
+                result = run_once(directory, Mock(), client, category, max_items=1)
+                if not result.get('continued'):
+                    break
+            else:
+                self.fail('Recovery did not finish its bounded passes')
+
+            journal = state.monitor()
+            self.assertEqual(journal['submissions'][older]['status'], 'queued')
+            self.assertNotIn(refused, journal['submissions'])
+            self.assertNotIn(unrelated, journal['submissions'])
+            refusal = journal['categories'][category]['submission_refusals'][refused]
+            self.assertEqual(refusal['reason'], 'submission_refused')
+            self.assertIn('No complete captured set', refusal['message'])
+            self.assertEqual(len(packages), 1)
+
+            with patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example,other.example'):
+                run_once(directory, Mock(), client, category)
+            journal = state.monitor()
+            self.assertEqual(journal['submissions'][refused]['status'], 'queued')
+            self.assertNotIn(refused, journal['categories'][category].get('submission_refusals', {}))
+            self.assertEqual(len(packages), 2)
+
     def test_run_once_continues_after_package_folder_name_too_long(self):
         from booksys_core.collection import run_once
         journal = {'categories': {}, 'submissions': {}}

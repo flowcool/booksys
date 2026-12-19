@@ -249,9 +249,56 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
         pages = list(cursor['pages']) if cursor else [*range(1, min(5, CRAWL_PAGES) + 1),
                  *range(deep_page, min(deep_page + 10, CRAWL_PAGES + 1))]
         items = list(cursor['items']) if cursor and cursor['items'] is not None else None
+        # The catalogue is a moving, bounded window. A complete capture must
+        # remain eligible after it leaves that window, including after a lost
+        # submission response. Keep one bounded sweep with the category cursor.
+        parts = urlsplit(category)
+        recovery: set[str] = set()
+        for source in cursor.get('recovery', []) if cursor else records:
+            if journal['submissions'].get(source, {}).get('status') == 'queued':
+                continue
+            record = records.get(source, {})
+            source_parts = urlsplit(source)
+            if (source_parts.scheme == parts.scheme and source_parts.netloc == parts.netloc
+                    and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
+                    and re.search(r'/\d+-[^/]+$', source_parts.path)
+                    and '*' in record.get('complete_hosters', [])
+                    and not record.get('pending_downloads')
+                    and record.get('downloads')
+                    and all(row.get('urls') for row in record['downloads'].values())):
+                recovery.add(source)
+        refusals = {source: refusal for source, refusal in (prior or {}).get('submission_refusals', {}).items()
+                    if journal['submissions'].get(source, {}).get('status') != 'queued'}
         counts: dict[str, Any] = {'pages': 0, 'queued': 0, 'skipped': 0}
         visited = 0
-        parts = urlsplit(category)
+
+        def submit(source: str, record: dict[str, Any]) -> None:
+            try:
+                reserve(35)
+                downloader.submit(source, record, journal, directory / 'monitor.yaml')
+            except (Deferred, BudgetWait):
+                raise
+            except (CollectionError, OSError) as exc:
+                from booksys_core.diagnostics import emit, exception_details, opaque
+                from booksys_core.values import digest
+                entry = journal['submissions'].get(source, {})
+                refs = [{'kind': 'source', 'id': digest(source)}]
+                fields = exception_details(exc)
+                # Intent precedes the first native mutation. An existing intent requires readback.
+                fields['reason'] = 'unknown_effect' if entry and not isinstance(exc, NativeRefusal) else 'submission_refused'
+                operation = entry.get('operation_id')
+                if opaque(operation):
+                    fields['operation_id'] = operation
+                    refs.append({'kind': 'operation', 'id': operation})
+                emit(service='collector', stage='collection', code='failed', refs=refs, **fields)
+                refusals[source] = {key: fields[key] for key in ('reason', 'exception_type', 'message', 'operation_id')
+                                    if key in fields}
+                refusals[source]['at'] = datetime.fromtimestamp(clock(), timezone.utc).isoformat()
+                counts['skipped'] += 1
+            else:
+                refusals.pop(source, None)
+                counts['queued'] += 1
+
         token = REQUEST_GUARD.set(lambda: reserve(35))
         try:
             if isinstance(fetch, Byparr):
@@ -314,42 +361,35 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                                 record['complete_hosters'] = ['*']
                                 record.pop('pending_downloads', None)
                                 store.capture(source, record)
-                            try:
-                                reserve(35)
-                                downloader.submit(source, record, journal, directory / 'monitor.yaml')
-                            except (Deferred, BudgetWait):
-                                raise
-                            except (CollectionError, OSError) as exc:
-                                from booksys_core.diagnostics import emit, exception_details, opaque
-                                from booksys_core.values import digest
-                                entry = journal['submissions'].get(source, {})
-                                refs = [{'kind': 'source', 'id': digest(source)}]
-                                fields = exception_details(exc)
-                                # Intent precedes the first native mutation. An existing intent requires readback.
-                                fields['reason'] = 'unknown_effect' if entry and not isinstance(exc, NativeRefusal) else 'submission_refused'
-                                operation = entry.get('operation_id')
-                                if opaque(operation):
-                                    fields['operation_id'] = operation
-                                    refs.append({'kind': 'operation', 'id': operation})
-                                emit(service='collector', stage='collection', code='failed', refs=refs, **fields)
-                                counts['skipped'] += 1
-                            else:
-                                counts['queued'] += 1
+                            submit(source, record)
+                        recovery.discard(source)
                         items.pop(0)
                         visited += 1
                     if page > 5:
                         deep_page = page + 1
                     pages.pop(0)
                     items = None
+                for source in sorted(recovery):
+                    if visited >= max_items:
+                        raise PassBudgetReached()
+                    submit(source, records[source])
+                    recovery.remove(source)
+                    visited += 1
             except PassBudgetReached:
                 pass
             value = {**(prior or {}), 'deep_page': deep_page,
                      'last_cycle': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
-            if pages:
+            if pages or recovery:
                 value['continuation'] = {'pages': pages, 'items': items}
+                if recovery:
+                    value['continuation']['recovery'] = sorted(recovery)
                 counts['continued'] = True
             else:
                 value.pop('continuation', None)
+            if refusals:
+                value['submission_refusals'] = refusals
+            else:
+                value.pop('submission_refusals', None)
             if completions is not None:
                 completions.append(store.prepare_completion('category', category, value,
                                    expected=(encode(prior) if prior is not None else None,)))
