@@ -77,6 +77,8 @@ class ReaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             source, replacement = root / 'book.cbz', root / 'swap.cbz'
+            work = root / 'work'
+            work.mkdir()
             for path, tail in ((source, b'x'), (replacement, b'y')):
                 with zipfile.ZipFile(path, 'w') as archive:
                     archive.writestr('1.png', image_bytes())
@@ -99,14 +101,16 @@ class ReaderTests(unittest.TestCase):
                             replacement.replace(source)
                     return result
 
-                with patch('library.decode.run', side_effect=altered):
+                with patch('library.decode.WORK_ROOT', str(work)), patch('library.decode.run', side_effect=altered):
                     return inspect_file(source, stable_seconds=0, barcode=True, managed_intake=True)
 
             for change in ('member', 'missing digest', 'missing manifest', 'swap'):
                 with self.subTest(change=change):
-                    self.assertEqual(inspect_with(change)['status'], 'rejected')
+                    result = inspect_with(change)
+                    self.assertEqual(result['status'], 'rejected')
+                    self.assertNotIn('No such file', result['reason'])
             timeout = inspect_with('timeout')
-            self.assertEqual(timeout['status'], 'validated')
+            self.assertEqual(timeout['status'], 'validated', timeout)
             self.assertTrue(timeout['barcode']['incomplete'])
 
     def test_single_comic_size_boundary(self):
