@@ -157,10 +157,11 @@ class Publisher:
         from dataclasses import replace
         expected = operation['phase']
         operation['phase'] = 'committed'
-        if expected == 'committed':
+        completion = self.operations.prepare(dict(operation), expected=expected)
+        if completion is None:
             self.fault('committed', operation)
             return
-        result = replace(result, completions=[*result.completions, self.operations.prepare(dict(operation), expected=expected)])
+        result = replace(result, completions=[*result.completions, completion])
         if self.prepared is not None:
             self.prepared.append(result)
         else:

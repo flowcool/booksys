@@ -78,7 +78,7 @@ seals and restoration intents in their existing locations.
   asset and origin destination indexes. The typed reader selection replaces
   the assets_reader_default expression index. Remove the payload trigger
   set_reader_identity and its function. The writer projects work evidence.
-- Block B already removed the operator tables. Schema 3 also omits
+- Block B already removed operator_rows and operator_sort. Schema 3 also omits
   routing_scheduler, retirement_observation and cycle_status. The conversion
   must confirm zero rows and no external caller before dropping leftovers.
   The finished `ops/drop_backfill_tables.sql` is retired.

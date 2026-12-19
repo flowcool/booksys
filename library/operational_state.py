@@ -659,7 +659,12 @@ class CopyOperations:
                                            (self.namespace, asset))
             return [record for record in records if applies(record, asset)]
 
-    def prepare(self, value: dict[str, Any], *, expected: str) -> OperationalCompletion:
+    def prepare(self, value: dict[str, Any], *, expected: str) -> OperationalCompletion | None:
+        with self._database.connection() as db:
+            row = db.execute('SELECT phase FROM copy_operations WHERE (namespace,id)=(%s,%s)',
+                             (self.namespace, value['id'])).fetchone()
+        if row == ('committed',):
+            return None
         return OperationalCompletion(self.namespace, value['id'], expected, value)
 
     def phase(self, value: dict[str, Any], *, expected: str | None = None) -> None:

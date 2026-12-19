@@ -66,6 +66,7 @@ class OperationalRecordsTest(unittest.TestCase):
         owner=CopyOperations(self.database,'admission')
         owner.phase(old)
         completion=owner.prepare({**old,'phase':'committed'}, expected='transforming')
+        assert completion is not None
         new = copy_operation('a' * 64, 'copy', phase='prepared')
         owner.phase(new, expected='transforming')
         with self.assertRaisesRegex(LibraryError,'Copy operation result conflict'):
