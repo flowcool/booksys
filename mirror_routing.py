@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
+import os
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
 from typing import Any
 
 
+from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV
 from booksys_core.errors import CollectionError
 from booksys_core.network_admission import native_operation, native_receipt
 from library.catalog import lock, now
@@ -16,8 +18,16 @@ from booksys_core.values import digest
 from library.intake import reception_path
 from library.reader_inputs import same_file_identity
 from library.readers import fingerprint, sha256
-from mirrors import host_sets, link_identity
+from mirrors import host_sets, link_identity, native_host_sets
 from library.operational_state import NativeHistory,CollectorState,OperationalCompletion
+
+
+NATIVE_FALLBACK_DELAY_SECONDS = 60
+
+
+def download_failed(status: int | None, *, native: bool) -> bool:
+    # pyLoad reports offline=1 and failed=8 after the plugin exits.
+    return status == 1 or (native and status == 8)
 
 
 def package_signature(package: dict[str, Any]) -> list[list[Any]]:
@@ -76,7 +86,7 @@ def route_package(client: Any, source: str, entry: dict[str, Any], record: dict[
         with native_operation(client, 'routing:' + source, path):
             result = _route_package(client, source, entry, record, state, reception, path,
                                     apply=apply, availability=availability,completions=completions, task_attempt=task_attempt)
-            if apply and result['outcome'] in ('retired', 'unchanged', 'parked', 'fallback_active'):
+            if apply and result['outcome'] in ('retired', 'unchanged', 'parked', 'fallback_wait', 'fallback_active'):
                 native_receipt(digest(result))
             return result
 
@@ -112,9 +122,11 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
             operation = None  # an entry of an earlier package that had this id
         if operation and operation.get('phase') in ('stopped', 'active', 'restored') and (operation.get('kind') == 'park' or operation.get('phase') in ('active', 'restored')):
             return {'outcome': 'unchanged', 'pid': pid}
-        sets = host_sets(record) if record.get('downloads') else {}
+        configured_hosts = os.environ.get(NATIVE_DOWNLOAD_HOSTS_ENV)
         primary = entry.get('primary_links') or (entry.get('links') if entry.get('primary_host') else None)
         if not primary:
+            if configured_hosts is not None:
+                return {'outcome': 'pending', 'reason': 'Native routing requires a recorded primary set'}
             from mirrors import select_primary
             if availability is None:
                 return {'outcome': 'pending', 'reason': 'Current AllDebrid host availability required'}
@@ -132,16 +144,26 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                    if item.get('source') == source and item.get('pid') == pid and not item.get('parent_origin')}
         outcomes = [technical(origins.get(by_url[url]['fid']), state) for url in primary]
         complete = all(by_url[url]['status'] == 0 and outcome == 'valid' for url, outcome in zip(primary, outcomes))
-        # Exact pinned pyLoad status map: offline=1. Temporary failures are not offline.
-        failed = any(outcome == 'failed' or by_url[url]['status'] == 1 for url, outcome in zip(primary, outcomes))
+        failed = any(outcome == 'failed' or download_failed(by_url[url]['status'], native=configured_hosts is not None)
+                     for url, outcome in zip(primary, outcomes))
         if not operation and not (complete or failed):
             return {'outcome': 'pending', 'reason': 'Every primary member needs technical proof; identity is irrelevant'}
         if operation and operation.get('source') != source:
             raise CollectionError('Routing operation source changed')
         if not operation:
-            candidate = next(((host, urls) for host, urls in sets.items() if {link_identity(url) for url in urls} != set(primary)), None) if failed else None
-            if failed and not candidate:
-                return {'outcome': 'pending', 'reason': 'No retained alternative complete host set'}
+            candidate = None
+            if failed and configured_hosts is not None:
+                if '*' in record.get('complete_hosters', []) and not record.get('pending_downloads'):
+                    candidate = next(((host, urls) for host, urls in native_host_sets(record, configured_hosts)
+                                      if not {link_identity(url) for url in urls}.intersection(primary)), None)
+                if candidate is None:
+                    return {'outcome': 'exhausted', 'pid': pid, 'reason': 'No qualified alternative complete host set'}
+            elif failed:
+                sets = host_sets(record) if record.get('downloads') else {}
+                candidate = next(((host, urls) for host, urls in sets.items()
+                                  if {link_identity(url) for url in urls} != set(primary)), None)
+                if candidate is None:
+                    return {'outcome': 'pending', 'reason': 'No retained alternative complete host set'}
             operation = {'source': source, 'pid': pid, 'name': package['name'], 'phase': 'intent',
                 'kind': 'fallback' if failed else 'park', 'primary_links': primary,
                 'original_destination': package['dest'], 'original_order': package.get('order', 0),
@@ -149,6 +171,8 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                 'input_folders': {str(item['fid']): package['folder'] for item in package['links']},
                 'fallback_host': candidate[0] if candidate else None, 'fallback_links': candidate[1] if candidate else [],
                 'created_at': now(), 'files': {}}
+            if candidate and configured_hosts is not None:
+                operation['fallback_not_before'] = time.time() + NATIVE_FALLBACK_DELAY_SECONDS
             if task_attempt is not None:
                 operation['task_attempt'] = list(task_attempt)
             operation['diagnostic_operation'] = digest(['routing', entry['package_id']])
@@ -194,6 +218,13 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
             return {'outcome': 'fallback_active', 'pid': pid}
         attempt = 'Booksys-fallback-' + hashlib.sha256((source + operation['fallback_host']).encode()).hexdigest()[:24]
         if operation['phase'] == 'stopped':
+            due_at = operation.get('fallback_not_before')
+            if due_at is not None:
+                current = owned_package(client, entry)
+                if current['dest'] != 0 or package_signature(current) != operation['original_files']:
+                    raise CollectionError('Parked package changed before fallback')
+                if time.time() < due_at:
+                    return {'outcome': 'fallback_wait', 'pid': pid, 'due_at': due_at}
             operation['attempt_name'] = attempt
             save('create_intent')
             first_create = True

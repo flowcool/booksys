@@ -29,12 +29,15 @@ See the [limit audit](audit-limits.md) for the relevant resource guards.
 
 ## Native pyLoad acquisition
 
-Set `BOOKSYS_NATIVE_DOWNLOAD_HOSTS` on the `collection` worker to use native
-pyLoad for new submissions. Give the worker a comma-separated priority list
-of exact hostnames that the operator has qualified with native pyLoad. List
-each hostname explicitly, including any `www` variant. Unset the variable to
-restore AllDebrid-first selection. A blank or malformed list refuses new
-submissions.
+Set `BOOKSYS_NATIVE_DOWNLOAD_HOSTS` on both `collection` and `routing`.
+Use the same comma-separated priority list of exact hostnames on both workers.
+Qualify each hostname in pyLoad free mode first. Include any `www` variant
+explicitly. Disable the pyLoad `RestartFailed` add-on before resuming downloads.
+That add-on resets failed links across the entire queue repeatedly. Disable
+active debrid accounts in pyLoad to use free mode there as well.
+Booksys makes no AllDebrid support check in native mode. A blank or malformed
+list refuses new submissions. Unset the variable on both workers to restore
+the previous selection and routing policy.
 
 The worker still captures every source row. It submits one whole hoster set
 whose URLs all use the same configured hostname. It skips groups with fewer
@@ -47,6 +50,35 @@ longer listed on the fresh page. Those rows stay out of native primary selection
 
 Creating, moving and queued submissions keep their recorded primary and
 continue through their original readback path when the setting changes.
+Legacy packages without a recorded primary need operator review.
+
+If a selected member reaches `failed` or `offline`, the router can try one
+qualified alternative complete set in the same priority order. It retains the
+original package and files in the collector. It waits at least 60 seconds from
+the routing decision before creating the alternate package. An uncertain write
+requires readback. The router never sends another create on an uncertain result.
+If no qualified alternative exists, routing reports `exhausted` and leaves the
+original package in place. If the alternate fails, pyLoad retains its terminal
+`failed` or `offline` status. Booksys makes no further automatic transfer attempt.
+
+To retry a failed link, use pyLoad's `Restart` action for that exact file
+(`POST /api/restart_file` with its `file_id`). Check the package ID first. For a
+fallback, retry the exact file in the active alternate package.
+To restore a parked original, use `ops/route_mirrors.py --rollback --apply`
+with its exact tracked source and state paths. Verify that neither package is
+transferring. Keep both packages, their journals and their files.
+
+### Free downloader comparison
+
+| Factor | pyLoad-ng | JDownloader 2 |
+| --- | --- | --- |
+| Captcha | Web UI and optional solving services. [pyLoad](https://github.com/pyload/pyload) | Dialog, browser and optional solving services. [Solvers](https://support.jdownloader.org/en/knowledgebase/category/captchas) |
+| Wait time | Free hoster plugin and host limits apply. | Free hoster plugin and host limits apply. [Free download rules](https://support.jdownloader.org/en/knowledgebase/article/account-manager-account-useage-rule-disable-free-download) |
+| API | Local REST API with an OpenAPI specification. [API](https://github.com/pyload/pyload#api-specification) | MyJDownloader API or local intake via Folder Watch. [API](https://my.jdownloader.org/developers/) [Folder Watch](https://support.jdownloader.org/en/knowledgebase/article/folder-watch-basic-usage) |
+| Operating cost | Reuses the existing Python service, queue and integration. | A Java runtime and a new operational integration would add maintenance. [Headless setup](https://support.jdownloader.org/en/knowledgebase/article/hints-for-headless) |
+
+Both can run without a debrid subscription. Paid captcha services are optional.
+This comparison uses published features. Free-host success and resource use require runtime measurements.
 
 ## Pull Telegram receipts
 
