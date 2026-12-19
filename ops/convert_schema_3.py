@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
-from datetime import datetime
+from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
 from time import monotonic
-from typing import Any
 
 import psycopg
 from psycopg import sql
@@ -62,7 +61,8 @@ def inspect(db, prefix=''):
     findings, drains, inventory = {}, {}, {}
     graph, ownership, references = TopologicalSorter(), {}, []
     logical = {}
-    copies = ','.join(copy_records.COLUMNS)
+    copy_columns = [field for field in copy_records.COLUMNS if field != 'committed_at']
+    copies = ','.join(copy_columns)
     for family, query in (
         ('copies', f'SELECT namespace,id,payload,{copies},previous_operation,ownership_valid '
                    f'FROM {prefix}copy_operations ORDER BY namespace COLLATE "C",id COLLATE "C"'),
@@ -80,14 +80,18 @@ def inspect(db, prefix=''):
                     keys.update(record.keys())
                     if family == 'copies':
                         namespace, key = first, second
-                        expected = dict(zip(copy_records.COLUMNS, typed[:-2], strict=True))
-                        if record['phase'] not in TERMINAL:
+                        expected = dict(zip(copy_columns, typed[:-2], strict=True))
+                        phase = record['phase']
+                        if phase not in TERMINAL:
                             note(drains, 'copy_phase', key)
+                        if phase not in (*TERMINAL, *copy_records.TRANSITIONS):
+                            note(findings, 'copy_phase_unrepresentable', key)
                         for field in copy_records.DATES:
                             date, _ = copy_records.date_parts(record.get(field))
-                            if date != expected[field]:
+                            if field in expected and date != expected.pop(field):
                                 note(findings, 'copy_date_projection', key)
-                            expected.pop(field)
+                            if field == 'created_at' and date is None:
+                                note(findings, 'copy_date_missing', key)
                         if (record['id'] != key or any(record.get(field) != item for field, item in expected.items())
                                 or (record.get('previous') or {}).get('operation') != typed[-2]):
                             note(findings, 'copy_projection', key)
@@ -103,9 +107,10 @@ def inspect(db, prefix=''):
                                                    'WHERE namespace=%s AND operation=%s', (namespace, key)))
                         if manifest != record['manifest']:
                             note(findings, 'copy_manifest', key)
-                        if record['phase'] == 'committed':
+                        if phase in ('prepared', 'verified', 'published', 'committed'):
                             if not isinstance(record.get('transformation'), dict):
-                                note(findings, 'committed_proof_missing', key)
+                                note(findings, 'copy_proof_missing', key)
+                        if phase == 'committed':
                             proof = {'operation': key, **{field: record[field] for field in PROOF_FIELDS if field in record}}
                             ownership[key] = (asset, value_digest(proof))
                         previous = record.get('previous')
@@ -128,6 +133,8 @@ def inspect(db, prefix=''):
                                 note(findings, 'admission_projection', first)
                         elif projected is not None:
                             note(findings, 'admission_projection', first)
+                        if value.get('cover') and db.execute('SELECT 1 FROM attachments WHERE digest=%s', (value['cover'],)).fetchone() is None:
+                            note(findings, 'attachment_reference', first)
                         if set(value) - {'record', 'cover'}:
                             note(findings, 'asset_envelope', first)
                     yield first, second, value
@@ -336,7 +343,9 @@ def run(db, namespace, authority, mode, evidence, allow_drain=False):
         emit('readback_' + family, start, **new)
     if retained(db, tables) != baseline or queue(db, False) != old_queue:
         raise LibraryError('Retained state or queue inputs changed')
-    db.execute('DROP SCHEMA schema2_conversion CASCADE')
+    db.execute(sql.SQL('DROP TABLE {}').format(
+        sql.SQL(',').join(sql.Identifier('schema2_conversion', table) for table in REPLACED)))
+    db.execute('DROP SCHEMA schema2_conversion')
     db.execute('DROP FUNCTION IF EXISTS destination_memberships_v1(text)')
     db.execute('DROP FUNCTION IF EXISTS copy_operation_asset_v1(text)')
     writable = sorted(set(relations(db)) - present | (set(REPLACED) & set(relations(db))))
@@ -368,7 +377,8 @@ def main():
     evidence = json.loads(args.proof.read_text()) if args.mode == 'verify' else None
     with DeadlineConnection.connect(database.dsn) as db:
         db.deadline = monotonic() + 86400
-        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ ' + ('READ WRITE' if args.mode == 'convert' else 'READ ONLY'))
+        db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        db.read_only = args.mode != 'convert'
         db.execute(sql.SQL('SET LOCAL search_path TO {}, pg_catalog').format(sql.Identifier(database.schema)))
         db.execute("SET LOCAL jit=off")
         db.execute("SET LOCAL TIME ZONE 'UTC'")
@@ -376,7 +386,7 @@ def main():
         successful = not report['mismatches'] and (
             not report['drain_failures'] or args.rehearsal_allow_undrained or args.mode == 'verify')
         if args.mode != 'verify':
-            with args.proof.open('x') as out:
+            with open(args.proof, 'x', opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
                 json.dump(report, out, sort_keys=True, indent=2)
                 out.write('\n')
         if args.mode == 'convert' and successful:
