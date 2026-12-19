@@ -67,3 +67,35 @@ class SourcePageTests(unittest.TestCase):
             self.assertEqual(item["metadata"], page)
             self.assertEqual(item["attempt_packages"], [{"pid": 10, "folder": "fallback", "dest": None}])
             self.assertEqual((state / "all-links.txt").read_text(), "https://files.example/a\n")
+
+    def test_a_source_that_keeps_failing_does_not_stop_the_catalogue(self):
+        from unittest.mock import Mock, patch
+        from booksys_core.browser_outcomes import BrowserOutcome, Outcome
+        from pipeline import run_once
+
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            create_store(self, state, empty())
+            store = CollectorState(state)
+            store.capture(SOURCE, {"title": "Gone", "downloads": {}})
+            store.submission(SOURCE, {"status": "queued", "package_id": 8})
+            downloader = Mock()
+            downloader.call.return_value = {"pause": False, "download": True}
+            read = []
+
+            def fetch(url):
+                read.append(url)
+                if url == SOURCE:
+                    raise BrowserOutcome(Outcome("unknown_browser_failure", "unknown"))
+                return HTML
+
+            stamp = 1_800_000_000
+            with patch("booksys_core.collection.CRAWL_PAGES", 1), \
+                    patch("booksys_core.collection.export_completed_pass"), \
+                    patch("booksys_core.collection.catalogue", return_value=([], None)):
+                for cycle in range(2):
+                    with self.assertRaises(BrowserOutcome):
+                        run_once(state, fetch, downloader, clock=lambda: stamp + cycle * 86400)
+                    counts = run_once(state, fetch, downloader, clock=lambda: stamp + cycle * 86400 + 900)
+                    self.assertEqual(counts["pages"], 1)
+            self.assertEqual([url == SOURCE for url in read], [True, False, True, False])

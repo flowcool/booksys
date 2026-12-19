@@ -198,6 +198,8 @@ def alter(db, namespace):
     for table in (*RETIRED, *STALE):
         db.execute(sql.SQL('DROP TABLE IF EXISTS {}').format(sql.Identifier(table)))
     versioned.install_in(db, namespace, ('copy_operations', 'asset_admission'))
+    # versioned.trim() writes to each marked table, so a marker cannot outlive its table.
+    db.execute('DELETE FROM table_changes WHERE name <> ALL(%s)', (list(versioned.TABLES),))
     db.execute(f'CREATE TABLE {HISTORY}(family TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(family,id))')
 
 

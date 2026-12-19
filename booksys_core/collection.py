@@ -259,7 +259,8 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 raise CollectionError('pyLoad downloads are paused or disabled')
             capture_after = (prior or {}).get('page_capture_after', '')
             request_ref = journal.get('schedule', {}).get('request_ref')
-            if request_ref or (not cursor and not recovery):
+            capture_failed = (prior or {}).get('page_capture_failed', False)
+            if request_ref or (not cursor and not recovery and not capture_failed):
                 missing = (source for source, entry in journal['submissions'].items()
                            if entry['status'] == 'queued' and source in records and 'page' not in records[source])
                 if request_ref:
@@ -271,7 +272,12 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                     if capture is None:
                         capture_after = ''
                 if capture is not None:
-                    content = bounded_fetch(capture)
+                    try:
+                        content = bounded_fetch(capture)
+                    except BrowserError:
+                        # The browser backoff ends this pass. The next pass must reach the catalogue.
+                        store.category(category, {**(prior or {}), 'page_capture_after': capture, 'page_capture_failed': True})
+                        raise
                     try:
                         records[capture]['page'] = extract_page(content, capture)
                     except BrowserError as exc:
@@ -359,6 +365,7 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 pass
             value = {**(prior or {}), 'deep_page': deep_page,
                      'last_cycle': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
+            value.pop('page_capture_failed', None)
             if capture_after:
                 value['page_capture_after'] = capture_after
             else:

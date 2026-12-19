@@ -12,6 +12,7 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 
+from library import versioned
 from library.admission import projection
 from library.codec import encode
 from library.postgres import Database
@@ -54,6 +55,7 @@ def seed(root, namespace, dsn):
     with database.connection(write=True) as db:
         db.execute('ALTER SEQUENCE work_events_id_seq RESTART WITH 42')
         db.execute("INSERT INTO native_effect VALUES (1,'{\"schema\":1,\"state\":\"clear\"}')")
+        db.execute("INSERT INTO table_changes(name) VALUES ('fiche_progress'),('fiche_progress')")
         db.execute("INSERT INTO cycle_status VALUES (1,'{\"status\": \"old\"}')")
     state = store.export()
     return encode({'state': state, 'operations': operations.records(), 'digest': store.semantic_digest(),
@@ -126,6 +128,7 @@ class Schema3Conversion(unittest.TestCase):
         dsn_file.write_text(psycopg.conninfo.make_conninfo(self.dsn, user='booksys_app'))
         verified = self.cli('--verify', 'convert.json', dsn_file=dsn_file)
         self.assertEqual(verified.returncode, 0, verified.stderr)
+        versioned.trim(self.database)
         store = Store(self.root / 'state', database=self.database, authority='conversion')
         state = store.export()
         self.assertEqual(self.expected, encode({'state': state, 'digest': store.semantic_digest(),
