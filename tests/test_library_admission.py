@@ -177,93 +177,31 @@ class AdmissionTests(unittest.TestCase):
                 self.assertEqual(result['phase'], 'committed')
                 self.assertEqual(result['manifest'], initial['manifest'])
 
-    def test_scoped_recovery_on_postgresql(self):
-        from library.operational_state import CopyOperations
-        from library.primitives import empty, LibraryError
-        from postgres_fixture import create_store
-        publisher = object.__new__(AdmissionPublisher)
-        with tempfile.TemporaryDirectory() as folder:
-            store = create_store(self, Path(folder), empty())
-            operations = CopyOperations(store._database, 'admission')
-            selected = {'id': 'selected', 'asset': 'a'*64, 'kind': 'admission',
-                        'target': 'holding/x--'+'a'*64+'--'+'c'*12, 'manifest': {'book.cbz': 'proof'}}
-            other = {**selected, 'id': 'other', 'asset': 'b'*64,
-                     'target': 'holding/y--'+'b'*64+'--'+'c'*12}
-            operations.phase(selected)
-            operations.phase(other)
-            self.assertEqual(operations.for_asset('a'*64, publisher.operation_applies), [selected])
-            operations.phase({**other, 'id': 'invalid', 'asset': 'unknown'})
-            with self.assertRaisesRegex(LibraryError, 'conflict scope'):
-                operations.for_asset('a'*64, publisher.operation_applies)
-
-    def test_scoped_recovery_refuses_inconsistent_unrelated_journals(self):
-        from unittest.mock import MagicMock, patch
-        from library.operational_state import CopyOperations
-        from library.primitives import LibraryError
-        publisher = object.__new__(AdmissionPublisher)
-        database = MagicMock()
-        db = database.connection.return_value.__enter__.return_value
-        operations = CopyOperations(database, 'admission')
-        for scope, reason in (({'asset': 'unknown'}, 'conflict scope'),
-                              ({'asset': 'b'*64, 'kind': 'admission', 'target': 'bad'}, 'destination scope')):
-            with self.subTest(reason=reason):
-                with patch('library.operational_state.operational_records',return_value=[('admission','retained',scope)]):
-                    with self.assertRaisesRegex(LibraryError, reason):
-                        operations.for_asset('a'*64, publisher.operation_applies)
-
-    def test_scoped_recovery_loads_only_selected_or_invalid_journals(self):
+    def test_copy_scope_is_checked_on_insert_and_recovery_only_reads_selected_asset(self):
         from unittest.mock import Mock
         from library.operational_state import CopyOperations
         from library.primitives import empty, LibraryError
         from postgres_fixture import create_store
-        publisher = object.__new__(AdmissionPublisher)
-        with tempfile.TemporaryDirectory() as folder:
-            store = create_store(self, Path(folder), empty())
-            operations = CopyOperations(store._database, 'admission')
-            selected = {'id': 'selected', 'asset': 'a'*64, 'kind': 'admission',
-                        'target': 'holding/x--'+'a'*64+'--'+'c'*12, 'manifest': {'book.cbz': 'proof'}}
-            operations.phase(selected)
-            for index in range(40):
-                operations.phase({**selected, 'id': str(index), 'asset': 'b'*64,
-                                  'target': 'holding/y--'+'b'*64+'--'+'c'*12,
-                                  'manifest': {'retained': 'x'*65536}})
-            applies = Mock(wraps=publisher.operation_applies)
-            self.assertEqual(operations.for_asset('a'*64, applies), [selected])
-            self.assertEqual(applies.call_count, 1)
-            operations.phase({**selected, 'id': 'invalid', 'asset': 'b'*64, 'target': 'bad'})
-            with self.assertRaisesRegex(LibraryError, 'destination scope'):
-                operations.for_asset('a'*64, publisher.operation_applies)
+        from tests.copy_fixture import copy_operation
 
-    def test_scoped_reads_match_existing_ownership_checks_and_preserve_history(self):
-        import re
-        from library.operational_state import CopyOperations
-        from library.primitives import empty, LibraryError
-        from postgres_fixture import create_store
-        publisher = object.__new__(AdmissionPublisher)
         with tempfile.TemporaryDirectory() as folder:
             store = create_store(self, Path(folder), empty())
             operations = CopyOperations(store._database, 'admission')
-            original = {'id': 'retained', 'asset': 'b'*64, 'kind': 'admission',
-                        'target': 'holding/y--'+'b'*64+'--'+'c'*12,
-                        'phase': 'prepared', 'manifest': {'book.cbz': 'immutable proof'}}
-            operations.phase(original)
-            self.assertEqual(operations.get('retained'), original)
-            cases = [original, {**original, 'target': original['target']+'\n'},
-                     {**original, 'kind': 'other', 'target': 'legacy'},
-                     {**original, 'asset': 'unknown'}, {**original, 'asset': 'b'*64+'\n'},
-                     {**original, 'target': 'bad'}, {**original, 'target': None},
-                     {**original, 'asset': 123}, {**original, 'asset': int('1'*64)},
-                     {**original, 'asset': 1e63}, {**original, 'asset': None}]
-            for record in cases:
-                with self.subTest(record=record):
-                    operations.phase(record)
-                    try:
-                        publisher.operation_applies(record, 'a'*64)
-                    except (LibraryError, TypeError) as expected:
-                        with self.assertRaisesRegex(type(expected), re.escape(str(expected))):
-                            operations.for_asset('a'*64, publisher.operation_applies)
-                    else:
-                        self.assertEqual(operations.for_asset('a'*64, publisher.operation_applies), [])
+            selected = copy_operation('a' * 64, 'selected')
+            operations.phase(selected)
+            other = copy_operation('b' * 64, 'other')
+            operations.phase(other)
+            for record in ({**other, 'asset': 'unknown'}, {**other, 'asset': int('1' * 64)},
+                           {**other, 'asset': 'b' * 64 + '\n'}, {**other, 'target': 'bad'},
+                           {**other, 'target': None}, {**other, 'target': '/'+other['target']},
+                           {**other, 'kind': 'unknown'}):
+                with self.subTest(record=record), self.assertRaises(LibraryError):
+                    operations.phase({**record, 'id': 'invalid'})
+            applies = Mock(wraps=AdmissionPublisher.operation_applies.__get__(object.__new__(AdmissionPublisher)))
+            self.assertEqual(operations.for_asset('a' * 64, applies), [selected])
+            applies.assert_called_once()
+            self.assertEqual(operations.get('other'), other)
+            self.assertIsNone(operations.get('invalid'))
 
     def test_unsupported_flags_preserve_existing_publication_and_refuse_exchange(self):
         import ctypes

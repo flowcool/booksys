@@ -186,7 +186,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
     def test_first_holding_rollback_refuses_changed_owner_missing_drift_or_collision(self):
         for damage, reason in (
-                ('owner', 'Admission ownership changed'),
+                ('owner', 'Admission differs from its committed operation'),
                 ('missing', 'Published admission target is missing'),
                 ('drifted', 'Managed file drift'),
                 ('retained-drift', 'Managed file drift'),
@@ -205,7 +205,10 @@ class ReaderSelectionTests(unittest.TestCase):
                         **{field: stranded[field] for field in ('status', 'target', 'manifest', 'signature')},
                         'operation': 'a' * 32,
                     }
-                    store.save(state, expected=state['revision'])
+                    with self.assertRaisesRegex(LibraryError, reason):
+                        store.save(state, expected=state['revision'])
+                    self.assertEqual(manifest(target), stranded['manifest'])
+                    continue
                 elif damage == 'missing':
                     target.rename(publisher.recovery / 'outside-this-journal')
                 elif damage == 'drifted':
@@ -618,7 +621,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / previous['target']), previous['manifest'])
 
     def test_published_rollback_refuses_changed_ownership_or_unsafe_paths(self):
-        for damage, reason in (('owner', 'Admission ownership changed'),
+        for damage, reason in (('owner', 'Admission differs from its committed operation'),
                                ('missing', 'Previous admission target is missing'),
                                ('drifted', 'Previous admission target failed verification'),
                                ('collision', 'Unadmitted recovery target already exists')):
@@ -668,20 +671,6 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.root / previous['target']).exists())
         self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
-        self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
-
-    def test_published_copy_already_owned_by_the_catalogue_stays_exposed(self):
-        store, _, first, publisher = self.copies()
-        _, stranded = self.strand_replacement(publisher, first)
-        with publication_lock(store.directory, publisher.root):
-            settle_pending_classified(store, publisher.root, publisher.operations)
-            publisher.operations.phase(stranded)
-            self.identify(store, first, {'title': 'Current work'})
-            self.assertTrue(settle_pending_classified(store, publisher.root, publisher.operations))
-
-        self.assertEqual(publisher.operations.get(stranded['id'])['phase'], 'committed')
-        self.assertEqual(store.get('assets', first)['admission']['operation'], stranded['id'])
-        self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
 
     def test_new_classified_copy_commits_prior_readback_before_preparing_its_own(self):
@@ -928,18 +917,20 @@ class ReaderSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store = create_catalog(self, root / 'state')
+            from tests.copy_fixture import copy_operation
             operations = CopyOperations(store.backend()._database, 'admission')
             for phase in ('committed', 'interrupted', 'capacity_aborted'):
-                operations.phase({'id': phase, 'phase': phase})
+                operations.phase(copy_operation('a' * 64, phase, phase=phase))
             command = ['booksys', '--state', str(store.directory), 'reader-selection', '--isolated',
                        '--library', str(root / 'library'), '--reception', str(root / 'reception'),
                        '--select', 'keep', 'retain', '--apply']
             with (patch('sys.argv', command),
                   patch('library.cli.run', return_value={'status': 'retained'}) as apply,
                   patch.object(CopyOperations, 'records', side_effect=LibraryError('Full journal read'))):
-                for phase in ('published', None, 'interrupted'):
+                for phase in ('published', 'interrupted'):
                     with self.subTest(phase=phase), redirect_stdout(io.StringIO()) as output:
-                        operations.phase({'id': 'candidate', 'phase': phase})
+                        operations.phase(copy_operation('a' * 64, 'candidate', phase=phase),
+                                         expected=None if phase == 'published' else 'published')
                         expected = {'status': 'retained'} if phase == 'interrupted' else {
                             'status': 'blocked', 'reason': 'Reconcile copy journals before a local catalogue write',
                         }

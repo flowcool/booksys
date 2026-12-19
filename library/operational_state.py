@@ -11,6 +11,7 @@ from threading import Lock
 from time import monotonic
 from library.bibliographic import equivalent_isbn, isbn13
 from library.codec import encode, decode
+from library import copy_records
 from library.operational_fields import sync, values, FIELDS, records as operational_records
 from library.postgres import guards
 from library.stage_model import QUEUES, Task
@@ -67,15 +68,10 @@ def verify_superseded_native_readback(db: DeadlineConnection, task: Task, proof:
 def apply_completion(db: DeadlineConnection, result: OperationalCompletion) -> None:
     """Apply the closed terminal collector transitions inside task completion."""
     if result.kind == 'admission':
-        row=db.execute('SELECT payload FROM copy_operations WHERE namespace=%s AND id=%s',(result.kind,result.identity)).fetchone()
-        if (row[0] if row else None)!=result.expected:
+        if result.expected is None:
             raise LibraryError('Copy operation result conflict')
         from library.primitives import now
-        value = result.value
-        if value.get('phase') == 'committed':
-            value = {**value, 'committed_at': now()}
-        db.execute('UPDATE copy_operations SET payload=%s WHERE namespace=%s AND id=%s',(encode(value),result.kind,result.identity))
-        sync(db,'copy_operations',(result.kind,result.identity),value)
+        copy_records.advance(db, result.kind, {**result.value, 'committed_at': now()}, result.expected)
         return
     tables={'category':'collection_categories','fiche':'fiche_progress','routing':'routing_packages','retirement':'retirement_acquisitions'}
     if result.kind not in tables:
@@ -115,12 +111,6 @@ def schema(db: DeadlineConnection) -> None:
     db.execute('CREATE TABLE collection_checkpoints(kind TEXT PRIMARY KEY,payload TEXT NOT NULL)')
     db.execute('CREATE TABLE network_budgets(scope TEXT PRIMARY KEY,requests INTEGER NOT NULL,period DOUBLE PRECISION NOT NULL,spacing DOUBLE PRECISION NOT NULL,review_block BOOLEAN NOT NULL,last DOUBLE PRECISION NOT NULL,not_before DOUBLE PRECISION NOT NULL)')
     db.execute('CREATE TABLE network_starts(scope TEXT NOT NULL REFERENCES network_budgets(scope),position BIGINT GENERATED ALWAYS AS IDENTITY,at DOUBLE PRECISION NOT NULL,PRIMARY KEY(scope,position))')
-    db.execute('CREATE TABLE routing_scheduler(singleton INTEGER PRIMARY KEY CHECK(singleton=1),payload TEXT NOT NULL)')
-    db.execute('CREATE TABLE cycle_status(singleton INTEGER PRIMARY KEY CHECK(singleton=1),payload TEXT NOT NULL)')
-    db.execute('CREATE TABLE retirement_observation(singleton INTEGER PRIMARY KEY CHECK(singleton=1),payload TEXT NOT NULL)')
-    db.execute('CREATE TABLE copy_operations(namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(namespace,id))')
-    from library.copy_operation_index import schema as copy_operation_schema
-    copy_operation_schema(db)
     db.execute('CREATE TABLE provider_cache(namespace TEXT NOT NULL,url TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(namespace,url))')
     db.execute('CREATE TABLE routing_packages(pid TEXT PRIMARY KEY,payload TEXT NOT NULL)')
     db.execute('CREATE TABLE retirement_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),source TEXT NOT NULL)')
@@ -632,57 +622,59 @@ class CopyOperations:
             raise LibraryError('Invalid copy operation scope')
         self._database=database;self.namespace=namespace
 
-    def get(self, identity: str) -> dict[str,Any] | None:
+    def get(self, identity: str) -> dict[str, Any] | None:
         with self._database.connection() as db:
-            row=db.execute('SELECT payload FROM copy_operations WHERE namespace=%s AND id=%s',(self.namespace,identity)).fetchone()
-            result: dict[str,Any] | None=decode(row[0]) if row else None
-            return result
+            rows = copy_records.records(db, 'WHERE (o.namespace,o.id)=(%s,%s)', (self.namespace, identity))
+            return rows[0] if rows else None
+
+    def phase_of(self, identity: str) -> str | None:
+        with self._database.connection() as db:
+            row = db.execute('SELECT phase FROM copy_operations WHERE (namespace,id)=(%s,%s)',
+                             (self.namespace, identity)).fetchone()
+            return row[0] if row else None
+
+    def admission(self, asset: str, operation: str) -> dict[str, Any] | None:
+        with self._database.connection() as db:
+            return copy_records.admission(db, asset, operation)
 
     def pending_classified_records(self) -> list[dict[str, Any]]:
-        """Read only classified journals that may still need publication recovery."""
         with self._database.connection() as db:
-            rows = operational_records(db, 'copy_operations', '''
-                WHERE namespace=%s AND status='classified'
-                    AND phase IN ('transforming','prepared','verified','published')
-                ORDER BY created_at, id
-                ''', (self.namespace,))
-            return [row[-1] for row in rows]
+            return copy_records.records(db, """
+                WHERE o.namespace=%s AND o.status='classified'
+                    AND o.phase IN ('transforming','prepared','verified','published')
+                ORDER BY o.created_at, o.id
+                """, (self.namespace,))
 
-    def has_nonterminal(self) -> bool:
+    def has_nonterminal(self, asset: str | None = None) -> bool:
+        scope = ' AND asset=%s' if asset is not None else ''
+        params = (self.namespace, asset) if asset is not None else (self.namespace,)
         with self._database.connection() as db:
             row = db.execute("""
-                SELECT EXISTS (
-                    SELECT 1 FROM copy_operations WHERE namespace=%s
-                        AND (phase IS NULL OR phase NOT IN ('committed','interrupted','capacity_aborted'))
-                )
-                """, (self.namespace,)).fetchone()
-            return row is not None and bool(row[0])
+                SELECT EXISTS (SELECT 1 FROM copy_operations WHERE namespace=%s
+                    AND phase NOT IN ('committed','interrupted','capacity_aborted')
+                """ + scope + ')', params).fetchone()
+            return bool(row and row[0])
 
-    def records(self) -> list[dict[str,Any]]:
-        def load(db: DeadlineConnection) -> Any:
-            return [row[-1] for row in operational_records(db,'copy_operations','WHERE namespace=%s ORDER BY id',(self.namespace,))]
-        from library.versioned import cached
-        records: list[dict[str, Any]] = cached(self._database, 'copy-records:' + self.namespace, ('copy_operations','copy_operation_files'), load)
-        return records
-
-    def for_asset(self, asset: str, applies: Callable[[dict[str,Any],str],bool]) -> list[dict[str,Any]]:
-        """Read this asset's journals and any invalid scope; the index excludes known unrelated journals."""
+    def records(self) -> list[dict[str, Any]]:
         with self._database.connection() as db:
-            selected = operational_records(db,'copy_operations',
-                'WHERE namespace=%s AND (asset=%s OR ownership_valid=false) ORDER BY id',(self.namespace,asset))
-            records = [row[-1] for row in selected if applies(row[-1],asset)]
-            return records
+            return copy_records.records(db, 'WHERE o.namespace=%s ORDER BY o.id', (self.namespace,))
 
-    def prepare(self, value: dict[str,Any]) -> OperationalCompletion:
+    def for_asset(self, asset: str, applies: Callable[[dict[str, Any], str], bool]) -> list[dict[str, Any]]:
         with self._database.connection() as db:
-            row=db.execute('SELECT payload FROM copy_operations WHERE namespace=%s AND id=%s',(self.namespace,value['id'])).fetchone()
-            return OperationalCompletion(self.namespace,value['id'],row[0] if row else None,value)
+            records = copy_records.records(db, 'WHERE o.namespace=%s AND o.asset=%s ORDER BY o.id',
+                                           (self.namespace, asset))
+            return [record for record in records if applies(record, asset)]
 
-    def phase(self, value: dict[str,Any]) -> None:
+    def prepare(self, value: dict[str, Any], *, expected: str) -> OperationalCompletion:
+        return OperationalCompletion(self.namespace, value['id'], expected, value)
+
+    def phase(self, value: dict[str, Any], *, expected: str | None = None) -> None:
         with self._database.connection(write=True) as db:
-            guards(db,{'copy-operation:'+self.namespace+':'+value['id']})
-            db.execute('INSERT INTO copy_operations(namespace,id,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload',(self.namespace,value['id'],encode(value)))
-            sync(db,'copy_operations',(self.namespace,value['id']),value)
+            guards(db, {'copy-operation:' + self.namespace + ':' + value['id']})
+            if expected is None:
+                copy_records.insert(db, self.namespace, value)
+            else:
+                copy_records.advance(db, self.namespace, value, expected)
 
 
 def source_binding(db: DeadlineConnection, task: Task) -> dict[str,Any] | None:

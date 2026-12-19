@@ -42,7 +42,7 @@ FULL_CHECK_SECONDS = 300
 STEP_SECONDS = 120
 RETIRE_SECONDS = 900
 RETIRE_METHOD = 'reading-retire-v1'
-AdmissionInputs = dict[str, tuple[str, str, str | None, bool | None]]
+AdmissionInputs = dict[str, tuple[str, str, str]]
 Value = TypeVar('Value')
 
 
@@ -58,8 +58,8 @@ def changed_reservations(previous: dict[str, Record], current: dict[str, Record]
 
 
 def admission_inputs(db: DeadlineConnection) -> AdmissionInputs:
-    return {asset: (operation, status, phase, valid) for asset, operation, status, phase, valid in db.execute("""
-        SELECT p.asset, p.operation, p.status, o.phase, o.ownership_valid
+    return {asset: (operation, status, phase) for asset, operation, status, phase in db.execute("""
+        SELECT p.asset, p.operation, o.status, o.phase
         FROM asset_admission p LEFT JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
         """)}
 
@@ -214,9 +214,8 @@ class ReadingContinuous:
                         SELECT p.asset, p.operation FROM asset_admission p
                         JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
                         LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=p.asset
-                        WHERE p.asset=ANY(%s) AND p.status='classified' AND o.phase='committed'
-                            AND o.ownership_valid IS TRUE AND
-                            (w.input_rev IS DISTINCT FROM p.operation OR w.method IS DISTINCT FROM %s)
+                        WHERE p.asset=ANY(%s) AND o.status='classified' AND o.phase='committed'
+                            AND (w.input_rev IS DISTINCT FROM p.operation OR w.method IS DISTINCT FROM %s)
                         ORDER BY p.asset
                         """, (assets, RETIRE_METHOD)).fetchall()
                     for asset, operation in rows:
@@ -282,13 +281,13 @@ class ReadingContinuous:
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN a.disposition='exclude'
-                         AND a.payload::json #>> '{record,disposition_reason}' = %(screen_reason)s THEN NULL
+                         AND a.disposition_reason = %(screen_reason)s THEN NULL
                     WHEN p.asset IS NULL AND metadata.retained_alternate
                         AND ((w.state='blocked' AND w.wait_reason=%(selection_wait)s)
                              OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
                     THEN w.input_rev
-                    WHEN o.phase='committed' AND o.ownership_valid IS TRUE
-                        AND p.status IN ('classified','periodical')
+                    WHEN o.phase='committed'
+                        AND o.status IN ('classified','periodical')
                         AND (%(backfill)s OR NOT scope.historical)
                         AND (w.input_rev IS DISTINCT FROM o.id
                              OR (w.method IS DISTINCT FROM (%(method)s || policy.suffix)
@@ -311,22 +310,24 @@ class ReadingContinuous:
                 LEFT JOIN work_items m ON m.stage='metadata' AND m.item=i.asset
                     AND m.state IN ('ready','claimed','waiting')
                 LEFT JOIN assets a ON a.id=i.asset
-                CROSS JOIN LATERAL (SELECT coalesce((o.payload::json->>'committed_at')::timestamptz < %(cutoff)s, TRUE)
+                LEFT JOIN asset_decision d ON d.asset=a.id
+                LEFT JOIN reader_selections s ON s.digest=a.selection
+                CROSS JOIN LATERAL (SELECT coalesce(o.committed_at < %(cutoff)s, TRUE)
                                     AS historical) scope
-                CROSS JOIN LATERAL (SELECT a.payload::json #> '{record,work_result}' AS result,
-                                           a.payload::json #> '{record,overrides}' AS overrides,
-                                           a.payload::json #>> '{record,reader_selection,review}' AS selection_review,
-                                           coalesce(a.payload::json #>> '{record,reader_selection,duplicate_of}' <> ''
-                                               AND a.payload::json #>> '{record,reader_selection,journal}' <> '', FALSE)
+                CROSS JOIN LATERAL (SELECT d.work_result::json AS result,
+                                           d.details::json -> 'overrides' AS overrides,
+                                           coalesce(s.review, s.residual::json->>'review') AS selection_review,
+                                           coalesce(s.duplicate_of <> ''
+                                               AND s.journal <> '', FALSE)
                                            AS retained_alternate) metadata
-                CROSS JOIN LATERAL (SELECT coalesce(metadata.result->>'status'='identified'
+                CROSS JOIN LATERAL (SELECT coalesce(a.work_result_status='identified'
                     AND coalesce(CASE WHEN metadata.overrides->'number' IS NOT NULL
                                       THEN metadata.overrides->>'number'
                                       ELSE metadata.result #>> '{work,number}' END, '')='', FALSE) AS unnumbered) one_shot
-                CROSS JOIN LATERAL (SELECT coalesce(metadata.result->>'status'=ANY(%(statuses)s)
+                CROSS JOIN LATERAL (SELECT coalesce(a.work_result_status=ANY(%(statuses)s)
                     AND json_typeof(metadata.result->'work')='object'
                     AND NOT coalesce((metadata.result->'field_conflicts')::jsonb ?| %(conflicts)s, FALSE)
-                    AND NOT coalesce((CASE WHEN metadata.result->>'status'='identified'
+                    AND NOT coalesce((CASE WHEN a.work_result_status='identified'
                                                AND metadata.overrides->'family' IS NOT NULL
                                           THEN metadata.overrides->>'family'
                                           ELSE metadata.result #>> '{work,family}' END)=ANY(%(families)s), FALSE),
@@ -417,7 +418,7 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
             with self.store._database.connection() as db:
                 row = db.execute("""
-                    SELECT %s OR coalesce((o.payload::json->>'committed_at')::timestamptz >= %s, FALSE), EXISTS (
+                    SELECT %s OR coalesce(o.committed_at >= %s, FALSE), EXISTS (
                         SELECT 1 FROM origins src
                         WHERE src.asset_id=p.asset AND src.availability='validated'
                             AND (NOT starts_with(src.source_ref, 'external:')
@@ -425,7 +426,7 @@ class ReadingContinuous:
                     )
                     FROM asset_admission p
                     JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-                    WHERE p.asset=%s AND o.id=%s AND o.phase='committed' AND o.ownership_valid IS TRUE
+                    WHERE p.asset=%s AND o.id=%s AND o.phase='committed'
                     """, (self.backfill, self.cutoff, task.entity, task.input_revision)).fetchone()
             if row is None:
                 # The next discovery page will queue the newer committed admission.

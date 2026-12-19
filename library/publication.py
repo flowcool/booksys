@@ -16,7 +16,7 @@ from typing import Any
 
 from library.media_paths import writer_uid
 from library.catalog import Catalog
-from library.primitives import LibraryError, atomic_yaml, lock, sync_dir
+from library.primitives import LibraryError, lock, sync_dir
 from library.reader_inputs import FileIdentity, fingerprint, sha256
 
 
@@ -153,22 +153,14 @@ class Publisher:
             raise LibraryError('Library staging and recovery must share the exposure filesystem')
         private_tree(self.root)
 
-    def _phase_evidence(self, operation: dict[str,Any]) -> None:
-        from library.codec import encode
-        import hashlib
-        evidence=self.journals/'evidence'/operation['id']/(hashlib.sha256(encode(operation).encode()).hexdigest()+'.yaml')
-        if not evidence.exists():
-            atomic_yaml(evidence,operation,exclusive=True)
-
     def _terminal(self, operation: dict[str,Any], result: Any) -> None:
         from dataclasses import replace
-        operation['phase']='committed'
-        self._phase_evidence(operation)
-        current=self.operations.get(operation['id'])
-        if current is not None and current.get('phase')=='committed':
-            self.fault('committed',operation)
+        expected = operation['phase']
+        operation['phase'] = 'committed'
+        if expected == 'committed':
+            self.fault('committed', operation)
             return
-        result=replace(result,completions=[*result.completions,self.operations.prepare(dict(operation))])
+        result = replace(result, completions=[*result.completions, self.operations.prepare(dict(operation), expected=expected)])
         if self.prepared is not None:
             self.prepared.append(result)
         else:
@@ -182,9 +174,9 @@ class Publisher:
             from library.store import PreparedResult,Change
             self._terminal(operation,PreparedResult(Change(),None,0))
             return
-        operation['phase']=phase
-        self._phase_evidence(operation)
-        self.operations.phase(operation)
+        expected = operation.get('phase')
+        operation['phase'] = phase
+        self.operations.phase(operation, expected=expected)
         self.fault(phase,operation)
 
     def check_capacity(self, operation: dict[str, Any], remaining: int) -> None:
