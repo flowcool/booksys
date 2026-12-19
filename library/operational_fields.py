@@ -40,7 +40,6 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
     'source_inputs': [(name, name, T) for name in ('kind', 'identity', 'original', 'registration_kind')],
     'collection_categories': fields('deep_page', B) + fields('last_cycle', Z),
     'collection_submissions': fields('operation_id status name primary_host') + fields('package_id', B),
-    'fiche_progress': fields('status signature fiche_relative cover_relative') + fields('retry_after', F),
     'collection_checkpoints': fields('schema busy_used repeat_count', B)
         + fields('cycle_id state request_ref phase wait_reason wait_origin last_invalid_ref')
         + fields('started_at budget_renews_at not_before', Z) + fields('review_block', BOOL)
@@ -60,7 +59,7 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
 KEYS: dict[str, tuple[str, ...]] = {
     'origins': ('id',), 'source_registry': ('id',),
     'source_inputs': ('source', 'entity'), 'collection_categories': ('source',),
-    'collection_submissions': ('source',), 'fiche_progress': ('source',),
+    'collection_submissions': ('source',),
     'collection_checkpoints': ('kind',), 'routing_packages': ('pid',),
     'retirement_acquisitions': ('source',), 'observed_packages': ('pid',),
     'observed_links': ('pid', 'position'), 'retired_packages': ('source', 'pid'),

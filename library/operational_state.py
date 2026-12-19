@@ -73,7 +73,7 @@ def apply_completion(db: DeadlineConnection, result: OperationalCompletion) -> N
         from library.primitives import now
         copy_records.advance(db, result.kind, {**result.value, 'committed_at': now()}, result.expected)
         return
-    tables={'category':'collection_categories','fiche':'fiche_progress','routing':'routing_packages','retirement':'retirement_acquisitions'}
+    tables={'category':'collection_categories','routing':'routing_packages','retirement':'retirement_acquisitions'}
     if result.kind not in tables:
         raise LibraryError('Unsupported operational completion')
     table=tables[result.kind];column='pid' if result.kind=='routing' else 'source'
@@ -104,7 +104,7 @@ def retain_retirement(db: DeadlineConnection, source: str, value: dict[str,Any])
 
 def schema(db: DeadlineConnection) -> None:
     db.execute('CREATE TABLE dependency_readiness(name TEXT PRIMARY KEY,available BOOLEAN NOT NULL,at DOUBLE PRECISION NOT NULL,recovered DOUBLE PRECISION NOT NULL,url TEXT NOT NULL,next_probe DOUBLE PRECISION NOT NULL DEFAULT 0)')
-    for table in ('captured_sources','collection_categories','collection_submissions','fiche_progress'):
+    for table in ('captured_sources','collection_categories','collection_submissions'):
         db.execute(f'CREATE TABLE {table}(source TEXT COLLATE \"C\" PRIMARY KEY,payload TEXT NOT NULL)')
     db.execute('CREATE TABLE captured_downloads(source TEXT NOT NULL REFERENCES captured_sources(source),target TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source,target))')
     db.execute('CREATE TABLE captured_download_links(source TEXT NOT NULL,target TEXT NOT NULL,position BIGINT NOT NULL,url TEXT NOT NULL,PRIMARY KEY(source,target,position),FOREIGN KEY(source,target) REFERENCES captured_downloads(source,target))')
@@ -257,21 +257,8 @@ class CollectorState:
             for kind,value in changes.items():
                 self._checkpoint(db,kind,value)
 
-    def fiches(self) -> dict[str,Any]:
-        def load(db: DeadlineConnection) -> Any:
-            return {'version':1,'items':{source:record for source,record in operational_records(db,'fiche_progress','ORDER BY source')}}
-        from library.versioned import cached
-        value: dict[str, Any] = cached(self._database, 'fiches', ('fiche_progress',), load)
-        return value
-
-    def fiche(self, source: str, record: dict[str,Any]) -> None:
-        with self._database.connection(write=True) as db:
-            guards(db,completion_guards(OperationalCompletion('fiche',source,None,record)))
-            db.execute('INSERT INTO fiche_progress(source,payload) VALUES (%s,%s) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',(source,encode(record)))
-            sync(db,'fiche_progress',(source,),record)
-
     def prepare_completion(self, kind: str, identity: str, value: dict[str,Any], *, expected: tuple[str | None] | None = None) -> OperationalCompletion:
-        tables={'category':'collection_categories','fiche':'fiche_progress','routing':'routing_packages','retirement':'retirement_acquisitions'}
+        tables={'category':'collection_categories','routing':'routing_packages','retirement':'retirement_acquisitions'}
         if kind not in tables:
             raise LibraryError('Unsupported operational completion')
         column='pid' if kind=='routing' else 'source'
@@ -280,7 +267,7 @@ class CollectorState:
             return OperationalCompletion(kind,identity,expected[0] if expected is not None else (row[0] if row else None),value)
 
     NATIVE_VIEW_TABLES = ('collection_categories', 'collection_submissions', 'collection_checkpoints',
-                          'fiche_progress', 'submission_links')
+                          'submission_links')
 
     @classmethod
     def native_view_in(cls, db: DeadlineConnection, queue: str, kind: str) -> dict[str, Any]:
@@ -292,8 +279,7 @@ class CollectorState:
                    'submissions': dict(operational_records(
                        db, 'collection_submissions', "WHERE status='queued' ORDER BY source"))}
         monitor.update(cls._checkpoints(db))
-        fiches = {'items': dict(operational_records(db, 'fiche_progress'))}
-        return project(queue, monitor, auxiliary=fiches)
+        return project(queue, monitor)
 
     def native_view(self, queue: str, kind: str) -> dict[str, Any]:
         with self._database.connection() as db:
@@ -305,7 +291,6 @@ def native_input_guards(binding: dict[str,Any]) -> set[str]:
     kind,identity=binding['kind'],binding['identity']
     if kind=='category':
         return {'category:'+identity,'collection-checkpoint:schedule'}
-    if kind=='fiche':return {'submission:'+identity,'fiche:'+identity,'collection-checkpoint:schedule'}
     if kind=='submission':return {'submission:'+identity}
     raise LibraryError('Invalid native source binding')
 
@@ -317,25 +302,20 @@ def native_input(db: DeadlineConnection, binding: dict[str,Any], queue: str, *, 
     if binding.get('registration_kind')!='monitor':
         raise LibraryError('Invalid native registration binding')
     monitor: dict[str,Any]={'version':1,'categories':{},'submissions':{}}
-    auxiliary: dict[str,Any]={'items':{}}
     table='collection_categories' if kind=='category' else 'collection_submissions'
     row=db.execute(f'SELECT payload FROM {table} WHERE source=%s',(identity,)).fetchone()
     if row is None:return None
     record=decode(row[0])
     monitor['categories' if kind=='category' else 'submissions'][identity]=record
-    if kind in ('category','fiche'):
+    if kind=='category':
         schedule=db.execute("SELECT payload FROM collection_checkpoints WHERE kind='schedule'").fetchone()
         if schedule:monitor['schedule']=decode(schedule[0])
     if kind=='category':
         if active and digest(record)!=binding['original']:return None
         entity='category-'+digest(identity)
-    elif kind=='fiche':
-        fiche=db.execute('SELECT payload FROM fiche_progress WHERE source=%s',(identity,)).fetchone()
-        if fiche:auxiliary['items'][identity]=decode(fiche[0])
-        entity='fiche-'+digest(identity)
     elif kind=='submission':entity='source-'+digest(identity)
     else:raise LibraryError('Invalid native source binding')
-    view=project(queue,monitor,auxiliary=auxiliary)
+    view=project(queue,monitor)
     value=view['items'].get(entity)
     if value is None:return None
     revision=binding['original'] if active and kind=='category' else value['input_revision']

@@ -115,7 +115,7 @@ Update or retire them before that checkout uses the converted database.
 | `ops/quarantine_assets.sh`, `ops/webtoon_pilot_copy.sh` | Read target and status from the admission operation. |
 | `ops/requeue_no_match.sql` | The existing work_result_status query still applies. |
 
-C2 still owns the Bookys fiche and cover writer. Its `fiche_progress` table
-uses status, signature, fiche_relative, cover_relative and retry_after.
-Check and remove its final callers before the conversion drops the table.
-The admission fiche has a separate owner in copy_operation_files.
+The Bookys fiche and cover writer is removed. Schema 3 has no
+`fiche_progress` table. The conversion drops the old rows and settles each
+unfinished `fiche-` work item as superseded. The admission fiche has a
+separate owner in copy_operation_files.
