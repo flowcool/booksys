@@ -150,8 +150,10 @@ class SourcePolicy:
                    'IS DISTINCT FROM (excluded.input_revision,excluded.method,excluded.guard,excluded.binding,'
                    'excluded.kind,excluded.identity,excluded.original,excluded.registration_kind)',
                    (source,projection.input_rows_json))
-        db.execute('DELETE FROM source_inputs WHERE source=%s AND NOT entity=ANY(%s::text[])',
-                   (source,projection.input_entities))
+        # A generic plan for NOT = ANY would compare every row with the entire array.
+        db.execute('DELETE FROM source_inputs WHERE source=%s AND NOT EXISTS ('
+                   'SELECT 1 FROM unnest(%s::text[]) AS retained(entity) WHERE retained.entity=source_inputs.entity)',
+                   (source, projection.input_entities))
 
     def prepare_progress(self, task: Task, result: dict[str, Any], *, completions: list[Any] | None = None,
                          reconciled: bool = False) -> SourceProgress:
