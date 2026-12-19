@@ -211,7 +211,7 @@ def main() -> None:
                     raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer') from exc
                 if reading_pass_seconds <= 0:
                     raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer')
-            reading_at = retirement_at = 0.0
+            reading_at = retirement_at = retirement_discovery_at = 0.0
             while not stop.is_set():
                 if reading_enabled and time.monotonic() >= reading_at:
                     reading_until = time.monotonic() + reading_pass_seconds
@@ -261,14 +261,22 @@ def main() -> None:
                             break
                         if stop.is_set() or time.monotonic() >= actor_until:
                             break
-                if isinstance(reading, ReadingContinuous) and time.monotonic() >= retirement_at:
+                tick = time.monotonic()
+                claim = tick >= retirement_at
+                discover = tick >= retirement_discovery_at
+                if isinstance(reading, ReadingContinuous) and (claim or discover):
+                    outcome = ''
                     try:
                         with deadline(RETIRE_SECONDS):
-                            reading.retire_step()
+                            outcome = reading.retire_step(discover=discover, claim=claim)
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
-                    retirement_at = time.monotonic() + POLL_SECONDS
+                    finished = time.monotonic()
+                    if discover:
+                        retirement_discovery_at = finished + POLL_SECONDS
+                    if claim:
+                        retirement_at = finished if outcome == 'done' else finished + POLL_SECONDS
                 stop.wait(1)
             if isinstance(reading, ReadingContinuous):
                 reading.close()
