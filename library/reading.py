@@ -397,7 +397,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if status == 'periodical':
             name = ReadingName(family, series, issue=issue, month=proof.get('month', ''), kind='periodical')
         else:
-            primary = 'issue' if family == 'Comics' else 'volume'
+            primary: Literal['issue', 'volume'] = 'issue' if family == 'Comics' else 'volume'
             tokens = {field: normalized(proof[field], 'number') for field in ('volume', 'issue', 'chapter') if field in proof}
             if primary in tokens and tokens[primary] != issue:
                 raise LibraryError('Reading qualifier contradicts the accepted number')

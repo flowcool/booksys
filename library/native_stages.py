@@ -248,6 +248,8 @@ class NativeStages:
             state = self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False) if task.stage != 'routing' else {}
             attempt = (task.key, task.generation) if task.native_attempt is not None else None
             if task.stage == 'routing':
+                import os
+                from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV
                 from mirror_routing import route_package
                 from mirrors import public_hosts
                 history = NativeHistory(self.collector, database=self.catalog.backend()._database)
@@ -258,8 +260,14 @@ class NativeStages:
                     {} if is_retired else CollectorState(self.collector,database=self.catalog.backend()._database).captured()['items'][source],
                     state if is_retired else self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False),
                     self.reception, self.collector/'mirror-routing.yaml', apply=True,
-                    availability=None if is_retired or has_primary else public_hosts(),
+                    availability=None if is_retired or has_primary or NATIVE_DOWNLOAD_HOSTS_ENV in os.environ else public_hosts(),
                     completions=completions,task_attempt=attempt)
+                if value['outcome'] == 'fallback_wait':
+                    return StepResult('defer', due_at=datetime.fromtimestamp(value['due_at'], timezone.utc),
+                                      diagnostic={'reason': 'domain_prerequisites',
+                                                  'message': 'Waiting before native mirror fallback'})
+                if value['outcome'] == 'exhausted':
+                    return StepResult('done', diagnostic={'reason': 'domain_prerequisites', 'message': value['reason']})
             elif task.stage == 'retirement':
                 from library.retirement import Retirement
                 from library.runtime import configured_scripts
@@ -349,7 +357,7 @@ class NativeStages:
                     elif phase == 'parked' and not any(item['package_id'] == package['pid']
                                                       for item in self.client.call('status_downloads')):
                         operation['phase'] = 'stopped'
-                    elif phase=='stopped' and operation['kind']=='park':
+                    elif phase == 'stopped':
                         if package['dest']!=0 or any(item['package_id']==package['pid'] for item in self.client.call('status_downloads')):
                             return 'uncertain',''
                     elif phase in ('create_intent', 'attempt_created', 'attempt_verified','active'):

@@ -14,3 +14,127 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(routing_candidates(queue, {source: entry}, state, {}), [])
         journal = {'packages': {'7': {'phase': 'stopped', 'kind': 'park'}}}
         self.assertEqual(routing_candidates(queue, {source: entry}, state, journal), [])
+
+    def test_native_routing_uses_only_terminal_download_failure(self):
+        from unittest.mock import patch
+        from library.scheduling import routing_candidates
+
+        source = 'https://source.example/comics/fixture'
+        url = 'https://primary.example/part'
+        entry = {'status': 'queued', 'package_id': 7, 'primary_links': [url]}
+        queue = [{'pid': 7, 'links': [{'fid': 4, 'url': url, 'status': 8}]}]
+        state = {'origins': {}}
+        with patch.dict('os.environ', BOOKSYS_NATIVE_DOWNLOAD_HOSTS='primary.example,fallback.example'):
+            self.assertEqual(routing_candidates(queue, {source: entry}, state, {}), [source])
+            queue[0]['links'][0]['status'] = 6  # temporary offline
+            self.assertEqual(routing_candidates(queue, {source: entry}, state, {}), [])
+
+    def test_native_fallback_uses_qualified_complete_set_or_leaves_failure_in_pyload(self):
+        from copy import deepcopy
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from mirror_routing import route_package
+
+        source = 'https://fixture.bookys-ebooks.com/comics/example'
+        primary = ['https://primary.example/one', 'https://primary.example/two']
+        alternative = ['https://fallback.example/one', 'https://fallback.example/two']
+        entry = {'status': 'queued', 'package_id': 7, 'name': 'Booksys-fixture',
+                 'primary_host': 'primary', 'primary_links': primary}
+        record = {'complete_hosters': ['*'], 'downloads': {
+            'a': {'hoster': 'short', 'urls': ['https://short.example/one']},
+            'b': {'hoster': 'unqualified', 'urls': ['https://unqualified.example/one',
+                                                   'https://unqualified.example/two']},
+            'c': {'hoster': 'primary', 'urls': primary},
+            'd': {'hoster': 'fallback', 'urls': alternative},
+        }}
+        package = {'pid': 7, 'name': entry['name'], 'folder': 'original', 'dest': 1,
+                   'links': [{'fid': fid, 'url': url, 'status': 8} for fid, url in enumerate(primary, 11)]}
+        fallback = {'pid': 8, 'folder': 'alternate', 'dest': 0,
+                    'links': [{'fid': fid, 'url': url, 'status': 3} for fid, url in enumerate(alternative, 21)]}
+        client = Mock(admission=None, mutation=None)
+
+        def call(method, **parameters):
+            if method == 'get_package_data':
+                return package if parameters['package_id'] == 7 else fallback
+            if method == 'move_package':
+                target = package if parameters['package_id'] == 7 else fallback
+                target['dest'] = parameters['destination']
+            if method == 'add_package':
+                self.assertEqual(parameters['links'], alternative)
+                fallback['name'] = parameters['name']
+                return 8
+            if method in ('get_queue', 'get_collector', 'status_downloads'):
+                return []
+            self.assertEqual(method, 'move_package')
+
+        client.call.side_effect = call
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
+                patch('retirement_history.read_history', return_value={'acquisitions': {}}):
+            journal = Path(temp) / 'routing.yaml'
+            saved = {'schema': 1, 'packages': {}}
+            history.return_value.routing.side_effect = lambda: deepcopy(saved)
+            history.return_value.route.side_effect = lambda pid, value: saved['packages'].update({pid: deepcopy(value)})
+            with patch.dict('os.environ', BOOKSYS_NATIVE_DOWNLOAD_HOSTS='short.example,primary.example'):
+                result = route_package(client, source, entry, record, {'origins': {}}, Path(temp) / 'in',
+                                       journal, apply=True)
+                self.assertEqual(result['outcome'], 'exhausted')
+                self.assertEqual([call.args[0] for call in client.call.call_args_list], ['get_package_data'])
+            with patch.dict('os.environ',
+                            BOOKSYS_NATIVE_DOWNLOAD_HOSTS='short.example,primary.example,fallback.example'), \
+                    patch('mirror_routing.time.time', return_value=1000) as clock:
+                reception = Path(temp) / 'in'
+                result = route_package(client, source, entry, record, {'origins': {}}, reception, journal, apply=True)
+                self.assertEqual(result, {'outcome': 'fallback_wait', 'pid': 7, 'due_at': 1060})
+                self.assertEqual(package['dest'], 0)
+                self.assertNotIn('add_package', [call.args[0] for call in client.call.call_args_list])
+
+                clock.return_value = 1059
+                result = route_package(client, source, entry, record, {'origins': {}}, reception, journal, apply=True)
+                self.assertEqual(result['outcome'], 'fallback_wait')
+                self.assertNotIn('add_package', [call.args[0] for call in client.call.call_args_list])
+
+                clock.return_value = 1060
+                result = route_package(client, source, entry, record, {'origins': {}}, reception, journal, apply=True)
+                self.assertEqual(result, {'outcome': 'fallback_active', 'pid': 7, 'attempt_pid': 8})
+                self.assertEqual(fallback['dest'], 1)
+
+                fallback['links'][0]['status'] = 8
+                result = route_package(client, source, entry, record, {'origins': {}}, reception, journal, apply=True)
+                self.assertEqual(result['outcome'], 'unchanged')
+                self.assertEqual([call.args[0] for call in client.call.call_args_list].count('add_package'), 1)
+
+    def test_native_fallback_delay_recovers_a_stopped_package_without_writes(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from library.native_stages import NativeStages
+        from library.stage_model import Obligation, Task
+
+        source = 'https://source.example/comics/fixture'
+        url = 'https://primary.example/part'
+        entry = {'name': 'Booksys-fixture', 'package_id': 7}
+        operation = {'phase': 'stopped', 'kind': 'fallback', 'source': source,
+                     'fallback_not_before': 1060, 'original_files': [[4, url]]}
+        package = {'pid': 7, 'name': entry['name'], 'dest': 0, 'links': [{'fid': 4, 'url': url}]}
+        work = Obligation('routing', 'source-test', 'revision', 'method')
+        task = Task(work.key, work.stage, work.entity, work.input_revision, work.method, None,
+                    '2026-01-01T00:00:00+00:00')
+        with TemporaryDirectory() as temp, patch('library.native_stages.NativeHistory') as history, \
+                patch('booksys_core.network_admission.NativeMutation') as mutation:
+            directory = Path(temp)
+            client = Mock()
+            client.admission.path = directory / 'budget.yaml'
+            client.call.side_effect = [package, []]
+            stage = NativeStages(Mock(), directory / 'in', directory, directory, browser=None, client=client)
+            stage.binding = Mock(return_value=(source, entry, {}))
+            history.return_value.routing.return_value = {'packages': {'7': operation}}
+            mutation.return_value.read.return_value = {'state': 'resolved'}
+            from contextlib import nullcontext
+            mutation.return_value.hold.return_value = nullcontext()
+
+            outcome, proof = stage.receipt(task)
+            self.assertEqual(outcome, 'absent')
+            self.assertTrue(proof.startswith('routing-readback:'))
+            self.assertEqual([call.args[0] for call in client.call.call_args_list],
+                             ['get_package_data', 'status_downloads'])

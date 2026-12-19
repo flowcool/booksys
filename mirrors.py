@@ -63,7 +63,7 @@ def select_primary(record: dict[str, Any], availability: dict[str, Any]) -> tupl
     return min(eligible, key=lambda item: (not any(urlsplit(url).hostname == '1fichier.com' for url in item[1]), item[0]))
 
 
-def select_native_primary(record: dict[str, Any], configured_hosts: str) -> tuple[str, list[str]]:
+def native_host_sets(record: dict[str, Any], configured_hosts: str) -> list[tuple[str, list[str]]]:
     domains = [host.strip().lower() for host in configured_hosts.split(',')]
     label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     if any(not re.fullmatch(rf'(?:{label}\.)+{label}', domain) for domain in domains):
@@ -74,10 +74,14 @@ def select_native_primary(record: dict[str, Any], configured_hosts: str) -> tupl
     sets = host_sets(record, current_only=True)
     # A shorter mirror cannot prove that it covers a larger captured set.
     width = max((len(urls) for urls in sets.values()), default=0)
-    for domain in domains:
-        for host, urls in sets.items():
-            if len(urls) == width and all(urlsplit(url).hostname == domain for url in urls):
-                return host, urls
+    return [(host, urls) for domain in domains for host, urls in sets.items()
+            if len(urls) == width and all(urlsplit(url).hostname == domain for url in urls)]
+
+
+def select_native_primary(record: dict[str, Any], configured_hosts: str) -> tuple[str, list[str]]:
+    eligible = native_host_sets(record, configured_hosts)
+    if eligible:
+        return eligible[0]
     raise CollectionError('No complete captured set matches BOOKSYS_NATIVE_DOWNLOAD_HOSTS; acquisition pending')
 
 
