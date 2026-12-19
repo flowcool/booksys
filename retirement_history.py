@@ -91,10 +91,12 @@ def intake_packages(observed: dict[int, dict[str, Any]], source: str, submission
 
 
 def retained_snapshot(packages: list[dict[str, Any]], path: Path) -> list[dict[str, Any]]:
+    from library.operational_state import NativeHistory
+
     result = copy.deepcopy(packages)
     live = {p['pid']: p for p in result}
     kept: dict[Any, dict[str, Any]] = {}
-    for source, record in read_history(path)['acquisitions'].items():
+    for source, record in NativeHistory(path.parent)._snapshot_acquisitions().items():
         if record['phase'] == 'prepared':
             continue
         for package in record['packages'].values():
@@ -106,12 +108,11 @@ def retained_snapshot(packages: list[dict[str, Any]], path: Path) -> list[dict[s
                 if record['phase'] == 'retired':
                     raise CollectionError('Retired pyLoad ID reappeared; inspect before proceeding')
                 continue
-            retained = copy.deepcopy(package)
-            retained.update(retirement=record['phase'], retirement_source=source,
-                            retirement_recorded_at=record['created_at'], live=False,
-                            retirement_proof={'origins': record['origins'], 'files': record['files']})
+            retained = {**package, 'retirement': record['phase'], 'retirement_source': source,
+                        'retirement_recorded_at': record['created_at'], 'live': False,
+                        'retirement_proof': {'origins': record['origins'], 'files': record['files']}}
             older = kept.get(package['pid'])
             if older is None or str(older['retirement_recorded_at']) <= str(retained['retirement_recorded_at']):
                 kept[package['pid']] = retained  # pyLoad reuses ids: one retained package per id, the newest record
-    result.extend(kept.values())
+    result.extend(copy.deepcopy(list(kept.values())))
     return result

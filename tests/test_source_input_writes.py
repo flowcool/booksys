@@ -112,3 +112,46 @@ class SourceInputWriteTests(unittest.TestCase):
             self.assertFalse(tasks.scan('collection', journal, now=now + timedelta(minutes=6)).blocked)
             self.assertEqual(writes() - before, 1)
             self.assertNotIn(active.item, policy.read()['sources'][source]['inputs'])
+
+    def test_claimed_category_projection_does_not_replace_the_unclaimed_generation(self) -> None:
+        now = datetime(2026, 12, 19, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, BOOKSYS_WORK_STAGES='collection'):
+            root = Path(directory)
+            store = create_store(self, root, empty())
+            database = store._database
+            worker = WorkItems(database)
+            self.addCleanup(worker.close)
+            policy = SourcePolicy(root / 'task-policy.yaml', store=store)
+            tasks = StageTasks(store, policy=policy)
+            journal = root / 'monitor.yaml'
+            state_key = 'synthetic-category'
+            local_key = 'category-' + digest(state_key)
+            state = CollectorState(root)
+            state.category(state_key, {'deep_page': 6})
+            self.assertEqual(tasks.scan('collection', journal, now=now), Scan(1))
+            baseline = policy.journal(journal, queue='collection')
+            self.assertEqual(baseline['items'][local_key]['input_revision'], digest({'deep_page': 6}))
+
+            # Model a retained input for a continuing owner. The canonical category and its guard are unchanged.
+            held = digest('synthetic-held-input')
+            with database.connection(write=True) as db:
+                db.execute("UPDATE source_inputs SET input_revision=%s", (held,))
+                db.execute("UPDATE work_items SET input_rev=%s", (held,))
+            active = worker.claim('collection', 'synthetic-worker', now=now)
+            assert active is not None
+            projected = policy.journal(journal, queue='collection')
+            self.assertEqual(projected['items'][local_key]['input_revision'], held)
+            self.assertEqual(projected['items'][local_key]['due_at'], baseline['items'][local_key]['due_at'])
+            worker.done(active, now=now)
+            self.assertEqual(policy.journal(journal, queue='collection'), baseline)
+
+            entry = {'status': 'queued', 'links': ['synthetic-first-link']}
+            state.submission('synthetic-entry', entry)
+            fiche_key = 'fiche-' + digest('synthetic-entry')
+            before = policy.journal(journal, queue='collection')['items'][fiche_key]
+            deadline = now + timedelta(minutes=3)
+            state.fiche('synthetic-entry', {'retry_after': deadline.timestamp()})
+            state.submission('synthetic-entry', {**entry, 'links': ['synthetic-replacement-link']})
+            after = policy.journal(journal, queue='collection')['items'][fiche_key]
+            self.assertNotEqual(before['input_revision'], after['input_revision'])
+            self.assertEqual(after['due_at'], deadline.isoformat())

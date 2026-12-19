@@ -72,7 +72,7 @@ class Release:
 
     def candidates(self, limit: int) -> tuple[list[tuple[str, dict[str, Any], dict[str, Any]]], list[dict[str, Any]]]:
         history = NativeHistory(self.collector, database=self.database)
-        done = history.retirements()['acquisitions']
+        done = history.retirement_sources()
         routes = history.routing()['packages']
         state = CollectorState(self.collector, database=self.database)
         entries = state.monitor()['submissions']
@@ -115,8 +115,7 @@ class Release:
         readback left the source in 'deleting' for good and its package in pyLoad.
         """
         history = NativeHistory(self.collector, database=self.database)
-        stuck = {source: record for source, record in history.retirements()['acquisitions'].items()
-                 if record.get('phase') == 'deleting' and record.get('release') and len(record.get('packages', {})) == 1}
+        stuck = history.pending_releases()
         if not stuck or not self.hooks_safe():
             return 0
         live = {p['pid']: p for p in self._queue()}

@@ -3,13 +3,11 @@
 Several readers loaded a whole table at every call (the captured downloads, the retirement history, the copy operations,
 the collection state): about 40 call sites and tens of thousands of rows a second for data that changes a few times a minute.
 
-A statement trigger writes one row into table_changes for each write statement on a watched table. A reader reads a token
-(count and maximum id of those rows, per table) in the SAME transaction as its data (repeatable read), so the token and the
-data always match. If the token is the one of its cached copy, the copy is returned; otherwise the table is read again.
-
-Why count and maximum: row ids are not in commit order. A writer can take id 10, a second writer id 11 and commit first.
-The maximum alone would then not move when the first one commits; the count does. trim() keeps the last row of each table,
-so the pair never repeats.
+A statement trigger assigns an increasing id to each write on a watched table. The reader reads the
+visible ids and the data in one repeatable-read transaction. Ids are allocated before commit, so
+a lower id can become visible after a higher id. A maximum or count alone cannot detect that.
+Trimming replaces the removed ids with a fresh id in the same transaction. The exact set of ids
+cannot recur: replacing any id always leaves a newer id, even if a writer or trim commits late.
 """
 from __future__ import annotations
 
@@ -28,7 +26,9 @@ TABLES = ('captured_sources', 'captured_downloads', 'captured_download_links', '
           'routing_packages', 'copy_operations', 'submission_links', 'routing_members', 'copy_operation_files',
           'asset_destinations', 'origin_destinations', 'asset_metadata', 'asset_admission', 'origin_fingerprint')
 
-_CACHE: dict[tuple[str, str, str], tuple[tuple[tuple[int, int], ...], Any]] = {}
+ChangeToken = tuple[tuple[int, ...], ...]
+
+_CACHE: dict[tuple[str, str, str], tuple[ChangeToken, Any]] = {}
 _AVAILABLE: dict[tuple[str, str], bool] = {}
 _LOCK = threading.Lock()
 
@@ -57,35 +57,50 @@ def install_in(db: DeadlineConnection, namespace: str, tables: tuple[str,...] = 
         "GRANT SELECT, DELETE ON {s}.table_changes TO booksys_app; END IF; END $g$").format(s=schema))
 
 
-def token(db: DeadlineConnection, tables: tuple[str, ...]) -> tuple[tuple[int, int], ...]:
-    found = {name: (int(n), int(top)) for name, n, top in db.execute(
-        'SELECT name, count(*), max(id) FROM table_changes WHERE name = ANY(%s) GROUP BY name', (list(tables),)).fetchall()}
-    return tuple(found.get(table, (0, 0)) for table in tables)
+def token(db: DeadlineConnection, tables: tuple[str, ...]) -> ChangeToken:
+    found = {name: tuple(ids) for name, ids in db.execute(
+        'SELECT name, array_agg(id ORDER BY id) FROM table_changes WHERE name = ANY(%s) GROUP BY name',
+        (list(tables),))}
+    return tuple(found.get(table, ()) for table in tables)
 
 
-def cached(database: Database, key: str, tables: tuple[str, ...], loader: Callable[[DeadlineConnection], Any]) -> Any:
-    """loader(db) returns the value; it is reused while no watched table was written. Callers get their own copy."""
-    scope = (database.dsn, database.schema)
+def cached(database: Database, key: str, tables: tuple[str, ...], loader: Callable[[DeadlineConnection], Any],
+           *, detached: bool = True) -> Any:
+    """Return a detached copy by default. A caller opting out must keep the value private and read-only."""
     with database.connection() as db:
-        if scope not in _AVAILABLE:
-            row = db.execute("SELECT to_regclass('table_changes')").fetchone()
-            _AVAILABLE[scope] = bool(row and row[0] is not None)
-        if not _AVAILABLE[scope]:
-            return loader(db)           # the triggers are not installed: read as before
-        current = token(db, tables)
-        with _LOCK:
-            hit = _CACHE.get(scope + (key,))
-        if hit is not None and hit[0] == current:
-            return copy.deepcopy(hit[1])
-        value = loader(db)
+        return cached_in(database, db, key, tables, loader, detached=detached)
+
+
+def cached_in(database: Database, db: DeadlineConnection, key: str, tables: tuple[str, ...],
+              loader: Callable[[DeadlineConnection], Any], *, detached: bool = True) -> Any:
+    """Read or reuse a value inside the caller's repeatable-read transaction."""
+    scope = (database.dsn, database.schema)
+    if scope not in _AVAILABLE:
+        row = db.execute("SELECT to_regclass('table_changes')").fetchone()
+        if not row or row[0] is None:
+            return loader(db)
+        _AVAILABLE[scope] = True
+    current = token(db, tables)
+    cache_key = scope + (key,)
     with _LOCK:
-        _CACHE[scope + (key,)] = (current, copy.deepcopy(value))
+        hit = _CACHE.get(cache_key)
+    if hit is not None and hit[0] == current:
+        return copy.deepcopy(hit[1]) if detached else hit[1]
+    value = loader(db)
+    with _LOCK:
+        _CACHE[cache_key] = (current, copy.deepcopy(value) if detached else value)
     return value
 
 
 def trim(database: Database) -> int:
-    """Keep the last change row of each table: the token stays valid and the table stays small."""
+    """Replace groups of visible change rows with one new marker per table."""
     with database.connection(write=True) as db:
-        return db.execute(
-            'DELETE FROM table_changes c USING (SELECT name, max(id) AS top FROM table_changes GROUP BY name) k '
-            'WHERE c.name = k.name AND c.id < k.top').rowcount
+        removed = db.execute(
+            'WITH removed AS (DELETE FROM table_changes c USING '
+            '(SELECT name FROM table_changes GROUP BY name HAVING count(*) > 1) k '
+            'WHERE c.name = k.name RETURNING c.name) SELECT name, count(*) FROM removed GROUP BY name ORDER BY name'
+        ).fetchall()
+        for name, _ in removed:
+            # The existing statement trigger writes the marker. No domain row is touched.
+            db.execute(sql.SQL('DELETE FROM {} WHERE false').format(sql.Identifier(name)))
+        return sum(count for _, count in removed)

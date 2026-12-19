@@ -124,17 +124,13 @@ class StageTasks:
             return Scan(blocked='source_policy_missing')
         try:
             source, cursor = self.policy.register(queue, journal,kind=kind)
-            view = self.policy.journal(journal, queue=queue)
-            registration=view.pop('_source_registration',None)
-            if registration is not None and decode(registration)['cursor']!=cursor:
+            projection, registration = self.policy._scan_projection(journal, queue)
+            if decode(registration)['cursor'] != cursor:
                 raise LibraryError('source_cursor_changed')
-            keys = sorted(view['items'])
-            pending = [key for key in keys if key > cursor]
-            page = pending[:PAGE]
-            continued = len(pending) > PAGE
+            page, continued = projection.page_after(cursor, PAGE)
             obligations = []
             for entity in page:
-                record = view['items'][entity]
+                record = projection.view['items'][entity]
                 obligations.append(Obligation(queue, source + ':' + entity, record['input_revision'], record['method'],
                     datetime.fromisoformat(record['due_at']) if record.get('due_at') else None,
                     record.get('blocked', ''), source=source))
@@ -144,7 +140,7 @@ class StageTasks:
                 for item in obligations:
                     guard_keys.update(('task:'+item.key, 'task-entity:'+item.stage+':'+item.entity))
                 guards(db, guard_keys)
-                self.policy._snapshot(db,source,view,instant(now),page[-1] if continued else '',expected=registration)
+                self.policy._snapshot(db, source, projection, instant(now), page[-1] if continued else '', expected=registration)
                 for item in obligations:
                     self._discover(db,item,now=now,guarded=True)
             return Scan(len(page), continued)

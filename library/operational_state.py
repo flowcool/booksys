@@ -271,21 +271,25 @@ class CollectorState:
             row=db.execute(f'SELECT payload FROM {tables[kind]} WHERE {column}=%s',(identity,)).fetchone()
             return OperationalCompletion(kind,identity,expected[0] if expected is not None else (row[0] if row else None),value)
 
-    def native_view(self, queue: str, kind: str) -> dict[str,Any]:
+    NATIVE_VIEW_TABLES = ('collection_categories', 'collection_submissions', 'collection_checkpoints',
+                          'fiche_progress', 'submission_links')
+
+    @classmethod
+    def native_view_in(cls, db: DeadlineConnection, queue: str, kind: str) -> dict[str, Any]:
         from library.native_projection import project
         if kind != 'monitor':
             raise LibraryError('Invalid native source kind')
-        def load(db: DeadlineConnection) -> Any:
-            monitor={'version':1,'categories':{source:record for source,record in operational_records(db,'collection_categories','ORDER BY source')},'submissions':{
-                source:record for source,record in operational_records(db,'collection_submissions',"WHERE status='queued' ORDER BY source")}}
-            monitor.update(self._checkpoints(db))
-            fiches={'items':{source:record for source,record in operational_records(db,'fiche_progress','')}}
-            return monitor,fiches
-        from library.versioned import cached
-        monitor,fiches=cached(self._database,'native-view-inputs',('collection_categories','collection_submissions','collection_checkpoints',
-            'fiche_progress', 'submission_links'),load)
-        view: dict[str,Any]=project(queue,monitor,auxiliary=fiches)
-        return view
+        monitor = {'version': 1,
+                   'categories': dict(operational_records(db, 'collection_categories', 'ORDER BY source')),
+                   'submissions': dict(operational_records(
+                       db, 'collection_submissions', "WHERE status='queued' ORDER BY source"))}
+        monitor.update(cls._checkpoints(db))
+        fiches = {'items': dict(operational_records(db, 'fiche_progress'))}
+        return project(queue, monitor, auxiliary=fiches)
+
+    def native_view(self, queue: str, kind: str) -> dict[str, Any]:
+        with self._database.connection() as db:
+            return self.native_view_in(db, queue, kind)
 
 
 def native_input_guards(binding: dict[str,Any]) -> set[str]:
@@ -512,6 +516,13 @@ class ProviderCache:
                     self._add_page(url, body)
 
 
+@dataclass(frozen=True)
+class _RetirementView:
+    acquisitions: dict[str, Any]
+    sources: frozenset[str]
+    pending_releases: dict[str, Any]
+
+
 class NativeHistory:
     """Keyed native effect phases. The path records provenance, never authority."""
     def __init__(self, directory: Path, *, database: Database | None = None):
@@ -530,29 +541,62 @@ class NativeHistory:
             db.execute('INSERT INTO routing_packages(pid,payload) VALUES (%s,%s) ON CONFLICT(pid) DO UPDATE SET payload=excluded.payload',(pid,encode(value)))
             sync(db,'routing_packages',(pid,),value)
 
-    def retirements(self, *, sources: list[str] | None = None) -> dict[str,Any]:
-        def load(db: DeadlineConnection) -> dict[str, Any]:
-            where = 'WHERE source=ANY(%s) ' if sources is not None else ''
-            params = (sources,) if sources is not None else ()
-            result: dict[str,Any]={'schema':1,'acquisitions':{key:record for key,record in
-                operational_records(db,'retirement_acquisitions',where+'ORDER BY source',params)}}
-            packages={(source,pid):record for source,pid,record in operational_records(db,'retired_packages',where,params)}
-            for source,pid,position,record in operational_records(db,'retired_links',where+'ORDER BY source,pid,position',params):
-                packages[source,pid]['links'].append(record)
-            for (source,pid),package in packages.items():
-                result['acquisitions'][source]['packages'][pid]=package
-            if sources is not None:
-                return result
-            cursor=db.execute('SELECT source FROM retirement_cursor WHERE singleton=1').fetchone()
-            if cursor:
-                result['cursor']=cursor[0]
-            return result
+    RETIREMENT_TABLES = ('retirement_acquisitions', 'retired_packages', 'retired_links')
+
+    @staticmethod
+    def _load_retirements(db: DeadlineConnection, sources: list[str] | None = None) -> dict[str, Any]:
+        where = 'WHERE source=ANY(%s) ' if sources is not None else ''
+        params = (sources,) if sources is not None else ()
+        acquisitions = dict(operational_records(db, 'retirement_acquisitions', where + 'ORDER BY source', params))
+        packages = {(source, pid): record for source, pid, record in
+                    operational_records(db, 'retired_packages', where, params)}
+        for source, pid, _, record in operational_records(
+                db, 'retired_links', where + 'ORDER BY source,pid,position', params):
+            packages[source, pid]['links'].append(record)
+        for (source, pid), package in packages.items():
+            acquisitions[source]['packages'][pid] = package
+        return {'schema': 1, 'acquisitions': acquisitions}
+
+    def retirements(self, *, sources: list[str] | None = None) -> dict[str, Any]:
         if sources is not None:
             with self._database.connection() as db:
-                return load(db)
+                return self._load_retirements(db, sources)
+
+        def load(db: DeadlineConnection) -> dict[str, Any]:
+            value = self._load_retirements(db)
+            cursor = db.execute('SELECT source FROM retirement_cursor WHERE singleton=1').fetchone()
+            if cursor:
+                value['cursor'] = cursor[0]
+            return value
+
         from library.versioned import cached
-        value: dict[str, Any] = cached(self._database, 'retirements', ('retirement_acquisitions', 'retired_packages', 'retired_links', 'retirement_cursor'), load)
+        value: dict[str, Any] = cached(
+            self._database, 'retirements', (*self.RETIREMENT_TABLES, 'retirement_cursor'), load)
         return value
+
+    def _retirement_view(self) -> _RetirementView:
+        from library.versioned import cached
+        from retirement_history import validate_history
+
+        def load(db: DeadlineConnection) -> _RetirementView:
+            acquisitions = validate_history(self._load_retirements(db))['acquisitions']
+            pending = {source: record for source, record in acquisitions.items()
+                       if record.get('phase') == 'deleting' and record.get('release') and len(record['packages']) == 1}
+            return _RetirementView(acquisitions, frozenset(acquisitions), pending)
+
+        value: _RetirementView = cached(
+            self._database, 'validated-retirements', self.RETIREMENT_TABLES, load, detached=False)
+        return value
+
+    def retirement_sources(self) -> frozenset[str]:
+        return self._retirement_view().sources
+
+    def pending_releases(self) -> dict[str, Any]:
+        return copy.deepcopy(self._retirement_view().pending_releases)
+
+    def _snapshot_acquisitions(self) -> dict[str, Any]:
+        """Private read-only cache for retained_snapshot. It detaches the data it returns."""
+        return self._retirement_view().acquisitions
 
     def retire(self, source: str, value: dict[str,Any]) -> None:
         with self._database.connection(write=True) as db:
