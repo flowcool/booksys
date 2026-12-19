@@ -390,6 +390,7 @@ class CollectorTests(unittest.TestCase):
         refused = 'https://catalogue.example/comics/2-synthetic'
         current = 'https://catalogue.example/comics/3-synthetic'
         unrelated = 'https://catalogue.example/comics/4-synthetic'
+        missing_page = 'https://catalogue.example/comics/5-synthetic'
         packages = {}
         client = Pyload('http://127.0.0.1:8000', 'fixture')
 
@@ -401,8 +402,9 @@ class CollectorTests(unittest.TestCase):
                         if p['dest'] == (1 if method == 'get_queue' else 0)]
             if method == 'add_package':
                 pid = len(packages) + 1
-                packages[pid] = {'pid': pid, 'name': params['name'], 'dest': 0,
-                                 'links': [{'url': url} for url in params['links']]}
+                packages[pid] = {'pid': pid, 'name': params['name'], 'dest': 0, 'folder': f'package-{pid}',
+                                 'links': [{'url': url, 'fid': pid, 'name': 'Synthetic archive'}
+                                           for url in params['links']]}
                 return pid
             if method == 'get_package_data':
                 return packages[params['package_id']].copy()
@@ -413,25 +415,31 @@ class CollectorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, \
                 patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example',
-                           BOOKSYS_RECOVER_CAPTURED=digest(older)), \
+                           BOOKSYS_RECOVER_CAPTURED=' '.join(map(digest, (older, missing_page)))), \
                 patch('booksys_core.collection.ScheduledCalls'), \
                 patch('booksys_core.collection.catalogue', side_effect=CollectionError('Catalogue unavailable')) as pages, \
                 patch('booksys_core.collection.CRAWL_PAGES', 1), \
                 patch.object(client, '_call', side_effect=native):
             directory = Path(folder)
             create_store(self, directory, empty())
+            client.downloads = directory
             state = CollectorState(directory)
             state.category(category, {'deep_page': 6})
             for source, host in ((older, 'files.example'), (refused, 'other.example'),
-                                 (current, 'files.example'), (unrelated, 'files.example')):
+                                 (current, 'files.example'), (unrelated, 'files.example'),
+                                 (missing_page, 'files.example')):
                 filename = source.rsplit('/', 1)[-1]
-                state.capture(source, {'title': 'Synthetic', 'complete_hosters': ['*'],
-                                       'downloads': {'row': {'hoster': host, 'urls': [f'https://{host}/{filename}']}}},
-                              category=category if source == refused else None)
+                record = {'title': 'Synthetic', 'complete_hosters': ['*'],
+                          'downloads': {'row': {'hoster': host, 'urls': [f'https://{host}/{filename}'],
+                                               'metadata': 'Synthetic format'}}}
+                if source != missing_page:
+                    record['page'] = {'captured_at': '2026-01-01T00:00:00+00:00', 'description': 'Synthetic',
+                                      'details': {}}
+                state.capture(source, record, category=category if source == refused else None)
             state.submission(current, {'status': 'queued', 'package_id': 99})
 
-            self.assertTrue(run_once(directory, Mock(), client, category, max_items=1)['continued'])
-            self.assertTrue(run_once(directory, Mock(), client, category, max_items=1)['continued'])
+            for _ in range(3):
+                self.assertTrue(run_once(directory, Mock(), client, category, max_items=1)['continued'])
             self.assertFalse(pages.called)
             with self.assertRaisesRegex(CollectionError, 'Catalogue unavailable'):
                 run_once(directory, Mock(), client, category)
@@ -442,6 +450,8 @@ class CollectorTests(unittest.TestCase):
             refusal = journal['pending_submissions'][refused]['refusal']
             self.assertEqual(refusal['reason'], 'submission_refused')
             self.assertIn('No complete captured set', refusal['message'])
+            self.assertNotIn(missing_page, journal['submissions'])
+            self.assertIn('Source page is missing', journal['pending_submissions'][missing_page]['refusal']['message'])
             self.assertEqual(len(packages), 1)
 
             pages.side_effect = None

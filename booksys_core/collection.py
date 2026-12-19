@@ -312,6 +312,8 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 refusal['at'] = datetime.fromtimestamp(clock(), timezone.utc).isoformat()
                 pending[source] = {'category': category, 'refusal': refusal}
                 store.pending_submission(source, pending[source])
+                if isinstance(exc, BrowserError):
+                    raise
                 counts['skipped'] += 1
             else:
                 pending.pop(source, None)

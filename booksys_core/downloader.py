@@ -136,6 +136,8 @@ class Pyload:
         entry = submissions.get(source)
         if entry and entry["status"] == "queued":
             return int(entry["package_id"])
+        if self.downloads is not None and "page" not in record:
+            raise CollectionError("Source page is missing from captured fiche inputs")
         marker = "Booksys-" + hashlib.sha256(source.encode()).hexdigest()[:16]
         name = _package_name(marker, record["title"])
         from mirrors import host_sets, select_native_primary, select_primary
