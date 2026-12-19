@@ -175,11 +175,14 @@ class CollectorState:
         value: dict[str, Any] = cached(self._database, 'captured', ('captured_sources', 'captured_downloads', 'captured_download_links'), load)
         return value
 
-    def capture(self, source: str, record: dict[str,Any]) -> None:
+    def capture(self, source: str, record: dict[str,Any], *, category: str | None = None) -> None:
         # Parsing, browser I/O and serialization finish before this transaction.
         payload=encode({**record,**({'downloads':{}} if 'downloads' in record else {})})
         with self._database.connection(write=True) as db:
-            guards(db,{'captured-source:'+source})
+            keys = {'captured-source:' + source}
+            if category is not None:
+                keys.add('submission:' + source)
+            guards(db, keys)
             db.execute('INSERT INTO captured_sources VALUES (%s,%s) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',
                        (source,payload))
             db.execute('DELETE FROM captured_download_links WHERE source=%s',(source,))
@@ -188,6 +191,8 @@ class CollectorState:
                 db.execute('INSERT INTO captured_downloads VALUES (%s,%s,%s)',(source,target,encode({**download,**({'urls':[]} if 'urls' in download else {})})))
                 for index,url in enumerate(download.get('urls',[])):
                     db.execute('INSERT INTO captured_download_links VALUES (%s,%s,%s,%s)',(source,target,index,url))
+            if category is not None:
+                self._checkpoint(db, 'submission-pending:' + source, {'category': category})
 
     def schedule(self) -> dict[str,Any]:
         """Read only the browser checkpoint, without loading source or submission records."""
@@ -200,6 +205,10 @@ class CollectorState:
             result={'version':1,'categories':{source:record for source,record in operational_records(db,'collection_categories','ORDER BY source')},'submissions':{
                 source:record for source,record in operational_records(db,'collection_submissions','ORDER BY source')}}
             result.update(self._checkpoints(db))
+            pending = {kind.removeprefix('submission-pending:'): decode(payload) for kind, payload in
+                       db.execute("SELECT kind,payload FROM collection_checkpoints WHERE kind LIKE 'submission-pending:%'")}
+            if pending:
+                result['pending_submissions'] = pending
             return result
         from library.versioned import cached
         value: dict[str, Any] = cached(self._database, 'monitor', ('collection_categories', 'collection_submissions', 'collection_checkpoints', 'submission_links'), load)
@@ -216,6 +225,15 @@ class CollectorState:
             guards(db,{'submission:'+source})
             db.execute('INSERT INTO collection_submissions(source,payload) VALUES (%s,%s) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',(source,encode(record)))
             sync(db,'collection_submissions',(source,),record)
+            if record.get('status') == 'queued':
+                self._checkpoint(db, 'submission-pending:' + source, None)
+
+    def pending_submission(self, source: str, record: dict[str, Any]) -> None:
+        # Keep category ownership and the last refusal independently of the
+        # catalogue pass. A later source or browser failure cannot erase them.
+        with self._database.connection(write=True) as db:
+            guards(db, {'submission:' + source})
+            self._checkpoint(db, 'submission-pending:' + source, record)
 
     @staticmethod
     def _checkpoints(db: DeadlineConnection) -> dict[str,Any]:

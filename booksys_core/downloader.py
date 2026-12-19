@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from booksys_core.errors import BrowserError, CollectionError, NativeRefusal
 from library.operational_state import CollectorState
-from booksys_core.network_admission import RollingBudget, configured_budget, native_receipt
+from booksys_core.network_admission import BudgetWait, RollingBudget, configured_budget, native_receipt
 from fiches import CoverError, ImageFetcher, write_fiche
 
 REFERENCES: ContextVar[list[dict[str, str]]] = ContextVar('downloader_references', default=[])
@@ -55,7 +55,8 @@ class Pyload:
         self.endpoint, self.key = endpoint.rstrip("/"), key
         self.admission = admission or configured_budget('native')
 
-    def call(self, method: str, *, write: bool = False, **parameters: Any) -> Any:
+    def call(self, method: str, *, write: bool = False,
+             before_send: Callable[[], None] | None = None, **parameters: Any) -> Any:
         REQUEST_GUARD.get()()  # A bounded collection pass must reserve time before every request, including readback.
         from booksys_core.diagnostics import emit
         request_id = uuid.uuid4().hex
@@ -67,6 +68,8 @@ class Pyload:
         try:
             if self.admission is not None:
                 self.admission.debit()
+            if before_send is not None:
+                before_send()
             result = self._call(method, write=write, **parameters)
         except Exception as exc:
             if isinstance(exc, HTTPError) and self.admission is not None and (exc.code == 429 or exc.headers.get('Retry-After') is not None):
@@ -75,6 +78,7 @@ class Pyload:
             emit(service='collector', stage='downloads', code='failed', request_id=request_id, refs=refs,
                  duration_ms=int((time.monotonic() - started) * 1000),
                  **{**exception_details(exc), 'reason': 'submission_refused' if isinstance(exc, NativeRefusal)
+                    else 'provider_budget' if isinstance(exc, BudgetWait)
                     else 'unknown_effect' if write else 'provider_unavailable'})
             raise
         emit(service='collector', stage='downloads', code='completed', request_id=request_id, refs=refs,
@@ -132,6 +136,8 @@ class Pyload:
         entry = submissions.get(source)
         if entry and entry["status"] == "queued":
             return int(entry["package_id"])
+        if self.downloads is not None and "page" not in record:
+            raise CollectionError("Source page is missing from captured fiche inputs")
         marker = "Booksys-" + hashlib.sha256(source.encode()).hexdigest()[:16]
         name = _package_name(marker, record["title"])
         from mirrors import host_sets, select_native_primary, select_primary
@@ -155,10 +161,14 @@ class Pyload:
         elif entry:
             raise CollectionError(f"Unconfirmed pyLoad write for {marker}; no automatic resend")
         else:
-            submissions[source] = {"operation_id": operation, "status": "creating", "name": name, "links": links, "all_links": all_links,
-                                   "primary_host": host, "primary_selected_at": datetime.now(timezone.utc).isoformat()}
-            CollectorState(path.parent).submission(source,journal['submissions'][source])
-            result = self.call("add_package", write=True, name=name, links=links, dest=0)
+            def retain_intent() -> None:
+                intent = {"operation_id": operation, "status": "creating", "name": name, "links": links,
+                          "all_links": all_links, "primary_host": host,
+                          "primary_selected_at": datetime.now(timezone.utc).isoformat()}
+                CollectorState(path.parent).submission(source, intent)
+                submissions[source] = intent
+
+            result = self.call("add_package", write=True, before_send=retain_intent, name=name, links=links, dest=0)
             if type(result) is not int:
                 raise CollectionError("pyLoad returned an invalid package ID")
             package_id = result

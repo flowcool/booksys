@@ -249,9 +249,76 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
         pages = list(cursor['pages']) if cursor else [*range(1, min(5, CRAWL_PAGES) + 1),
                  *range(deep_page, min(deep_page + 10, CRAWL_PAGES + 1))]
         items = list(cursor['items']) if cursor and cursor['items'] is not None else None
+        # Standalone captures do not establish acquisition scope. The category
+        # records ownership before completing a capture. Older captures need
+        # exact operator-selected identities because they lack that provenance.
+        from booksys_core.values import digest
+        approved = set(os.environ.get('BOOKSYS_RECOVER_CAPTURED', '').split())
+        if any(not re.fullmatch(r'[a-f0-9]{64}', key) for key in approved):
+            raise CollectionError('BOOKSYS_RECOVER_CAPTURED requires exact source digests')
+        pending = journal.get('pending_submissions', {})
+        parts = urlsplit(category)
+        recovery: set[str] = set()
+        for source in cursor.get('recovery', []) if cursor else records:
+            if journal['submissions'].get(source, {}).get('status') == 'queued':
+                continue
+            record = records.get(source, {})
+            ownership = pending.get(source, {})
+            source_parts = urlsplit(source)
+            legacy_approved = (not ownership and bool(approved)
+                               and source_parts.scheme == parts.scheme
+                               and source_parts.netloc == parts.netloc
+                               and source_parts.path.rsplit('/', 1)[0] == parts.path.rstrip('/').rsplit('/', 1)[0]
+                               and digest(source) in approved)
+            if ((ownership.get('category') == category or legacy_approved)
+                    and '*' in record.get('complete_hosters', [])
+                    and not record.get('pending_downloads')
+                    and record.get('downloads')
+                    and all(row.get('urls') for row in record['downloads'].values())):
+                # A deferred pass may have recorded failures before yielding
+                # without a new category checkpoint. Retry those next cycle.
+                refusal = ownership.get('refusal', {})
+                if not refusal.get('at') or refusal['at'] <= (prior or {}).get('last_cycle', ''):
+                    recovery.add(source)
         counts: dict[str, Any] = {'pages': 0, 'queued': 0, 'skipped': 0}
         visited = 0
-        parts = urlsplit(category)
+
+        def register(source: str) -> None:
+            if source not in pending:
+                pending[source] = {'category': category}
+                store.pending_submission(source, pending[source])
+
+        def submit(source: str, record: dict[str, Any]) -> None:
+            register(source)
+            try:
+                reserve(35)
+                downloader.submit(source, record, journal, directory / 'monitor.yaml')
+            except (Deferred, BudgetWait):
+                raise
+            except (CollectionError, OSError, json.JSONDecodeError) as exc:
+                from booksys_core.diagnostics import emit, exception_details, opaque
+                entry = journal['submissions'].get(source, {})
+                refs = [{'kind': 'source', 'id': digest(source)}]
+                fields = exception_details(exc)
+                # Intent precedes the first native mutation. An existing intent requires readback.
+                fields['reason'] = 'unknown_effect' if entry and not isinstance(exc, NativeRefusal) else 'submission_refused'
+                operation = entry.get('operation_id')
+                if opaque(operation):
+                    fields['operation_id'] = operation
+                    refs.append({'kind': 'operation', 'id': operation})
+                emit(service='collector', stage='collection', code='failed', refs=refs, **fields)
+                refusal: dict[str, Any] = {key: fields[key] for key in ('reason', 'exception_type', 'message', 'operation_id')
+                           if key in fields}
+                refusal['at'] = datetime.fromtimestamp(clock(), timezone.utc).isoformat()
+                pending[source] = {'category': category, 'refusal': refusal}
+                store.pending_submission(source, pending[source])
+                if isinstance(exc, BrowserError):
+                    raise
+                counts['skipped'] += 1
+            else:
+                pending.pop(source, None)
+                counts['queued'] += 1
+
         token = REQUEST_GUARD.set(lambda: reserve(35))
         try:
             if isinstance(fetch, Byparr):
@@ -265,6 +332,16 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
             if status['pause'] or not status['download']:
                 raise CollectionError('pyLoad downloads are paused or disabled')
             try:
+                if recovery:
+                    # Finish this recovery slice before requesting catalogue
+                    # pages. Its inputs are already durable.
+                    for source in sorted(recovery):
+                        if visited >= max_items:
+                            raise PassBudgetReached()
+                        submit(source, records[source])
+                        recovery.remove(source)
+                        visited += 1
+                    raise PassBudgetReached()
                 while pages:
                     page = pages[0]
                     if items is None:
@@ -313,28 +390,12 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                             if '*' not in record.get('complete_hosters', []):
                                 record['complete_hosters'] = ['*']
                                 record.pop('pending_downloads', None)
-                                store.capture(source, record)
-                            try:
-                                reserve(35)
-                                downloader.submit(source, record, journal, directory / 'monitor.yaml')
-                            except (Deferred, BudgetWait):
-                                raise
-                            except (CollectionError, OSError) as exc:
-                                from booksys_core.diagnostics import emit, exception_details, opaque
-                                from booksys_core.values import digest
-                                entry = journal['submissions'].get(source, {})
-                                refs = [{'kind': 'source', 'id': digest(source)}]
-                                fields = exception_details(exc)
-                                # Intent precedes the first native mutation. An existing intent requires readback.
-                                fields['reason'] = 'unknown_effect' if entry and not isinstance(exc, NativeRefusal) else 'submission_refused'
-                                operation = entry.get('operation_id')
-                                if opaque(operation):
-                                    fields['operation_id'] = operation
-                                    refs.append({'kind': 'operation', 'id': operation})
-                                emit(service='collector', stage='collection', code='failed', refs=refs, **fields)
-                                counts['skipped'] += 1
-                            else:
-                                counts['queued'] += 1
+                                if source in pending:
+                                    store.capture(source, record)
+                                else:
+                                    store.capture(source, record, category=category)
+                                    pending[source] = {'category': category}
+                            submit(source, record)
                         items.pop(0)
                         visited += 1
                     if page > 5:
@@ -345,8 +406,10 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 pass
             value = {**(prior or {}), 'deep_page': deep_page,
                      'last_cycle': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
-            if pages:
+            if pages or recovery:
                 value['continuation'] = {'pages': pages, 'items': items}
+                if recovery:
+                    value['continuation']['recovery'] = sorted(recovery)
                 counts['continued'] = True
             else:
                 value.pop('continuation', None)
