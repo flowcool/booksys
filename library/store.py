@@ -247,7 +247,7 @@ class Store:
 
     def _media(self, record: dict[str, Any], cover: str | None) -> dict[str, Any]:
         if cover is not None:
-            if len(cover) != 64 or any(c not in '0123456789abcdef' for c in cover):
+            if not isinstance(cover, str) or len(cover) != 64 or any(c not in '0123456789abcdef' for c in cover):
                 raise LibraryError('Invalid attachment reference')
             path = self.payloads / cover
             if path.is_symlink():
@@ -498,11 +498,15 @@ class Store:
             db.execute('SET CONSTRAINTS ALL IMMEDIATE')
             state = empty()
             covers: list[str] = []
-            for kind in TABLES:
-                for ident, record, cover in self._rows(db, kind, 'ORDER BY a.id', cold=False):
-                    state[kind][ident] = record
-                    if cover is not None:
-                        covers.append(cover)
+            for ident, record, cover in self._rows(db, 'assets', 'ORDER BY a.id', cold=False):
+                state['assets'][ident] = record
+                if cover is not None:
+                    covers.append(cover)
+            for ident, payload in db.execute('SELECT id,payload FROM origins ORDER BY id'):
+                envelope = decode(payload)
+                state['origins'][ident] = envelope['record']
+                if 'cover' in envelope:
+                    covers.append(envelope['cover'])
             parents = dict(db.execute('SELECT source,target FROM origin_parent'))
         for cover in covers:
             self._media({}, cover)
