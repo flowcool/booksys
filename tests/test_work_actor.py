@@ -84,7 +84,7 @@ class WorkActorTests(unittest.TestCase):
         awaiting_admission = '5' * 64
         old_signature = 'a' * 64
         for key in (already_admitted, awaiting_admission):
-            self.copies_asset(state, key)
+            self.copies_asset(state, key, validated_origin=key == already_admitted)
             current = projection(state, key)
             state['assets'][key]['admission'] = {
                 'operation': '1' * 32, 'status': current['status'], 'target': current['target'],
@@ -103,7 +103,9 @@ class WorkActorTests(unittest.TestCase):
                     claim = self.work.claim('copies', 'previous-worker', now=T0)
                     assert claim is not None
                     self.work.retry(claim, 'interrupted', timedelta(0), now=T0)
-                    self.assertEqual(actor.step(now=T0), outcome)
+                    # An interrupted claim can exceed the normal retry limit.
+                    with patch.dict(actor.work.max_attempts, copies=1):
+                        self.assertEqual(actor.step(now=T0), outcome)
                     self.assertEqual(self.state('copies', key), expected)
             receipt.assert_not_called()
         execute.assert_not_called()

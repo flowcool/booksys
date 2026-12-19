@@ -141,7 +141,7 @@ class WorkActor:
                 settled = self._reconcile(item, task, now=self._now(now))
                 if settled != 'absent':
                     return settled
-            if item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
+            if reason != 'inputs_changed' and item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
                 raise LibraryError('Attempts exhausted after claim expiry')
             if reason is None:
                 reason = self.ready(task, self._now(now))

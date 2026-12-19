@@ -123,7 +123,7 @@ class StageRuntime:
     def ready(self, task: Task, stamp: datetime) -> str:
         from booksys_core.errors import CollectionError
         closed = self.queue_gate(task.stage, stamp)
-        if closed:
+        if closed and task.stage != 'copies':
             return closed
         if task.stage == 'evidence':
             return ''
@@ -135,8 +135,18 @@ class StageRuntime:
             from library.content_screen import blocked
 
             if blocked(current, task.entity):
-                return ''  # Settle the exclusion without waiting for evidence, a provider, or a copy.
-            if not eligible_asset(current['assets'][task.entity]):
+                return closed  # Settle the exclusion without a provider or a copy.
+            asset = current['assets'][task.entity]
+            if task.stage == 'copies':
+                from library.admission import current_projection
+                from library.reader_selection import copies_signature
+
+                signature = current_projection(current, task.entity, self.catalog.directory)['signature']
+                if signature != task.input_revision:
+                    return 'superseded' if copies_signature(asset) == signature else 'inputs_changed'
+                if closed:
+                    return closed
+            if not eligible_asset(asset):
                 return 'domain_prerequisites'
             from library.webtoons import webtoon_origins
             webtoon = bool(webtoon_origins(current, task.entity))
@@ -155,14 +165,7 @@ class StageRuntime:
                 if not any(current['origins'][oid].get('availability') == 'validated' and
                            current['origins'][oid].get('sha256') == task.entity for oid in current['assets'][task.entity]['origins']):
                     return 'intake_pending'
-                asset = current['assets'][task.entity]
                 if webtoon and (asset.get('stage_metadata', {}).get('evidence') != evidence_version(asset)
                                 or asset.get('work_result', {}).get('collection') != 'webtoon'):
                     return 'inputs_changed'
-                from library.admission import current_projection
-                from library.reader_selection import copies_signature
-
-                signature = current_projection(current, task.entity, self.catalog.directory)['signature']
-                if signature != task.input_revision:
-                    return 'superseded' if copies_signature(asset) == signature else 'inputs_changed'
         return self.native.ready(task, now=stamp) if task.stage not in ('metadata', 'copies') else ''
