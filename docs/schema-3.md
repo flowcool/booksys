@@ -13,7 +13,7 @@ their existing versions.
 | payload.cover | assets.cover references attachments.digest. Keep the attachment bytes. |
 | payload.record.format, size, pages, contested, reader_policy, original_suffix, disposition, disposition_reason, edition, source | Same names on assets. |
 | payload.record.status | assets.technical_status |
-| payload.record.work_result.status | assets.work_result_status. Keep the rest in asset_decision.work_result. |
+| payload.record.work_result.status | assets.work_result_status. Store identification_method in asset_decision.identification_method. Keep the rest in asset_decision.work_result. |
 | identity_status, reader_identity | Recompute from contested and work_result. Use the same projection of work identity. |
 | payload.record.source_attempts, bdnex, discovery_hint, discovery, identity_result, overrides, assertions, identity, resolution, series_requeue_method | asset_decision.details under the original keys. The reader uses identity.edition if the asset edition is empty. |
 | payload.record.origins | asset_origin(source, position, target). Check the old link membership before loading the original list order. |

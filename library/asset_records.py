@@ -38,7 +38,7 @@ def schema(db: DeadlineConnection) -> None:
     db.execute('CREATE INDEX assets_selection ON assets(selection) WHERE selection IS NOT NULL')
     db.execute('CREATE INDEX assets_cover ON assets(cover) WHERE cover IS NOT NULL')
     for table, columns in (
-        ('asset_decision', 'work_result TEXT, details TEXT NOT NULL'),
+        ('asset_decision', 'work_result TEXT, identification_method TEXT, details TEXT NOT NULL'),
         ('asset_proof', 'details TEXT NOT NULL,page_manifest TEXT COLLATE "C" REFERENCES page_manifests(digest)'),
         ('asset_evidence', 'details TEXT NOT NULL'),
         ('asset_retained', 'details TEXT NOT NULL'),
@@ -102,13 +102,16 @@ def write(db: DeadlineConnection, asset: str, revision: int, record: dict[str, A
     put(db, 'assets', 'id,revision,' + ','.join(ASSET_COLUMNS)
         + ',cover,selection,work_result_status,reader_identity,explicit_nulls', 'id',
         (asset, revision, *values, cover, selected, status, Jsonb(projection[0] if projection else {}), nulls))
-    retained_result = {name: item for name, item in result.items() if name != 'status'} if isinstance(result, dict) else result
+    identification_method = result.get('identification_method') if isinstance(result, dict) else None
+    if isinstance(result, dict):
+        retained_result = {name: item for name, item in result.items()
+                           if name not in ('status', 'identification_method') or item is None}
+    else:
+        retained_result = result
     decisions = {name: residual.pop(name) for name in DECISIONS if name in residual}
     if result is not None or decisions:
-        if isinstance(result, dict) and 'status' in result and status is None:
-            retained_result['status'] = None
-        put(db, 'asset_decision', 'asset,work_result,details', 'asset',
-            (asset, encode(retained_result) if result is not None else None, encode(decisions)))
+        put(db, 'asset_decision', 'asset,work_result,identification_method,details', 'asset',
+            (asset, encode(retained_result) if result is not None else None, identification_method, encode(decisions)))
     else:
         db.execute('DELETE FROM asset_decision WHERE asset=%s', (asset,))
     pages = copy_records.retain_pages(db, residual)
@@ -192,7 +195,7 @@ def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, co
         """ if admission_proof else ''
     result = []
     for row in db.execute(f"""
-        SELECT a.id,a.cover,a.explicit_nulls,{columns},a.work_result_status,d.work_result,
+        SELECT a.id,a.cover,a.explicit_nulls,{columns},a.work_result_status,d.work_result,d.identification_method,
             d.details,e.details,r.details,m.evidence,m.evaluation,m.outcome,m.method,m.evaluated_at,m.next_at,
             m.details,o.id,o.target,o.signature,o.status,{selected},s.residual,
             ARRAY(SELECT target FROM asset_origin l WHERE l.source=a.id ORDER BY position),
@@ -214,7 +217,7 @@ def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, co
         for name in COLUMNS:
             if record[name] is None and name not in nulls:
                 del record[name]
-        (status, work, decisions, evidence, retained, metadata_evidence, evaluation, outcome, method,
+        (status, work, identification_method, decisions, evidence, retained, metadata_evidence, evaluation, outcome, method,
          at, next_at, metadata, operation, target, signature, admission_status,
          *selection_fields, origins, destinations, source, pages, transformation, output_pages,
          manifest) = fields[len(COLUMNS):]
@@ -227,6 +230,9 @@ def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, co
             record['work_result'] = decode(work)
             if status is not None:
                 record['work_result']['status'] = status
+            if identification_method is not None:
+                record['work_result']['identification_method'] = identification_method
+            if status is not None or identification_method is not None:
                 record['work_result'] = dict(sorted(record['work_result'].items()))
         if metadata is not None:
             stage = decode(metadata)

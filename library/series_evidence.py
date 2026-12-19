@@ -343,8 +343,8 @@ def requeue_series(catalog: Catalog, method: str, *, apply_changes: bool) -> dic
         raise LibraryError('Invalid series identification method')
     with catalog.backend()._database.connection() as db:
         ids = [row[0] for row in db.execute(
-            "SELECT id FROM assets WHERE work_result_status=%s AND "
-            "payload::jsonb #>> '{record,work_result,identification_method}'=%s ORDER BY id",
+            "SELECT a.id FROM assets a JOIN asset_decision d ON d.asset=a.id "
+            "WHERE a.work_result_status=%s AND d.identification_method=%s ORDER BY a.id",
             (STATUS, method))]
     if not apply_changes:
         return {'method': method, 'matching_assets': ids}
