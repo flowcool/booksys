@@ -1,5 +1,6 @@
 """Strict technical events and bounded, nonblocking JSONL emission."""
 from __future__ import annotations
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
@@ -8,10 +9,8 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import os
-import queue
 import re
 import threading
-import time
 from typing import Any
 import uuid
 
@@ -290,12 +289,12 @@ class Emitter:
     def __init__(self, fd: int = 2):
         self.fd = os.dup(fd)
         os.set_blocking(self.fd, False)
-        self.queue: queue.Queue[bytes] = queue.Queue(maxsize=256)
+        self.queue: deque[bytes] = deque(maxlen=256)
+        self.ready = threading.Condition()
         self.dropped = 0
         self.rejected = 0
         self.closed = False
         self.reported_loss = (0, 0)
-        self.stop = threading.Event()
         self.thread = threading.Thread(target=self._drain, daemon=True, name='diagnostic-emitter')
         self.thread.start()
 
@@ -305,45 +304,49 @@ class Emitter:
         except (ValueError, TypeError, OverflowError):
             self.rejected += 1
             return False
-        if self.closed:
-            self.dropped += 1
-            return False
-        try:
-            self.queue.put_nowait(record)
+        with self.ready:
+            if self.closed or len(self.queue) == self.queue.maxlen:
+                self.dropped += 1
+                return False
+            self.queue.append(record)
+            self.ready.notify()
             return True
-        except queue.Full:
-            self.dropped += 1
-            return False
 
     def degradation(self) -> dict[str, int]:
-        return {'dropped_count': self.dropped, 'rejected_count': self.rejected, 'queued_count': self.queue.qsize()}
+        return {'dropped_count': self.dropped, 'rejected_count': self.rejected, 'queued_count': len(self.queue)}
 
     def _drain(self) -> None:
-        while not self.stop.is_set() or not self.queue.empty():
-            deadline = time.monotonic() + 0.1
-            while time.monotonic() < deadline:
-                try:
-                    record = self.queue.get_nowait()
-                except queue.Empty:
+        while True:
+            with self.ready:
+                self.ready.wait_for(lambda: self.closed or bool(self.queue))
+                if not self.queue:
                     break
-                try:
-                    loss = (self.dropped, self.rejected)
-                    if loss != self.reported_loss:
-                        notice = json.dumps(event(service='library', stage='diagnostics', code='recovered',
-                            reason='diagnostic_unavailable', dropped_count=loss[0], rejected_count=loss[1]),
-                            separators=(',', ':')).encode()+b'\n'
-                        if os.write(self.fd, notice) == len(notice):
-                            self.reported_loss = loss
-                    if os.write(self.fd, record) != len(record):
-                        self.dropped += 1
-                except OSError:
+                record = self.queue.popleft()
+            # Keep sink writes outside the condition so emit and close never
+            # wait for the sink, even when it cannot accept another record.
+            try:
+                loss = (self.dropped, self.rejected)
+                if loss != self.reported_loss:
+                    notice = json.dumps(event(service='library', stage='diagnostics', code='recovered',
+                        reason='diagnostic_unavailable', dropped_count=loss[0], rejected_count=loss[1]),
+                        separators=(',', ':')).encode()+b'\n'
+                    if os.write(self.fd, notice) == len(notice):
+                        self.reported_loss = loss
+                if os.write(self.fd, record) != len(record):
                     self.dropped += 1
-            self.stop.wait(0.01)
+            except OSError:
+                self.dropped += 1
         os.close(self.fd)
 
     def close(self) -> None:
-        self.closed = True
-        self.stop.set()
+        # A forked child has no writer thread and may inherit a locked
+        # condition. Its atexit callback must not wait on that condition.
+        if not self.thread.is_alive():
+            self.closed = True
+            return
+        with self.ready:
+            self.closed = True
+            self.ready.notify()
         self.thread.join(0.1)
 
 
