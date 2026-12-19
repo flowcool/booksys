@@ -179,20 +179,6 @@ class DiagnosticBoundaryTests(unittest.TestCase):
         self.assertEqual([row['http_status'] for row in events], [503, 502])
         self.assertEqual(events[-1]['repeat_count'], 1)
 
-    def test_fiche_failure_uses_typed_reason_without_replaying_source_text(self):
-        from library.native_stages import NativeStages
-        source = 'synthetic-source'
-        catalog = SimpleNamespace(backend=lambda: SimpleNamespace(_database=None))
-        stages = NativeStages(catalog, Path('.'), Path('.'), Path('.'), browser=None, client=None)
-        task = SimpleNamespace(stage='collection', entity='fiche-fixture', source='')
-        with patch.object(stages, 'binding', return_value=(source, {}, {})), \
-             patch('booksys_core.collection.run_fiche_once', return_value=False), \
-             patch('library.native_stages.CollectorState') as state:
-            state.return_value.fiches.return_value = {'items': {source: {'status': 'retry', 'error': 'Permission denied'}}}
-            result = stages.execute(task, now=AT)
-        self.assertEqual(result.outcome, 'retry')
-        self.assertEqual(result.diagnostic, {'reason': 'fiche_incomplete', 'message': 'Fiche did not complete'})
-
     def test_provider_dns_failure_keeps_the_sanitized_underlying_cause(self):
         import socket
         from urllib.error import URLError

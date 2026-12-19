@@ -121,7 +121,6 @@ Vérifier aussi la fraîcheur des observations, les motifs d'attente et les erre
 | État technique local | PostgreSQL, configuration d'autorité, fichiers de travail et preuves. |
 | Réception sur NAS | Originaux écrits par pyLoad et montés en lecture seule dans l'application. |
 | Bibliothèque sur NAS | Copies CBZ gérées par Booksys. |
-| Répertoires de fiches et couvertures | Fichiers générés, séparés des originaux reçus. |
 | Pièces et entrées de lots | Fichiers conservés pour le traitement et la traçabilité. |
 
 Les variables `BOOKSYS_LOCAL_ROOT`, `BOOKSYS_COLLECTOR_ROOT`,
@@ -165,7 +164,7 @@ uv sync --locked --extra dev
 uv run --no-sync python booksys.py --help
 uv run --no-sync python -m library.cli --help
 uv run --no-sync python -m unittest discover -s tests -v
-uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
+uv run --no-sync mypy booksys.py pipeline.py library booksys_core ops/image_validation.py
 ```
 
 La suite complète exige une base PostgreSQL 18.6 jetable, les outils natifs

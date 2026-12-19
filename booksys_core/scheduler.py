@@ -86,16 +86,16 @@ class Schedule:
         if recovery is not None:
             self.record['cleanup_recovery'] = recovery
 
-    def before(self, ref: str, *, timestamp: float, reconstruction_calls: int = 0) -> None:
+    def before(self, ref: str, *, timestamp: float) -> None:
         record = self.record
         if record['review_block'] or timestamp < self.next_due:
             raise Deferred(record)
         if record['request_ref']:
             wanted = hashlib.sha256(ref.encode()).hexdigest()
-            if wanted != record['request_ref'] or reconstruction_calls + 1 > 2 - record['busy_used']:
+            if wanted != record['request_ref'] or record['busy_used'] >= 2:
                 self._defer_episode(timestamp)
                 raise Deferred(self.record)
-            record['busy_used'] += reconstruction_calls + 1
+            record['busy_used'] += 1
         elif timestamp >= max(seconds(record['budget_renews_at']), self.next_due):
             self._renew(timestamp)
         self.record['state'] = 'working'
@@ -214,15 +214,15 @@ class ScheduledCalls:
             emit(service='collector', stage='byparr', code='recovered')
             return True
 
-    def call(self, ref: str, operation: Callable[[], Any], *, reconstruction_calls: int = 0) -> Any:
+    def call(self, ref: str, operation: Callable[[], Any]) -> Any:
         from booksys_core.network_admission import lane
         with lane(self.directory / 'browser-session.lock'):
-            return self._call(ref, operation, reconstruction_calls=reconstruction_calls)
+            return self._call(ref, operation)
 
-    def _call(self, ref: str, operation: Callable[[], Any], *, reconstruction_calls: int = 0) -> Any:
+    def _call(self, ref: str, operation: Callable[[], Any]) -> Any:
         value, schedule = self._load()
         try:
-            schedule.before(ref, timestamp=self.clock(), reconstruction_calls=reconstruction_calls)
+            schedule.before(ref, timestamp=self.clock())
         except Deferred:
             self._save(value, schedule)
             raise
@@ -261,19 +261,4 @@ class ScheduledCalls:
                 return result
             return self.fetch(url)
         result: str = self.call(url, invoke)
-        return result
-
-    def cover(self, url: str, source: str) -> tuple[bytes, str]:
-        fetch_cover = getattr(self.fetch, 'cover', None)
-        if fetch_cover is None:
-            raise CollectionError('Cover adapter unavailable')
-        needs_session = getattr(self.fetch, 'cover_needs_session', lambda _: False)(source)
-        def operation() -> tuple[bytes, str]:
-            if needs_session:
-                # The allowance for reconstruction and resumed cover was saved
-                # together before either call. Do not nest schedule acquisitions.
-                self.fetch(source)
-            result: tuple[bytes, str] = fetch_cover(url, source)
-            return result
-        result: tuple[bytes, str] = self.call(url, operation, reconstruction_calls=int(needs_session))
         return result

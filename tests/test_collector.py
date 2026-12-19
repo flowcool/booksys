@@ -425,13 +425,14 @@ class CollectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.dict(os.environ, BOOKSYS_NATIVE_DOWNLOAD_HOSTS='files.example',
                            BOOKSYS_RECOVER_CAPTURED=' '.join(map(digest, (older, missing_page, unrelated, refused)))), \
-                patch('booksys_core.collection.ScheduledCalls'), \
+                patch('booksys_core.collection.ScheduledCalls') as scheduled, \
                 patch('booksys_core.collection.catalogue', side_effect=CollectionError('Catalogue unavailable')) as pages, \
                 patch('booksys_core.collection.CRAWL_PAGES', 1), \
                 patch.object(client, '_call', side_effect=native):
+            scheduled.return_value.return_value = (
+                '<h1>Book</h1><div itemprop="mainEntity"><p itemprop="abstract">Retained page</p></div>')
             directory = Path(folder)
             create_store(self, directory, empty())
-            client.downloads = directory
             state = CollectorState(directory)
             state.category(category, {'deep_page': 6, 'last_cycle': '2026-01-02T00:00:00+00:00',
                                       'continuation': {'pages': [1], 'items': [refused, current], 'recovery': [missing_page]}})
@@ -483,9 +484,9 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(refusal['reason'], 'submission_refused')
             self.assertEqual(refusal['at'], '2026-01-01T00:00:00+00:00')
             self.assertIn('No complete captured set', refusal['message'])
-            self.assertNotIn(missing_page, journal['submissions'])
-            self.assertIn('Source page is missing', journal['pending_submissions'][missing_page]['refusal']['message'])
-            self.assertEqual(len(packages), 1)
+            self.assertEqual(journal['submissions'][missing_page]['status'], 'queued')
+            self.assertEqual(state.captured()['items'][missing_page]['page']['description'], 'Retained page')
+            self.assertEqual(len(packages), 2)
 
             pages.side_effect = None
             pages.return_value = ([current], None)
@@ -495,7 +496,7 @@ class CollectorTests(unittest.TestCase):
             journal = state.monitor()
             self.assertEqual(journal['submissions'][refused]['status'], 'queued')
             self.assertNotIn(refused, journal.get('pending_submissions', {}))
-            self.assertEqual(len(packages), 2)
+            self.assertEqual(len(packages), 3)
 
     def test_run_once_continues_after_package_folder_name_too_long(self):
         from booksys_core.collection import run_once

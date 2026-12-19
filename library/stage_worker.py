@@ -91,8 +91,6 @@ def main() -> None:
     runtime = StageRuntime(args.root, args.reception, args.collector,
         providers=Providers(args.root/'state/library-provider-cache'),
         client=Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key']), browser=Byparr(args.byparr))
-    runtime.client.downloads = Path(os.environ.get('BOOKSYS_FICHE_ROOT', str(args.reception)))
-    runtime.client.fetch_image = runtime.native.browser.cover
     stop = threading.Event()
     def request_stop(*_: object) -> None:
         stop.set()  # Finish the current synchronous effect before releasing ownership.

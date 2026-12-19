@@ -102,7 +102,7 @@ jobs:
         run: uv run --no-sync python -m ops.ci_offline_tests "$SHARD"
       - name: Run existing type checks
         if: matrix.shard == 1
-        run: uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
+        run: uv run --no-sync mypy booksys.py pipeline.py library booksys_core ops/image_validation.py
   worker-image:
     # Both syntaxes bind reusable workflows to this commit. actionlint 1.7.12
     # does not yet accept the newer $/ spelling.
