@@ -14,10 +14,12 @@ from unittest.mock import Mock, patch
 
 from library.admission import projection
 from library.catalog import Catalog
+from library.operational_state import CopyOperations
 from library.primitives import digest
 from library.stage_model import METHODS
 from library.stage_runtime import StageRuntime
 from library.work_actor import WorkActor
+from tests.copy_fixture import admission, copy_operation
 
 T0 = datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -83,14 +85,15 @@ class WorkActorTests(unittest.TestCase):
         already_admitted = '4' * 64
         awaiting_admission = '5' * 64
         old_signature = 'a' * 64
+        operations = CopyOperations(self.store._database, 'admission')
         for key in (already_admitted, awaiting_admission):
             self.copies_asset(state, key, validated_origin=key == already_admitted)
             current = projection(state, key)
-            state['assets'][key]['admission'] = {
-                'operation': '1' * 32, 'status': current['status'], 'target': current['target'],
-                'signature': current['signature'] if key == already_admitted else 'b' * 64,
-                'manifest': {'book.cbz': 'c' * 64, 'fiche.md': 'd' * 64},
-            }
+            operation = copy_operation(key, key[:32], status=current['status'], phase='committed',
+                                       target=current['target'],
+                                       signature=current['signature'] if key == already_admitted else 'b' * 64)
+            operations.phase(operation)
+            state['assets'][key]['admission'] = admission(operation)
         catalog.save(state, expected=state['revision'])
         execute = Mock(side_effect=AssertionError('Stale task reached the copy writer'))
         actor = self.copies_actor(execute)

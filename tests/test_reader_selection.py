@@ -17,6 +17,7 @@ from booksys_core.errors import ResultInputsChanged
 from library.admission import AdmissionPublisher, settle_pending_classified
 from library.business_stages import BusinessStages
 from library.cli import main, parser, run
+from library.codec import value_digest
 from library.existing_reader_copies import ExistingReaderCopies
 from library.intake import receive
 from library.metadata import Providers
@@ -760,8 +761,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / previous['target']), previous['manifest'])
 
     def test_published_rollback_refuses_changed_ownership_or_unsafe_paths(self):
-        for damage, reason in (('owner', 'Admission differs from its committed operation'),
-                               ('missing', 'Previous admission target is missing'),
+        for damage, reason in (('missing', 'Previous admission target is missing'),
                                ('drifted', 'Previous admission target failed verification'),
                                ('collision', 'Unadmitted recovery target already exists')):
             with self.subTest(damage=damage):
@@ -772,11 +772,11 @@ class ReaderSelectionTests(unittest.TestCase):
                 old_target = publisher.root / previous['target']
                 old_recovery = publisher.recovery / 'outside-this-journal'
                 retained = publisher.recovery / (stranded['id'] + '-unadmitted')
-                if damage == 'owner':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['operation'] = 'a' * 32
+                state = store.working_set('admit', {'assets': [first]})
+                state['assets'][first]['admission']['operation'] = 'a' * 32
+                with self.assertRaisesRegex(LibraryError, 'Admission differs from its committed operation'):
                     store.save(state, expected=state['revision'])
-                elif damage == 'missing':
+                if damage == 'missing':
                     old_target.rename(old_recovery)
                 elif damage == 'drifted':
                     (old_target / 'fiche.md').write_text('changed')
@@ -1018,9 +1018,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.identify(store, second, work, ref_b, 'e2' if edition else None)
                 publisher.publish_asset(first)
                 if reason == 'pages_unavailable':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['transformation'].pop('page_manifest')
-                    store.save(state, expected=state['revision'])
+                    # A copy from before page proofs: neither the operation nor the admission has one.
+                    admission = store.get('assets', first)['admission']
+                    admission['transformation'].pop('page_manifest')
+                    with store.backend()._database.connection(write=True) as db:
+                        db.execute('UPDATE copy_proof SET page_manifest=NULL WHERE operation=%s', (admission['operation'],))
+                        db.execute('UPDATE copy_operations SET proof_digest=%s WHERE id=%s',
+                                   (value_digest(admission['transformation']), admission['operation']))
                 published = publisher.publish_asset(second)
                 self.assertTrue((publisher.root / published['target'] / 'book.cbz').is_file())
                 entry = store.get('assets', second)
