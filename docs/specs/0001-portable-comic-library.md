@@ -93,7 +93,7 @@ progress to migrate. This is a one-time operator action.
   an interrupted move using the same manifest. A rollback must also refuse
   changed bytes and occupied paths.
 - Keep automatic private retirement bound to its original publication receipt,
-  private admission and reconstruction proof. A change to an effective path
+  private admission and retirement proof. A change to an effective path
   does not alter that proof or cause retries, a new retirement or a recheck of
   reader-facing bytes.
 
@@ -115,12 +115,20 @@ retires the private CBZ. It keeps the admission record, file hashes, fiche
 and original. A durable queue follows the finished publication journal.
 A restart recovers an obligation from that journal. Qualification binds the
 published hash and the current private hash independently for the same asset.
-Booksys reconstructs the exact private CBZ from the retained original and
-admitted ComicInfo bytes. It writes the retirement receipt and seal before
-removing the private bytes. If proof fails, it keeps the bytes and leaves
-the publication outcome intact. A retired admission stays historic while
-catalogue metadata improves. Booksys keeps the reconstruction inputs and
-does not inspect the reader-facing file.
+Before the first automatic reclaim, Booksys can use a public CBZ with the
+same hash as the private CBZ. It locks the library and the reading copy.
+It checks the original, the admitted ComicInfo and the current admission.
+It requires one complete reading reservation and a clear public path.
+It reads the public CBZ and checks its hash. If a check fails, it keeps
+the private bytes. It checks the files and the current admission again
+before it moves and removes the private CBZ.
+
+For other reclaims, Booksys reconstructs the exact private CBZ from the
+original and admitted ComicInfo. This rule also applies after an interrupted
+reclaim. Booksys writes the receipt and seal before it removes the private
+bytes. The receipt records when Booksys used the public CBZ as proof.
+Booksys keeps the original and the reconstruction inputs. The retired
+admission stays in the catalogue history.
 
 Bundle source sets and total expanded contents each have a 10 GB ceiling
 (10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes

@@ -377,7 +377,6 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                             and previous.get('path') == origin['path']
                             and known.get('status') == 'validated' and known.get('size') == stamp[2]
                             and known.get('format') == path.suffix.lower().lstrip('.')
-                            and sha256(path) == previous['sha256']
                             and sha256(path) == previous['sha256'] and list(fingerprint(path)) == stamp):
                         state['origins'][oid] = {**previous, **size_fields, 'fingerprint': stamp,
                             'availability': 'validated', 'reason': '',
@@ -410,7 +409,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                             state['origins'][oid] = {**previous, **size_fields, 'observed_at': origin['observed_at'],
                                 'transfer_status': 0, 'transfer_error': bool(item.get('error')), 'decoder_readiness': readiness}
                             continue
-                        result = inspect_file(path, stable_seconds=stable_seconds, barcode=True)
+                        result = inspect_file(path, stable_seconds=stable_seconds, barcode=True, managed_intake=True)
                         if result.get('reason') == 'Stage enclosing deadline exceeded':
                             raise RuntimeError(result['reason'])
                         use_bundle = result['status'] == 'bundle' or (
