@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from library import stage_worker
-from library.reading import ReadingPilot
+from library.primitives import LibraryError
+from library.reading_continuous import ReadingContinuous
 from library.reading_continuous import ReadingContinuous
 
 
@@ -18,12 +19,13 @@ class ReadingCadenceTests(unittest.TestCase):
         stop = threading.Event()
         calls: list[tuple[str, int]] = []
         steps = iter((('done', 3), ('retry', 3), ('defer', 0), ('idle', 0)))
-        ticks = iter((1, 29, 1))
+        retirement_steps = iter(('done', 'done', 'idle', LibraryError('failed'), 'defer'))
+        ticks = iter((1, 1, 28, 1, 1, 1, 29, 1))
 
         def reading_step() -> str:
             nonlocal now
             calls.append(('reading', now))
-            outcome, duration = next(steps)
+            outcome, duration = next(steps, ('idle', 0))
             now += duration
             return outcome
 
@@ -31,7 +33,19 @@ class ReadingCadenceTests(unittest.TestCase):
             calls.append(('copies', now))
             return 'idle'
 
-        def wait(_: float) -> None:
+        def retire_step(*, discover: bool, claim: bool) -> str:
+            if discover:
+                calls.append(('retirement discovery', now))
+            if not claim:
+                return 'idle'
+            calls.append(('retirement claim', now))
+            outcome = next(retirement_steps)
+            if isinstance(outcome, LibraryError):
+                raise outcome
+            return outcome
+
+        def wait(seconds: float) -> None:
+            self.assertEqual(seconds, 1)
             nonlocal now
             delay = next(ticks, None)
             if delay is None:
@@ -42,7 +56,7 @@ class ReadingCadenceTests(unittest.TestCase):
         worker_stop = Mock(spec=threading.Event, is_set=stop.is_set, set=stop.set, wait=wait)
         reading = Mock(spec=ReadingContinuous)
         reading.step.side_effect = reading_step
-        reading.retire_step.side_effect = lambda: calls.append(('retirement', now))
+        reading.retire_step.side_effect = retire_step
         runtime = Mock()
         runtime.actor.return_value = Mock(queue='copies', step=copies_step)
         with TemporaryDirectory() as directory:
@@ -64,8 +78,12 @@ class ReadingCadenceTests(unittest.TestCase):
                 stage_worker.main()
 
         self.assertEqual(calls, [
-            ('reading', 100), ('reading', 103), ('copies', 106), ('retirement', 106),
-            ('reading', 107), ('copies', 136), ('retirement', 136), ('reading', 137),
+            ('reading', 100), ('reading', 103), ('copies', 106),
+            ('retirement discovery', 106), ('retirement claim', 106),
+            ('reading', 107), ('retirement claim', 107), ('retirement claim', 108),
+            ('copies', 136), ('retirement discovery', 136), ('reading', 137),
+            ('retirement claim', 138),
+            ('reading', 168), ('copies', 168), ('retirement discovery', 168), ('retirement claim', 168),
         ])
         reading.close.assert_called_once_with()
 
@@ -120,7 +138,7 @@ class ReadingCadenceTests(unittest.TestCase):
         self.assertEqual([c for c in calls if c[0] == 'reading'], [('reading', t, 'done') for t in range(100, 105)])
         self.assertEqual([c[2] for c in calls if c[0] == 'copies'], ['intake_pending', 'done', 'retry', 'done', 'done'])
 
-    def test_allowlist_pilot_keeps_one_entry_per_poll(self) -> None:
+    def test_idle_reading_retries_at_the_regular_poll_interval(self) -> None:
         now = 100
         stop = threading.Event()
         calls: list[tuple[str, int]] = []
@@ -130,7 +148,7 @@ class ReadingCadenceTests(unittest.TestCase):
             nonlocal now
             calls.append(('reading', now))
             now += 1
-            return 'a' * 64
+            return 'idle'
 
         def copies_step(**_: object) -> str:
             calls.append(('copies', now))
@@ -145,7 +163,7 @@ class ReadingCadenceTests(unittest.TestCase):
                 now += delay
 
         worker_stop = Mock(spec=threading.Event, is_set=stop.is_set, set=stop.set, wait=wait)
-        reading = Mock(spec=ReadingPilot)
+        reading = Mock(spec=ReadingContinuous)
         reading.step.side_effect = reading_step
         runtime = Mock()
         runtime.actor.return_value = Mock(queue='copies', step=copies_step)

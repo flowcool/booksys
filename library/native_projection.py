@@ -11,10 +11,9 @@ from library.primitives import LibraryError, digest
 from library.stage_model import instant, METHODS
 
 
-def project(queue: str, value: dict[str, Any], *, auxiliary: dict[str, Any] | None = None) -> dict[str, Any]:
+def project(queue: str, value: dict[str, Any]) -> dict[str, Any]:
     items: dict[str, Any] = {}
     bindings: dict[str,Any]={}
-    auxiliary = auxiliary or {}
     if value.get('version') != 1 or not isinstance(value.get('submissions'), dict) or not isinstance(value.get('categories'), dict):
         raise LibraryError('Invalid native monitor')
     deadline = value.get('schedule', {}).get('not_before')
@@ -22,7 +21,6 @@ def project(queue: str, value: dict[str, Any], *, auxiliary: dict[str, Any] | No
         deadline_at = seconds(deadline) if deadline else 0
     except (CollectionError, ValueError) as exc:
         raise LibraryError('Invalid native schedule time') from exc
-    due = instant(datetime.fromtimestamp(deadline_at, timezone.utc))
     blocked = 'remote_review_block' if value.get('schedule', {}).get('review_block') else ''
     if queue == 'collection':
         for source, checkpoint in value['categories'].items():
@@ -36,16 +34,13 @@ def project(queue: str, value: dict[str, Any], *, auxiliary: dict[str, Any] | No
             revision = digest(checkpoint)
             bindings[key]={'kind':'category','identity':source,'original':digest(checkpoint)}
             items[key] = {'input_revision': revision, 'method': METHODS['collection'], 'due_at': instant(datetime.fromtimestamp(category_due, timezone.utc)), 'blocked': blocked}
-    for source, entry in value['submissions'].items():
-        if entry.get('status') != 'queued':
-            continue
-        fiche = auxiliary.get('items', {}).get(source, {}) if queue == 'collection' else {}
-        if fiche.get('status') == 'complete':
-            continue
-        key = ('fiche-' if queue == 'collection' else 'source-') + digest(source)
-        fiche_due = max(deadline_at, fiche.get('retry_after', 0))
-        bindings[key]={'kind':'fiche' if queue=='collection' else 'submission','identity':source}
-        items[key] = {'input_revision': digest(entry), 'method': METHODS[queue],
-                      'due_at': instant(datetime.fromtimestamp(fiche_due, timezone.utc)) if queue == 'collection' else None, 'blocked': blocked if queue == 'collection' else ''}
+    else:
+        for source, entry in value['submissions'].items():
+            if entry.get('status') != 'queued':
+                continue
+            key = 'source-' + digest(source)
+            bindings[key] = {'kind': 'submission', 'identity': source}
+            items[key] = {'input_revision': digest(entry), 'method': METHODS[queue],
+                          'due_at': None, 'blocked': ''}
     return {'items': items, '_native': {'bindings':bindings,'queue': queue, 'inputs': {key: row['input_revision'] for key, row in items.items()},
         'guards': {key: digest({'due': row.get('due_at'), 'blocked': row.get('blocked', '')}) for key, row in items.items()}}}

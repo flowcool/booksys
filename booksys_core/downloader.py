@@ -18,7 +18,6 @@ from urllib.error import HTTPError
 from booksys_core.errors import BrowserError, CollectionError, NativeRefusal
 from library.operational_state import CollectorState
 from booksys_core.network_admission import BudgetWait, RollingBudget, configured_budget, native_receipt
-from fiches import CoverError, ImageFetcher, write_fiche
 
 REFERENCES: ContextVar[list[dict[str, str]]] = ContextVar('downloader_references', default=[])
 REQUEST_GUARD: ContextVar[Callable[[], None]] = ContextVar('downloader_request_guard', default=lambda: None)
@@ -44,8 +43,6 @@ def _package_name(marker: str, title: str) -> str:
 
 class Pyload:
     admission: RollingBudget | None = None
-    downloads: Path | None = None
-    fetch_image: ImageFetcher | None = None
 
     def __init__(self, endpoint: str, key: str, *, admission: RollingBudget | None = None):
         parts = urlsplit(endpoint)
@@ -136,8 +133,6 @@ class Pyload:
         entry = submissions.get(source)
         if entry and entry["status"] == "queued":
             return int(entry["package_id"])
-        if self.downloads is not None and "page" not in record:
-            raise CollectionError("Source page is missing from captured fiche inputs")
         marker = "Booksys-" + hashlib.sha256(source.encode()).hexdigest()[:16]
         name = _package_name(marker, record["title"])
         from mirrors import host_sets, select_native_primary, select_primary
@@ -179,16 +174,6 @@ class Pyload:
             raise CollectionError(f"pyLoad link readback differs for {marker}; queue unchanged")
         from booksys_core.values import digest
         native_receipt(digest(package))
-        if self.downloads is not None:
-            try:
-                write_fiche(source, record, package, self.downloads, self.fetch_image)
-            except CoverError as exc:
-                if isinstance(exc, BrowserError):
-                    raise
-                from booksys_core.diagnostics import emit
-                from booksys_core.values import digest
-                emit(service='collector', stage='collection', code='waiting', reason='provider_unavailable',
-                     refs=[{'kind': 'source', 'id': digest(source)}])
         submissions[source] = {**submissions.get(source, {}), "operation_id": operation, "status": "moving", "name": name, "links": links,
                                "all_links": all_links, "primary_host": host, "primary_links": links, "package_id": package_id}
         CollectorState(path.parent).submission(source,journal['submissions'][source])

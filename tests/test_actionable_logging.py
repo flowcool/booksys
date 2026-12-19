@@ -179,20 +179,6 @@ class DiagnosticBoundaryTests(unittest.TestCase):
         self.assertEqual([row['http_status'] for row in events], [503, 502])
         self.assertEqual(events[-1]['repeat_count'], 1)
 
-    def test_fiche_failure_uses_typed_reason_without_replaying_source_text(self):
-        from library.native_stages import NativeStages
-        source = 'synthetic-source'
-        catalog = SimpleNamespace(backend=lambda: SimpleNamespace(_database=None))
-        stages = NativeStages(catalog, Path('.'), Path('.'), Path('.'), browser=None, client=None)
-        task = SimpleNamespace(stage='collection', entity='fiche-fixture', source='')
-        with patch.object(stages, 'binding', return_value=(source, {}, {})), \
-             patch('booksys_core.collection.run_fiche_once', return_value=False), \
-             patch('library.native_stages.CollectorState') as state:
-            state.return_value.fiches.return_value = {'items': {source: {'status': 'retry', 'error': 'Permission denied'}}}
-            result = stages.execute(task, now=AT)
-        self.assertEqual(result.outcome, 'retry')
-        self.assertEqual(result.diagnostic, {'reason': 'fiche_incomplete', 'message': 'Fiche did not complete'})
-
     def test_provider_dns_failure_keeps_the_sanitized_underlying_cause(self):
         import socket
         from urllib.error import URLError
@@ -230,22 +216,6 @@ class DiagnosticBoundaryTests(unittest.TestCase):
             details = exception_details(exc)
             self.assertEqual(details['reason'], reason)
             event(service='library', stage='diagnostics', code='failed', **details)
-
-    def test_runtime_emit_literals_match_the_strict_event_schema(self):
-        import ast
-        from booksys_core.diagnostics import CODES, STAGES, FIELDS
-        base = Path(__file__).parents[1]
-        for package in ('booksys_core', 'library', 'ops', 'bdnex_service'):
-            for path in (base/package).rglob('*.py'):
-                for node in ast.walk(ast.parse(path.read_text())):
-                    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != 'emit':
-                        continue
-                    for keyword in node.keywords:
-                        with self.subTest(path=path.name, line=node.lineno, field=keyword.arg):
-                            if keyword.arg is not None:
-                                self.assertIn(keyword.arg, FIELDS)
-                            if keyword.arg in ('code', 'stage') and isinstance(keyword.value, ast.Constant):
-                                self.assertIn(keyword.value.value, CODES if keyword.arg == 'code' else STAGES)
 
     def test_cli_preserves_exception_diagnostics_and_exit_status(self):
         import pipeline

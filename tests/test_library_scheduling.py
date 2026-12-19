@@ -69,10 +69,10 @@ class SchedulingTests(unittest.TestCase):
             self.assertEqual(method, 'move_package')
 
         client.call.side_effect = call
-        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
-                patch('retirement_history.read_history', return_value={'acquisitions': {}}):
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history:
             journal = Path(temp) / 'routing.yaml'
             saved = {'schema': 1, 'packages': {}}
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
             history.return_value.routing.side_effect = lambda: deepcopy(saved)
             history.return_value.route.side_effect = lambda pid, value: saved['packages'].update({pid: deepcopy(value)})
             with patch.dict('os.environ', BOOKSYS_NATIVE_DOWNLOAD_HOSTS='short.example,primary.example'):
@@ -103,6 +103,56 @@ class SchedulingTests(unittest.TestCase):
                 result = route_package(client, source, entry, record, {'origins': {}}, reception, journal, apply=True)
                 self.assertEqual(result['outcome'], 'unchanged')
                 self.assertEqual([call.args[0] for call in client.call.call_args_list].count('add_package'), 1)
+
+    def test_routing_reuses_the_initial_hash_and_checks_for_drift_after_parking(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from booksys_core.errors import CollectionError
+        from library.readers import sha256
+        from mirror_routing import route_package
+
+        source = 'https://fixture.bookys-ebooks.com/comics/example'
+        url = 'https://primary.example/one'
+        entry = {'package_id': 7, 'name': 'Booksys-fixture', 'primary_links': [url]}
+        package = {'pid': 7, 'name': entry['name'], 'folder': 'original', 'dest': 1,
+                   'links': [{'fid': 11, 'url': url, 'name': 'book.cbz', 'status': 0}]}
+        hashed = []
+
+        def observe_hash(path):
+            if package['dest'] == 1:
+                hashed.append(path)
+            return sha256(path)
+
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
+                patch('mirror_routing.sha256', side_effect=observe_hash):
+            root = Path(temp)
+            reception = root / 'in'
+            file = reception / 'original/book.cbz'
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b'old')
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
+            history.return_value.routing.return_value = {'schema': 1, 'packages': {}}
+            state = {'origins': {'o': {'source': source, 'pid': 7, 'fid': 11,
+                                       'availability': 'validated', 'sha256': sha256(file)}}}
+
+            def call(method, **params):
+                if method == 'get_package_data':
+                    return package
+                if method == 'move_package':
+                    package['dest'] = params['destination']
+                    file.write_bytes(b'different size')
+                    return None
+                if method == 'status_downloads':
+                    return []
+                self.fail(method)
+
+            client = Mock(admission=None, mutation=None)
+            client.call.side_effect = call
+            with self.assertRaisesRegex(CollectionError, 'Completed source changed during routing'):
+                route_package(client, source, entry, {}, state, reception, root / 'routing.yaml', apply=True)
+            self.assertEqual(hashed, [file])
+            self.assertEqual(history.return_value.route.call_args.args[1]['phase'], 'parked')
 
     def test_native_fallback_delay_recovers_a_stopped_package_without_writes(self):
         from pathlib import Path

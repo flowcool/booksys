@@ -15,7 +15,6 @@ Chaque étape dispose de son propre processus de traitement.
 
 | Service | Rôle |
 | --- | --- |
-| `controller` | Sert la page web et les commandes HTTP dans son propre processus. |
 | `discovery` | Détecte les travaux à créer et actualise les observations. |
 | `collection` | Collecte les pages et les liens de la source. |
 | `intake` | Examine les fichiers reçus et valide leur format. |
@@ -58,7 +57,6 @@ Préparer les éléments suivants avant le démarrage :
    Préserver la configuration pyLoad, ses comptes et les téléchargements originaux.
 4. Sélectionner le réseau externe existant avec `BOOKSYS_NETWORK`.
    Fournir le groupe de contrôle avec `BOOKSYS_CGROUP_PARENT`.
-   Définir les adresses et noms HTTP attendus.
 5. Activer les cinq étapes avec
    `BOOKSYS_WORK_STAGES=collection,intake,metadata,copies,routing`.
    Fournir les autres variables obligatoires indiquées dans le fichier Compose.
@@ -110,19 +108,7 @@ Vérifier les services et leurs journaux :
 
 ```bash
 docker compose --env-file .env -f compose.stack.yaml ps
-docker compose --env-file .env -f compose.stack.yaml logs --since 10m controller collection intake metadata copies routing
-```
-
-[`ops/health.py`](ops/health.py) affiche l'âge de l'observation pyLoad,
-les travaux par étape, les motifs d'attente, les conteneurs et les erreurs récentes.
-Il lit l'état sans le modifier.
-Ses chemins de laboratoire, son filtre de noms de conteneurs et son groupe
-de contrôle sont encore fixes. Les adapter à l'installation avant usage.
-Le script ne propose pas encore d'option pour les sélectionner.
-Dans une copie adaptée et avec l'environnement Python installé :
-
-```bash
-uv run --no-sync python ops/health.py
+docker compose --env-file .env -f compose.stack.yaml logs --since 10m discovery collection intake metadata copies routing
 ```
 
 Un processus actif ne prouve pas que les travaux progressent.
@@ -135,7 +121,6 @@ Vérifier aussi la fraîcheur des observations, les motifs d'attente et les erre
 | État technique local | PostgreSQL, configuration d'autorité, fichiers de travail et preuves. |
 | Réception sur NAS | Originaux écrits par pyLoad et montés en lecture seule dans l'application. |
 | Bibliothèque sur NAS | Copies CBZ gérées par Booksys. |
-| Répertoires de fiches et couvertures | Fichiers générés, séparés des originaux reçus. |
 | Pièces et entrées de lots | Fichiers conservés pour le traitement et la traçabilité. |
 
 Les variables `BOOKSYS_LOCAL_ROOT`, `BOOKSYS_COLLECTOR_ROOT`,
@@ -179,7 +164,7 @@ uv sync --locked --extra dev
 uv run --no-sync python booksys.py --help
 uv run --no-sync python -m library.cli --help
 uv run --no-sync python -m unittest discover -s tests -v
-uv run --no-sync mypy booksys.py pipeline.py fiches.py library booksys_core ops/image_validation.py
+uv run --no-sync mypy booksys.py pipeline.py library booksys_core ops/image_validation.py
 ```
 
 La suite complète exige une base PostgreSQL 18.6 jetable, les outils natifs

@@ -54,8 +54,9 @@ class WorkActor:
                  gate: Callable[[datetime], str] = lambda stamp: '',
                  clock: Callable[[], datetime] | None = None,
                  receipt: Callable[[Task], tuple[str, str] | StepResult] | None = None,
-                 claim: Callable[[datetime], Item | None] | None = None):
-        self.receipt, self.claim = receipt, claim
+                 claim: Callable[[datetime], Item | None] | None = None,
+                 after_done: Callable[[StepResult], None] | None = None):
+        self.receipt, self.claim, self.after_done = receipt, claim, after_done
         self.store, self.work, self.queue = store, work, queue
         self.execute, self.ready, self.gate, self.clock = execute, ready, gate, clock
         self.worker = queue
@@ -129,13 +130,21 @@ class WorkActor:
                                     and digest(retired.get('submission')) == item.input_rev):
                                 return 'done' if self.work.finish_in(db, item, 'superseded', now=self._now(now)) else 'idle'
             task = self._task_for(item)
-            if item.attempts > 1 and self.receipt is not None:
+            # A stale copy must settle or wait before any publication journal readback.
+            reason = self.ready(task, self._now(now)) if item.stage == 'copies' else None
+            if reason == 'superseded':
+                if self.work.done(item, detail='Current copy projection is already admitted', now=self._now(now)):
+                    self.report('completed', item=item, outcome='done')
+                    return 'done'
+                return 'idle'
+            if reason != 'inputs_changed' and item.attempts > 1 and self.receipt is not None:
                 settled = self._reconcile(item, task, now=self._now(now))
                 if settled != 'absent':
                     return settled
-            if item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
+            if reason != 'inputs_changed' and item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
                 raise LibraryError('Attempts exhausted after claim expiry')
-            reason = self.ready(task, self._now(now))
+            if reason is None:
+                reason = self.ready(task, self._now(now))
             if reason:
                 delay = timedelta(seconds=WAIT_BACKOFF.get(reason, 30))
                 stamp = self._now(now)
@@ -245,6 +254,8 @@ class WorkActor:
                 if outcome not in ('done', 'retry', 'defer'):
                     raise LibraryError('Unknown business step outcome')
                 self._commit(item, step, outcome, now)
+        if outcome == 'done' and self.after_done is not None:
+            self.after_done(step)
         self._report_result(item, outcome, diagnostic, duration_ms=int((time.monotonic() - started) * 1000))
         return outcome
 

@@ -1,17 +1,16 @@
-"""Local Byparr transport and trusted same-origin cover transport."""
+"""Local Byparr transport for Bookys pages."""
 from __future__ import annotations
 from http.cookies import CookieError, SimpleCookie
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import time
 import uuid
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 from booksys_core.errors import BrowserError, CollectionError
 from booksys_core.parsing import document, site_url
 from booksys_core.browser_outcomes import BrowserOutcome, Outcome, retry_after
@@ -150,51 +149,3 @@ class Byparr:
                                          else 'unknown_browser_failure', 'unknown')) from None
         finally:
             self.last_request = time.monotonic()
-
-    def cover_needs_session(self, source: str) -> bool:
-        return (urlsplit(str(self.session.get('url', ''))).netloc != urlsplit(source).netloc
-                or not self.session.get('userAgent'))
-
-    def cover(self, url: str, source: str) -> tuple[bytes, str]:
-        """Fetch only same-site Bookys covers using the solved browser identity."""
-        def validate(target: str) -> None:
-            site_url(target, source)
-            if (not re.fullmatch(r"www\d*\.bookys-ebooks\.com", urlsplit(target).hostname or "")
-                    or not urlsplit(target).path.startswith("/storage/items/")):
-                raise CollectionError("Cover must use Bookys item storage")
-        validate(url)
-        if urlsplit(str(self.session.get("url", ""))).netloc != urlsplit(source).netloc:
-            self(source)
-
-        class Redirect(HTTPRedirectHandler):
-            def redirect_request(self, req: Any, fp: Any, code: Any, msg: Any, headers: Any, newurl: str) -> Any:
-                validate(newurl)
-                return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-        host = urlsplit(source).hostname or ""
-        cookies = [c for c in (self.session.get("cookies") or [])
-                   if host == c["domain"].lstrip(".") or host.endswith("." + c["domain"].lstrip("."))]
-        if not self.session.get("userAgent"):
-            raise CollectionError("Browser returned no cover identity")
-        headers = {"User-Agent": self.session["userAgent"], "Referer": source,
-                   "Cookie": "; ".join(c["name"] + "=" + c["value"] for c in cookies)}
-        try:
-            with build_opener(Redirect()).open(Request(url, headers=headers), timeout=30) as response:
-                data = response.read(8 * 1024**2 + 1)
-                mime = response.headers.get_content_type()
-        except HTTPError as exc:
-            if exc.code == 429:
-                state, delay = retry_after(exc.headers.get('Retry-After'), received_at=time.time())
-                exc.close()
-                raise BrowserOutcome(Outcome('remote_rate_limited', 'remote', state, delay)) from None
-            if exc.code == 403:
-                self.session = {}  # Solve again on a later retry, not an endless stale-cookie loop.
-            raise
-        signatures = {"image/jpeg": (".jpg", data.startswith(b"\xff\xd8\xff")),
-                      "image/png": (".png", data.startswith(b"\x89PNG\r\n\x1a\n")),
-                      "image/gif": (".gif", data[:6] in {b"GIF87a", b"GIF89a"}),
-                      "image/webp": (".webp", data[:4] == b"RIFF" and data[8:12] == b"WEBP")}
-        extension, valid = signatures.get(mime, ("", False))
-        if not valid or len(data) > 8 * 1024**2:
-            raise CollectionError("Invalid or oversized cover image")
-        return data, extension

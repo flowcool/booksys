@@ -1,6 +1,7 @@
 """Bounded validation in a stage subprocess."""
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import Any
 
 from library.primitives import LibraryError
 from library.primitives import now
-from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS
+from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS, signature_format
 
 MAX_FILE = 2 * 1024 ** 3
 MAX_EXPANDED = 2 * 1024 ** 3
@@ -26,7 +27,8 @@ from library.reader_inputs import sha256 as sha256, fingerprint as fingerprint
 
 
 def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str | None = None,
-                 barcode: bool = False, publication: bool = False) -> dict[str, Any]:
+                 barcode: bool = False, publication: bool = False,
+                 managed_intake: bool = False) -> dict[str, Any]:
     try:
         path = path.absolute()
         if any(p.is_symlink() for p in (path, *path.parents)):
@@ -46,7 +48,11 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
         time.sleep(stable_seconds)
         if fingerprint(path) != first:
             raise LibraryError('Reception bytes are not stable')
-        asset_hash = sha256(path) if not generic_archive else None
+        intake_cbz = False
+        if managed_intake and barcode and suffix == '.cbz' and expected_sha256 is None and not publication:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as handle:
+                intake_cbz = signature_format(handle.read(8)) == '.cbz'
+        asset_hash = sha256(path) if not (generic_archive or intake_cbz) else None
         if expected_sha256 is not None and asset_hash is not None and asset_hash != expected_sha256:
             raise LibraryError('Telegram file SHA-256 differs from the receipt')
         from library.decode import run
@@ -58,17 +64,26 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
             raise LibraryError('Reader policy differs from controller')
         if outcome.get('status') == 'bundle':
             return outcome
-        if asset_hash is None and outcome.get('status') == 'rejected':
+        if generic_archive and outcome.get('status') == 'rejected':
             return outcome
+        input_hash = outcome.pop('input_sha256', None)
+        if intake_cbz:
+            if not isinstance(input_hash, str) or not re.fullmatch('[0-9a-f]{64}', input_hash):
+                raise LibraryError('Reader did not return the reception digest')
+            asset_hash = input_hash
         if asset_hash is None:
             asset_hash = sha256(path)
             if expected_sha256 is not None and asset_hash != expected_sha256:
                 raise LibraryError('Telegram file SHA-256 differs from the receipt')
-        if outcome.pop('input_sha256', None) != asset_hash:
+        if input_hash != asset_hash:
             raise LibraryError('Reader did not inspect the identified reception bytes')
         if barcode and outcome.get('status') == 'validated':
-            outcome['barcode'] = scan_barcodes(path, asset_hash, outcome)
-        if fingerprint(path) != first or sha256(path) != asset_hash:
+            evidence = scan_barcodes(path, asset_hash, outcome, intake_cbz=intake_cbz)
+            if evidence.get('status') == 'rejected':
+                raise LibraryError(evidence['reason'])
+            outcome['barcode'] = evidence
+        if (fingerprint(path) != first or sha256(path) != asset_hash
+                or intake_cbz and fingerprint(path) != first):
             raise LibraryError('Reception changed during validation')
         return {**outcome, 'sha256': asset_hash, 'size': first[2]}
     except (LibraryError, OSError, ValueError) as exc:
@@ -79,13 +94,18 @@ def inspect_file(path: Path, *, stable_seconds: float = 2, expected_sha256: str 
                 'reader_policy': None if str(exc) == 'Reader policy differs from controller' else READER_POLICY}
 
 
-def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any]) -> dict[str, Any]:
+def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any], *,
+                  intake_cbz: bool = False) -> dict[str, Any]:
     from library.decode import run
     from library.file_pages import BARCODE_METHOD
 
+    operation = 'intake_barcode_pages' if intake_cbz else 'barcode_pages'
+    manifest = asset.get('page_manifest', [])
+    if intake_cbz and (asset.get('format') != 'cbz' or not manifest or len(manifest) != asset.get('pages')):
+        raise LibraryError('Validated CBZ page manifest unavailable')
     try:
-        result = run('barcode_pages', path, {'format': asset['format'], 'pages': asset['pages'], 'asset_sha256': asset_hash,
-                                           'manifest': asset.get('page_manifest', [])})
+        result = run(operation, path, {'format': asset['format'], 'pages': asset['pages'], 'asset_sha256': asset_hash,
+                                      'manifest': manifest})
     except (LibraryError, OSError, ValueError):
         result = {'method': BARCODE_METHOD, 'codes': [], 'incomplete': True}
     return {**result, 'asset_sha256': asset_hash, 'scanned_at': now()}

@@ -7,11 +7,10 @@ Preserve original downloads and uncertain-effect journals.
 | Image | Role |
 | --- | --- |
 | `booksys-worker` | Collector pipeline |
-| `booksys-library` | Library CLI, HTTP controller and queue workers |
+| `booksys-library` | Library CLI and queue workers |
 | `booksys-byparr` | Retained browser-session adapter |
 
 `Dockerfile.stack` supplies the application image used by `compose.stack.yaml`.
-The controller serves HTTP in its own process.
 Collection, intake, metadata, copies and routing use work_items.
 PostgreSQL and the single retained pyLoad remain separate dependencies.
 `Dockerfile.pyload` adds the NAS guard to the downloader image. `Dockerfile.bdnex` adds the
@@ -52,62 +51,28 @@ During a rolling policy change, pause old intake workers before discovery
 uses the new policy. Check `work_items.state` for queue progress. Use the
 origin's `availability`, `reader_policy` and `reason` to confirm validation.
 
-## Optional reading pilot
+## Continuous reading publication
 
-The `copies` worker can publish an exact list of committed, classified CBZ
-files to a separate reader-facing root. It copies the validated CBZ bytes and
-retains the original admission. The worker checks one allowlist item per turn,
-with a 30-second delay between reading attempts. A reading failure leaves the
-regular copies queue active.
+The `copies` worker publishes committed, classified CBZ files to a separate
+reader-facing root. It retains the private admission and the publication receipt.
+A reading failure leaves the regular copies queue active.
 
-Set these variables on `copies` for the pilot:
+Set these variables on `copies`:
 
 - `BOOKSYS_READING_ROOT` selects an existing dedicated writable NFS bind.
-- `BOOKSYS_READING_NFS_SOURCE` pins the exact NFS source visible in the
-  container's mount table. Qualify the exact path (including any subdirectory)
-  before enabling the pilot.
-- `BOOKSYS_NAS_WRITER_UID` identifies the writer reported by that NFS export.
+  Omit it to disable publication.
+- `BOOKSYS_READING_NFS_SOURCE` pins the exact NFS source visible in the mount table.
+- `BOOKSYS_NAS_WRITER_UID` identifies the writer reported by the NFS export.
   The root and its output directories must deny group and other writes.
-- `BOOKSYS_READING_ALLOWLIST` names a read-only JSON file. Use schema `1`
-  with an `entries` array of at most 50 objects. Each object has `asset`
-  (asset SHA-256), `sha256` (committed CBZ SHA-256) and `target` (exact relative
-  path, such as `bd/Buck Danny/T57 - Opération Vektor.cbz`). An empty array
-  schedules no write.
+- `BOOKSYS_READING_SINCE` sets the cutoff as an explicit UTC date and time,
+  for example `2026-12-04T12:00:00Z`.
 
 Use `python -m library.reading --state <state> --library <admission-root> <asset> ...`
 for a read-only preview. With no reading configuration it proposes fresh paths.
 With the qualified reading bind configured it includes retained paths.
-Check candidate lines for issue, family, source and hash, then approve and pin
-the exact entries. The publisher checks the file hash as it stages a copy.
-Missing family, ambiguous issue and duplicate selections are withheld. An
-existing unmanaged destination requires operator reconciliation.
+Use `--include-integrals` to preview an integral. Keep `.booksys/` with the
+reading root as part of storage recovery. It holds the publication receipts.
 
-Reading files live under `bd/<series>/`, `manga/<series>/` and
-`comics/<series>/`. The output can be mounted read-only for a reader.
-Keep `.booksys/` with the reading root as part of storage recovery. It holds
-the publication journal and staging files outside the scanned library roots.
-The journal keeps the asset, issue and path after the first publication.
-Later admissions for the same recorded asset or issue skip publication.
-
-Omit `BOOKSYS_READING_ROOT` to disable publication. Keep the existing admission
-and original-media mounts. This pilot processes only approved entries.
-
-A reviewed exact list can include one identified integral per series.
-Preview with `--include-integrals`. The current CBZ and its admission must
-verify. A validated original name must carry a `#INT` or `#INTnnn` marker.
-A conflicting numbered original, conflicting integral ordinals or an
-unresolved alternate copy holds the integral for review. The file is copied
-whole as `Intégrale [ordinal] [- title].cbz`, beside numbered issues.
-The integral has its own retained identity and path. A second integral for
-the same series requires review. Continuous publication remains limited to
-numbered issues.
-
-## Continuous reading publication
-
-After the pilot is settled, keep the same reading bind, NFS source and writer
-UID on `copies`. Remove `BOOKSYS_READING_ALLOWLIST` and set
-`BOOKSYS_READING_SINCE` to an explicit UTC date and time, for example
-`2026-12-04T12:00:00Z`. The two modes are mutually exclusive.
 Set the cutoff no earlier than activation of the worker version that records
 `committed_at` on admission journals. The cutoff applies to the terminal
 admission transaction time. An operation that started before the cutoff and
@@ -168,7 +133,7 @@ files and does not retry the ambiguous link. An old pending replacement also
 keeps its existing publication record. A downgrade to a release that can replace
 reading files requires disabling reading publication on that release.
 
-## Reading names and one-time relocation
+## Reading names and retained relocation maps
 
 Booksys uses the names in [specification 0003](specs/0003-work-identification-and-metadata.md#reading-names).
 The accepted BD or Manga number gives the volume. The accepted Comics number
@@ -190,41 +155,9 @@ it cannot change the accepted primary number or catalogue identity.
 Published periodicals retain their private admission files. Automatic private
 retirement still applies to classified book admissions only.
 
-Run the one-time inventory from the configured copies environment. Review every
-move, unchanged path, hold and unmanaged path. Extract the inventory's `plan`
-as JSON and approve its exact SHA-256 before apply.
-Start the new worker with `BOOKSYS_READING_PUBLICATION_PAUSE=1` for the
-cutover. The pause stops new reader-facing publication and keeps private
-retirement active. Refresh the inventory while paused. An unexpected receipt
-change invalidates the plan before its first write.
-
-```sh
-python -m library.reading_relocation --state STATE inventory
-python -m library.reading_relocation --state STATE preview MANIFEST SHA256
-python -m library.reading_relocation --state STATE apply MANIFEST SHA256
-python -m library.reading_relocation --state STATE rollback MANIFEST SHA256
-```
-
-Pause other writers to the reader-facing tree. The relocation journal pauses
-normal publication until apply or rollback finishes. Apply creates hard links
-on the same mount and verifies the approved inode and current digest before
-unlinking old names. It copies no CBZ payload bytes. Budget space for directory
-entries and the journal. Keep the same mounted filesystem for retries, or hold
-the move if its recorded device or inode changed. Source and destination
-overlaps stay held. Rollback uses the same manifest and refuses changed
-files or occupied paths. Do it before resuming other writers.
-Remove the pause after verifying the completed move or rollback.
-
-For adult reclassification, use the same commands with `--adult` after
-`--state STATE`. For example, use
-`python -m library.reading_relocation --state STATE --adult inventory`
-to list the moves and holds. The adult journal uses
-`.booksys/reading-adult-relocation.yaml`. Keep the prior naming journal.
-If a CBZ needs the adult rating, the manifest marks it with `tag_adult`.
-An existing periodical stays at the same path under `periodicals/`.
-Allow space for one new CBZ per marked entry. Keep the original file and
-the proof under `.booksys/reading-adult-files/` for rollback. Pause Komga
-and other writers until the post-apply preview passes for the same manifest.
+Keep both historical relocation journals under `.booksys/`.
+Require `phase: complete` or `phase: rolled-back` in each existing journal before upgrading.
+Keep the original reader-facing files and recovery proof.
 Use `reading/adult/` as a separate Komga library root.
 
 The original publication ledger stays immutable. The relocation journal

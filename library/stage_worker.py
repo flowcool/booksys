@@ -91,8 +91,6 @@ def main() -> None:
     runtime = StageRuntime(args.root, args.reception, args.collector,
         providers=Providers(args.root/'state/library-provider-cache'),
         client=Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key']), browser=Byparr(args.byparr))
-    runtime.client.downloads = Path(os.environ.get('BOOKSYS_FICHE_ROOT', str(args.reception)))
-    runtime.client.fetch_image = runtime.native.browser.cover
     stop = threading.Event()
     def request_stop(*_: object) -> None:
         stop.set()  # Finish the current synchronous effect before releasing ownership.
@@ -112,7 +110,6 @@ def main() -> None:
     pulse.start()
     try:
         if args.queue == 'discovery':
-            from library.recovery_schedule import RecoverySchedule
             from library.telegram_pull import POLL_SECONDS, TelegramPull
             try:
                 telegram = TelegramPull.configured(runtime.catalog)
@@ -173,7 +170,7 @@ def main() -> None:
                                     from library.retirement import Retirement
                                     from library.runtime import configured_scripts
                                     hooks = Retirement(runtime.client, runtime.catalog, args.reception, args.collector/'monitor.yaml',
-                                                       args.collector/'state.yaml', scripts=configured_scripts(), concurrent=True)._hooks_safe
+                                                       args.collector/'state.yaml', scripts=configured_scripts())._hooks_safe
                                     moved = Release(runtime.client, runtime.catalog.backend()._database, args.reception,
                                                       args.collector, hooks_safe=hooks).run(limit=40)  # one delete call per batch
                                     if moved['released']:
@@ -199,9 +196,8 @@ def main() -> None:
             actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
             notify('READY=1')
             next_check: dict[str, float] = {}
-            from library.reading import ReadingPilot
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
-            reading: ReadingPilot | ReadingContinuous | None = None
+            reading: ReadingContinuous | None = None
             reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
             reading_pass_seconds = 120
             if reading_enabled:
@@ -211,7 +207,7 @@ def main() -> None:
                     raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer') from exc
                 if reading_pass_seconds <= 0:
                     raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer')
-            reading_at = retirement_at = 0.0
+            reading_at = retirement_at = retirement_discovery_at = 0.0
             while not stop.is_set():
                 if reading_enabled and time.monotonic() >= reading_at:
                     reading_until = time.monotonic() + reading_pass_seconds
@@ -221,15 +217,7 @@ def main() -> None:
                                 if reading is None:
                                     reading = reading_service(runtime.catalog, args.root/'library', args.reception)
                                 result = reading.step()
-                            if isinstance(reading, ReadingContinuous):
-                                processed = result in ('done', 'retry', 'blocked')
-                            else:
-                                # The allowlist pilot keeps one entry per POLL_SECONDS (docs/runtime.md).
-                                processed = False
-                                if result:
-                                    emit(service=service, stage='diagnostics', queue='copies', code='completed',
-                                         detail='Reading CBZ verified', refs=[{'kind': 'asset', 'id': result}])
-                            if not processed:
+                            if result not in ('done', 'retry', 'blocked'):
                                 reading_at = time.monotonic() + POLL_SECONDS
                                 break
                     except (LibraryError, OSError) as exc:
@@ -261,14 +249,22 @@ def main() -> None:
                             break
                         if stop.is_set() or time.monotonic() >= actor_until:
                             break
-                if isinstance(reading, ReadingContinuous) and time.monotonic() >= retirement_at:
+                tick = time.monotonic()
+                claim = tick >= retirement_at
+                discover = tick >= retirement_discovery_at
+                if isinstance(reading, ReadingContinuous) and (claim or discover):
+                    outcome = ''
                     try:
                         with deadline(RETIRE_SECONDS):
-                            reading.retire_step()
+                            outcome = reading.retire_step(discover=discover, claim=claim)
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
-                    retirement_at = time.monotonic() + POLL_SECONDS
+                    finished = time.monotonic()
+                    if discover:
+                        retirement_discovery_at = finished + POLL_SECONDS
+                    if claim:
+                        retirement_at = finished if outcome == 'done' else finished + POLL_SECONDS
                 stop.wait(1)
             if isinstance(reading, ReadingContinuous):
                 reading.close()

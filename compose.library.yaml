@@ -19,6 +19,6 @@ services:
       - /data/booksys/downloads:/reception:ro
       - /data/booksys/library:/library
       - /data/booksys/library-state:/state
-    # This service inspects local state. The host controller uses bubblewrap or
+    # This service inspects local state. The host CLI uses bubblewrap or
     # separate Docker reader one-offs. Never mount the Docker socket here.
     command: [--state, /state, status]

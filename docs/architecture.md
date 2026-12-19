@@ -25,7 +25,6 @@ Compose defines the application, database, downloader and browser boundaries.
 | Service | Responsibility | Boundary |
 | --- | --- | --- |
 | postgres | Operational state, policies and work_items | Local storage and private socket |
-| controller | HTTP pages and catalogue observations | HTTP runs in the controller process |
 | discovery | Discover obligations and refresh observations | Retained source policy and request budgets |
 | collection, intake, metadata, copies, routing | Process work_items | Stage ownership and recoverable file operations |
 | evidence | Read printed text | Separate reader container with bounded reads and one job at a time |
@@ -36,7 +35,7 @@ Compose defines the application, database, downloader and browser boundaries.
 
 Images contain application code and dependencies.
 Stage workers and the library CLI check PostgreSQL authority and schema at
-startup. The library controller also runs a full catalogue audit.
+startup.
 Historical SQLite/YAML files remain evidence. Runtime does not fall back to them.
 External files retain media and immutable proof.
 Reconcile uncertain operations before dependent effects.
@@ -86,7 +85,7 @@ The runtime API retains one browser, context and page for the exact Bookys origi
 Main-frame navigation to another origin is blocked. Covers keep their existing
 same-site HTTP path. Cookies and browser storage stay in the transient browser
 context. No persistent profile volume or exported cookie file is added. The response contract stays
-compatible with `booksys.Byparr`, including the cookies needed for covers.
+compatible with `booksys.Byparr`, including the retained browser session.
 
 One caller can use the page at a time. Another caller receives HTTP 429 rather
 than navigating the shared page. The collector retains its two-second pause.
@@ -164,7 +163,7 @@ Do not delete or rename packages involved in an unfinished submission.
 | Source | Owns |
 | --- | --- |
 | Git / Compose / pinned images | Code and desired service configuration |
-| Local PostgreSQL `booksys` | Collection records, watermarks, submission journals, backfill, fiche progress, catalogue, policies and work_items |
+| Local PostgreSQL `booksys` | Collection records, watermarks, submission journals, backfill, catalogue, policies and work_items |
 | Retained SQLite/YAML and immutable files | Historical proof and source comparison; never current operational authority |
 | pyLoad config and database | Queue, accounts, plugin configuration and download progress |
 | Host filesystem | Downloaded bytes and free space |
@@ -181,26 +180,9 @@ These mechanisms do not replace backups or coordinate manual edits with running 
 `booksys.extract_page` reads the source's `mainEntity`, `abstract`, detail rows
 and `item-cover` selectors. It preserves supplied text and fields in each item's
 `page` record. It does not infer authors or editions from prose.
-`fiches.py` generates escaped French Markdown in a separate NAS sidecar directory.
-Cover requests use Byparr's solved cookies and user agent, restricted to the
-same Bookys host and `/storage/items/`. Redirects are validated before forwarding
-cookies. Raster MIME/signature and an 8 MiB limit are checked. Covers need no
-second browser or external solver. Cookies stay in memory.
-
-Booksys mounts downloads read-only. Managed fiche/cover writes use the separate
-NAS `work/collector-covers` bind at the collector's logical download path.
-Unsafe package paths, symlinks and existing unmanaged fiche/cover files are
-rejected. Random temporary files and atomic replacement protect writes.
-Personal annotations belong outside these generated files.
-
-Existing queued entries are enriched during the monitor's idle period, under
-the pipeline lock. Page metadata is saved before cover transfer. Cover errors
-retry after 15 minutes; browser-fetch failures stop browser work for that pause
-and defer the affected entry for an hour. Other eligible entries can proceed
-on later cycles. One in-flight item can extend the next monitor deadline.
-No existing package is re-enqueued. Future packages receive text before queue
-transfer. Completed documents refresh when pyLoad filenames change or a managed
-file disappears. A manually removed pyLoad package requires intervention.
+Collection keeps the source page metadata for intake and identification. A
+collection pass can capture one missing page for a queued source within its
+browser budget. It does not change the package or fetch the cover file.
 
 `catalogue.yaml` is a derived central export for LLMs. Source URLs are its keys.
 It contains captured metadata, package/relative paths and a dated pyLoad file

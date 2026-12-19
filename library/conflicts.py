@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from booksys_core.errors import ResultInputsChanged as ResultInputsChanged
+from library.codec import encode
 from library.postgres import DeadlineConnection
 from typing import Any, TYPE_CHECKING
 
@@ -49,12 +50,18 @@ def snapshot(store: Store, db: DeadlineConnection, action: str, refs: dict[str, 
             value = key.removeprefix('destination:')
             memberships[key] = []
             for kind in TABLES:
-                # The owner transaction maintains destination relations and raw payloads.
-                # Only matching entities enter the retained conflict-token shape.
-                owner = 'asset' if kind=='assets' else 'origin'
-                rows = db.execute(f'SELECT id,payload FROM {kind} e WHERE EXISTS '
-                    f'(SELECT 1 FROM {owner}_destinations d WHERE d.{owner}=e.id AND d.target=%s) ORDER BY id',(value,))
-                memberships[key].extend([kind,*row] for row in rows)
+                owner = 'asset' if kind == 'assets' else 'origin'
+                destination = f"a.id IN (SELECT d.{owner} FROM {owner}_destinations d WHERE d.target=%s)"
+                params: tuple[str, ...] = (value,)
+                if kind == 'assets':
+                    destination += """ OR a.id IN (
+                        SELECT ad.asset FROM copy_operations op JOIN asset_admission ad
+                        ON (ad.namespace,ad.asset,ad.operation)=(op.namespace,op.asset,op.id)
+                        WHERE op.namespace='admission' AND op.target=%s)"""
+                    params = (value, value)
+                for ident, record, cover in store._rows(db, kind, 'WHERE ' + destination + ' ORDER BY a.id', params):
+                    envelope = {'record': record, **({'cover': cover} if cover is not None else {})}
+                    memberships[key].append([kind, ident, encode(envelope)])
     token = {'schema': 1, 'authority': store.authority, 'media': False, 'action': action, 'refs': refs, 'claims': claims,
              'covers': covers,
              'entities': {kind: sorted(state[kind]) for kind in TABLES},

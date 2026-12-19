@@ -19,7 +19,6 @@ result = {
     "server": api.call("status_server"),
     "categories": monitor["categories"],
     "submitted_items": len(monitor["submissions"]),
-    "fiches": None,
     "package_count": len(queue),
     "packages": [{"pid": p["pid"], "name": p["name"], "destination": p["dest"],
         "files": [{k: f[k] for k in ["fid", "name", "plugin", "status", "statusmsg", "error", "size"]}
@@ -27,10 +26,4 @@ result = {
     "downloaded_files": [{"name": str(p.relative_to(root / "downloads")), "bytes": p.stat().st_size}
                          for p in sorted((root / "downloads").rglob("*")) if p.is_file()][:50],
 }
-progress = collector.fiches()
-if progress["items"]:
-    from collections import Counter
-    result["fiches"] = {"tracked": len(progress["items"]),
-                        "total": sum(e["status"] == "queued" for e in monitor["submissions"].values()),
-                        "states": dict(Counter(e["status"] for e in progress["items"].values()))}
 print(json.dumps(result, indent=2, ensure_ascii=False))

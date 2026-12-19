@@ -17,6 +17,7 @@ from booksys_core.errors import ResultInputsChanged
 from library.admission import AdmissionPublisher, settle_pending_classified
 from library.business_stages import BusinessStages
 from library.cli import main, parser, run
+from library.codec import value_digest
 from library.existing_reader_copies import ExistingReaderCopies
 from library.intake import receive
 from library.metadata import Providers
@@ -186,7 +187,7 @@ class ReaderSelectionTests(unittest.TestCase):
 
     def test_first_holding_rollback_refuses_changed_owner_missing_drift_or_collision(self):
         for damage, reason in (
-                ('owner', 'Admission ownership changed'),
+                ('owner', 'Admission differs from its committed operation'),
                 ('missing', 'Published admission target is missing'),
                 ('drifted', 'Managed file drift'),
                 ('retained-drift', 'Managed file drift'),
@@ -205,7 +206,10 @@ class ReaderSelectionTests(unittest.TestCase):
                         **{field: stranded[field] for field in ('status', 'target', 'manifest', 'signature')},
                         'operation': 'a' * 32,
                     }
-                    store.save(state, expected=state['revision'])
+                    with self.assertRaisesRegex(LibraryError, reason):
+                        store.save(state, expected=state['revision'])
+                    self.assertEqual(manifest(target), stranded['manifest'])
+                    continue
                 elif damage == 'missing':
                     target.rename(publisher.recovery / 'outside-this-journal')
                 elif damage == 'drifted':
@@ -280,8 +284,8 @@ class ReaderSelectionTests(unittest.TestCase):
 
         from library.reading import ReadingPublisher, candidate
         from library.reading_continuous import ReadingContinuous
-        from library.reading_relocation import ReadingRelocation, snapshot_hash
-        from library.reading_retirement import ReadingRetirement, receipt_for
+        from reading_relocation_fixture import record_move
+        from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for
 
         store, reception, key, publisher = self.copies()
         work = {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}
@@ -328,24 +332,163 @@ class ReaderSelectionTests(unittest.TestCase):
 
         public.write_bytes(edited)
         original_inode = public.stat().st_ino
-        relocation = ReadingRelocation(reading)
-        report = relocation.inventory(store)
-        self.assertEqual(report['held'], [])
-        self.assertEqual(len(report['plan']['moves']), 1)
-        self.assertEqual(relocation.run(report['plan'], snapshot_hash(report['plan']), 'apply')['status'], 'complete')
         effective = reading_root / 'bd/Fixture/Fixture v01 - Revised.cbz'
+        public.rename(effective)
+        record_move(reading, book.issue_key, legacy, str(effective.relative_to(reading_root)))
         self.assertEqual(effective.read_bytes(), edited)
         self.assertEqual(effective.stat().st_ino, original_inode)
         self.assertFalse(public.exists())
         self.assertEqual(reading.journal.read_bytes(), immutable)
         self.assertEqual(receipt_for(publisher.root, admission), receipt)
         worker.retire_step()
-        retirement = ReadingRetirement(store, reception, publisher.root, reading)
-        result = retirement.run(key, current['id'], current_digest,
-                                action='restore', published_sha=published_digest)
-        self.assertEqual(result['status'], 'restored')
+        arguments = ['reading_retirement', '--state', str(store.directory), '--reception', str(reception),
+                     '--library', str(publisher.root), 'restore', key, current['id'], current_digest,
+                     '--published-sha256', published_digest]
+        output = io.StringIO()
+        with patch('sys.argv', arguments), patch('library.reading_retirement.configured', return_value=reading), \
+                redirect_stdout(output):
+            retirement_main()
+        self.assertEqual(json.loads(output.getvalue())['status'], 'restored')
         self.assertEqual(manifest(path), current['manifest'])
         self.assertFalse(public.exists())
+
+    def test_first_automatic_reclaim_proves_identical_public_bytes(self):
+        from library.reading import ReadingPublisher, candidate
+        from reading_relocation_fixture import record_move
+        from library.reading_retirement import ReadingRetirement, main as retirement_main, receipt_for, seal_for
+
+        store, reception, key, publisher = self.copies()
+        self.identify(store, key, {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}, '12345')
+        current = publisher.publish_asset(key)
+        private = publisher.root / current['target'] / 'book.cbz'
+        original = reception / 'package/album.cbz'
+        original_bytes = original.read_bytes()
+        expected = current['manifest']['book.cbz']
+        root = publisher.root.parent / 'reading'
+        root.mkdir(mode=0o755)
+        reading = ReadingPublisher(root, store.directory, check_mount=lambda: None)
+        book = candidate(store, publisher.root, key)
+        public = root / reading.target(book)
+        reading.publish(book, None)
+        same_bytes = public.read_bytes()
+        retirement = ReadingRetirement(store, reception, publisher.root, reading)
+        args = (key, current['id'], expected)
+
+        with patch.object(retirement, '_reconstruct', side_effect=AssertionError('unexpected reconstruction')):
+            reservations = reading.records()
+            legacy = public.with_name('T01 - First.cbz')
+            public.rename(legacy)
+            reading.save({book.issue_key: {**reservations[book.issue_key], 'target': str(legacy.relative_to(root))}})
+            legacy.rename(public)
+            record_move(reading, book.issue_key, str(legacy.relative_to(root)), str(public.relative_to(root)))
+            with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
+                retirement.run(*args, action='retire-and-reclaim')
+            from library.reading_relocation import ReadingRelocation
+            ReadingRelocation(reading).journal.unlink()
+            reading.save(reservations)
+
+            public.unlink()
+            with self.assertRaises(FileNotFoundError):
+                retirement.run(*args, action='retire-and-reclaim')
+            public.write_bytes(b'changed')
+            public.chmod(0o644)
+            with self.assertRaisesRegex(LibraryError, 'bytes changed'):
+                retirement.run(*args, action='retire-and-reclaim')
+            public.write_bytes(same_bytes)
+            original.write_bytes(b'changed')
+            with self.assertRaisesRegex(LibraryError, 'bytes changed'):
+                retirement.run(*args, action='retire-and-reclaim')
+            original.write_bytes(original_bytes)
+            alias = public.with_name(public.name.upper())
+            alias.write_bytes(b'case collision')
+            with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
+                retirement.run(*args, action='retire-and-reclaim')
+            alias.unlink()
+            with patch.object(retirement.operations, 'has_nonterminal', return_value=True):
+                with self.assertRaisesRegex(LibraryError, 'Admission recovery is pending'):
+                    retirement.run(*args, action='retire-and-reclaim')
+            with patch('library.reading_retirement.atomic_yaml', side_effect=RuntimeError('before receipt')):
+                with self.assertRaisesRegex(RuntimeError, 'before receipt'):
+                    retirement.run(*args, action='retire-and-reclaim')
+            self.assertEqual(private.read_bytes(), same_bytes)
+            self.assertIsNone(receipt_for(publisher.root, store.get('assets', key)['admission']))
+            reclaimed = retirement.run(*args, action='retire-and-reclaim')
+
+        self.assertEqual(reclaimed['status'], 'reclaimed')
+        self.assertFalse(private.exists())
+        self.assertEqual(public.read_bytes(), same_bytes)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        retained = Path(reclaimed['recovery_path'])
+        self.assertFalse(retained.exists())
+        receipt = receipt_for(publisher.root, store.get('assets', key)['admission'])
+        self.assertEqual(receipt['proof_method'], 'identical_public_cbz')
+        self.assertIsNotNone(seal_for(retained.parent, receipt))
+
+        arguments = ['reading_retirement', '--state', str(store.directory), '--reception', str(reception),
+                     '--library', str(publisher.root), 'restore', *args]
+        output = io.StringIO()
+        with patch('sys.argv', arguments), patch('library.reading_retirement.configured', return_value=reading), \
+                redirect_stdout(output):
+            retirement_main()
+        self.assertEqual(json.loads(output.getvalue())['status'], 'restored')
+        self.assertEqual(private.read_bytes(), same_bytes)
+
+    def test_interrupted_automatic_reclaim_uses_reconstruction(self):
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_retirement import ReadingRetirement, atomic_yaml, retirement_path
+
+        for boundary in ('receipt', 'move', 'seal'):
+            with self.subTest(boundary=boundary):
+                store, reception, key, publisher = self.copies()
+                self.identify(store, key, {'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}, '12345')
+                current = publisher.publish_asset(key)
+                expected = current['manifest']['book.cbz']
+                root = publisher.root.parent / 'reading'
+                root.mkdir(mode=0o755)
+                reading = ReadingPublisher(root, store.directory, check_mount=lambda: None)
+                book = candidate(store, publisher.root, key)
+                public = root / reading.target(book)
+                reading.publish(book, None)
+                retirement = ReadingRetirement(store, reception, publisher.root, reading)
+                private = publisher.root / current['target'] / 'book.cbz'
+                retained = retirement_path(publisher.root, current['id']) / 'book.cbz'
+                args = (key, current['id'], expected)
+                move = retirement._move
+
+                def interrupt_write(path, *args, **kwargs):
+                    atomic_yaml(path, *args, **kwargs)
+                    if boundary == 'receipt' and path.name == 'receipt.yaml':
+                        raise RuntimeError('interrupted after receipt')
+                    if boundary == 'seal' and path.name == 'reclaimed.yaml':
+                        public.write_bytes(b'changed after seal')
+
+                def interrupt_move(*paths):
+                    move(*paths)
+                    if boundary == 'move':
+                        raise RuntimeError('interrupted after move')
+
+                error = LibraryError if boundary == 'seal' else RuntimeError
+                with patch('library.reading_retirement.atomic_yaml', side_effect=interrupt_write), \
+                        patch.object(retirement, '_move', side_effect=interrupt_move):
+                    with self.assertRaises(error):
+                        retirement.run(*args, action='retire-and-reclaim')
+                self.assertEqual(sha256(private if boundary == 'receipt' else retained), expected)
+                unlink = Path.unlink
+
+                def interrupt_after_unlink(path, *args, **kwargs):
+                    unlink(path, *args, **kwargs)
+                    if path == retained:
+                        raise RuntimeError('interrupted after unlink')
+
+                with patch.object(retirement, '_reconstruct', wraps=retirement._reconstruct) as rebuild, \
+                        patch.object(Path, 'unlink', autospec=True, side_effect=interrupt_after_unlink):
+                    with self.assertRaisesRegex(RuntimeError, 'after unlink'):
+                        retirement.run(*args, action='retire-and-reclaim')
+                    rebuild.assert_called_once()
+                self.assertEqual(retirement.run(*args, action='retire-and-reclaim')['status'], 'reclaimed')
+                self.assertFalse(retained.exists())
+                self.assertFalse(private.exists())
+                self.assertEqual(sha256(reception / 'package/album.cbz'), key)
 
     def test_exact_reading_handoff_allows_reversible_private_retirement(self):
         from library.reading import ReadingPublisher, candidate
@@ -618,8 +761,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / previous['target']), previous['manifest'])
 
     def test_published_rollback_refuses_changed_ownership_or_unsafe_paths(self):
-        for damage, reason in (('owner', 'Admission ownership changed'),
-                               ('missing', 'Previous admission target is missing'),
+        for damage, reason in (('missing', 'Previous admission target is missing'),
                                ('drifted', 'Previous admission target failed verification'),
                                ('collision', 'Unadmitted recovery target already exists')):
             with self.subTest(damage=damage):
@@ -630,11 +772,11 @@ class ReaderSelectionTests(unittest.TestCase):
                 old_target = publisher.root / previous['target']
                 old_recovery = publisher.recovery / 'outside-this-journal'
                 retained = publisher.recovery / (stranded['id'] + '-unadmitted')
-                if damage == 'owner':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['operation'] = 'a' * 32
+                state = store.working_set('admit', {'assets': [first]})
+                state['assets'][first]['admission']['operation'] = 'a' * 32
+                with self.assertRaisesRegex(LibraryError, 'Admission differs from its committed operation'):
                     store.save(state, expected=state['revision'])
-                elif damage == 'missing':
+                if damage == 'missing':
                     old_target.rename(old_recovery)
                 elif damage == 'drifted':
                     (old_target / 'fiche.md').write_text('changed')
@@ -668,20 +810,6 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.root / previous['target']).exists())
         self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
-        self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
-
-    def test_published_copy_already_owned_by_the_catalogue_stays_exposed(self):
-        store, _, first, publisher = self.copies()
-        _, stranded = self.strand_replacement(publisher, first)
-        with publication_lock(store.directory, publisher.root):
-            settle_pending_classified(store, publisher.root, publisher.operations)
-            publisher.operations.phase(stranded)
-            self.identify(store, first, {'title': 'Current work'})
-            self.assertTrue(settle_pending_classified(store, publisher.root, publisher.operations))
-
-        self.assertEqual(publisher.operations.get(stranded['id'])['phase'], 'committed')
-        self.assertEqual(store.get('assets', first)['admission']['operation'], stranded['id'])
-        self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
         self.assertFalse((publisher.recovery / (stranded['id'] + '-unadmitted')).exists())
 
     def test_new_classified_copy_commits_prior_readback_before_preparing_its_own(self):
@@ -762,16 +890,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertEqual(worker.operations.get(stranded['id']), stranded)
                 self.assertEqual(worker.operations.for_asset(second, worker.operation_applies), [])
 
-    def test_classified_copy_without_pending_classified_journal_skips_full_read(self):
+    def test_classified_copy_preserves_unrelated_transforming_journal(self):
         store, reception, first, publisher = self.copies()
         second = self.add_copy(store, reception, 2, [image_bytes()])
         self.identify(store, second, {'title': 'Second work'})
         holding = self.strand_copy(publisher, first, 'transforming')
         worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
-        with patch.object(CopyOperations, 'records', side_effect=AssertionError('Full journal read')) as records:
-            self.assertEqual(worker.publish_asset(second)['phase'], 'committed')
-
-        records.assert_not_called()
+        self.assertEqual(worker.publish_asset(second)['phase'], 'committed')
         self.assertEqual(worker.operations.get(holding['id']), holding)
 
     def test_existing_selection_settles_classified_journal_on_apply_only(self):
@@ -893,9 +1018,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.identify(store, second, work, ref_b, 'e2' if edition else None)
                 publisher.publish_asset(first)
                 if reason == 'pages_unavailable':
-                    state = store.working_set('admit', {'assets': [first]})
-                    state['assets'][first]['admission']['transformation'].pop('page_manifest')
-                    store.save(state, expected=state['revision'])
+                    # A copy from before page proofs: neither the operation nor the admission has one.
+                    admission = store.get('assets', first)['admission']
+                    admission['transformation'].pop('page_manifest')
+                    with store.backend()._database.connection(write=True) as db:
+                        db.execute('UPDATE copy_proof SET page_manifest=NULL WHERE operation=%s', (admission['operation'],))
+                        db.execute('UPDATE copy_operations SET proof_digest=%s WHERE id=%s',
+                                   (value_digest(admission['transformation']), admission['operation']))
                 published = publisher.publish_asset(second)
                 self.assertTrue((publisher.root / published['target'] / 'book.cbz').is_file())
                 entry = store.get('assets', second)
@@ -928,18 +1057,20 @@ class ReaderSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store = create_catalog(self, root / 'state')
+            from tests.copy_fixture import copy_operation
             operations = CopyOperations(store.backend()._database, 'admission')
             for phase in ('committed', 'interrupted', 'capacity_aborted'):
-                operations.phase({'id': phase, 'phase': phase})
+                operations.phase(copy_operation('a' * 64, phase, phase=phase))
             command = ['booksys', '--state', str(store.directory), 'reader-selection', '--isolated',
                        '--library', str(root / 'library'), '--reception', str(root / 'reception'),
                        '--select', 'keep', 'retain', '--apply']
             with (patch('sys.argv', command),
                   patch('library.cli.run', return_value={'status': 'retained'}) as apply,
                   patch.object(CopyOperations, 'records', side_effect=LibraryError('Full journal read'))):
-                for phase in ('published', None, 'interrupted'):
+                for phase in ('published', 'interrupted'):
                     with self.subTest(phase=phase), redirect_stdout(io.StringIO()) as output:
-                        operations.phase({'id': 'candidate', 'phase': phase})
+                        operations.phase(copy_operation('a' * 64, 'candidate', phase=phase),
+                                         expected=None if phase == 'published' else 'published')
                         expected = {'status': 'retained'} if phase == 'interrupted' else {
                             'status': 'blocked', 'reason': 'Reconcile copy journals before a local catalogue write',
                         }

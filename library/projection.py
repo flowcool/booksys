@@ -1,4 +1,4 @@
-"""Rebuildable lightweight operator rows, updated with catalogue changes."""
+"""Read-only presentation of catalogue records."""
 from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path

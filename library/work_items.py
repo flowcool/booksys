@@ -102,6 +102,7 @@ class WorkItems:
             conn.execute(f'SET search_path TO {self.db.schema}')
             conn.execute("SET lock_timeout='5s'")
             conn.execute("SET statement_timeout='30s'")
+            conn.execute('SET jit=off')           # see postgres.Database._open
             conn.execute("SET idle_in_transaction_session_timeout='60s'")
             self._local.conn = conn
         try:
@@ -329,17 +330,6 @@ class WorkItems:
                 return False
             db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,'blocked','ready','released')", (stage, item, at))
             return True
-
-    def revive(self, stage: str, *, now: datetime | None = None, older_than: timedelta = timedelta(minutes=10)) -> int:
-        """Compatibility entry point: elapsed time is not evidence of recovery.
-
-        Changed inputs and methods re-arm work through add(). A caller with
-        recovery proof must encode that relevant proof in the input revision.
-        Periodic collection uses its committed category checkpoint as input.
-        """
-        self._stage(stage)
-        _instant(now)
-        return 0
 
     def counts(self, stage: str | None = None) -> dict[str, dict[str, int]]:
         """State counts per stage in one aggregate over the index."""

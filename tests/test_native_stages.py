@@ -70,11 +70,17 @@ class NativeStageTests(unittest.TestCase):
             state.category(category, {'deep_page': 6})
             sources = [f'https://www.bookys-ebooks.com/{number}-synthetic' for number in range(21)]
             for source in sources:
-                state.capture(source, {'title': 'Synthetic', 'downloads': {}, 'complete_hosters': ['*']})
+                state.capture(source, {'title': 'Synthetic', 'page': {}, 'downloads': {}, 'complete_hosters': ['*']})
             policy = SourcePolicy(root/'task-policy.yaml', store=store)
             tasks = StageTasks(store, policy=policy)
             client = Mock()
-            client.call.return_value = {'pause': False, 'download': True}
+            def call(method):
+                if method == 'status_server':
+                    return {'pause': False, 'download': True}
+                self.assertIn(method, ('get_queue_data', 'get_collector_data'))
+                self.assertNotIn('continuation', state.monitor()['categories'][category])
+                return []
+            client.call.side_effect = call
             submitted = []
             def submit(source, record, journal, path):
                 self.assertNotIn(source, submitted)
@@ -84,21 +90,22 @@ class NativeStageTests(unittest.TestCase):
                 state.submission(source, entry)
             client.submit.side_effect = submit
             native = NativeStages(Catalog(root, store=store), root, root, root, browser=Mock(), client=client)
-            actor = WorkActor(store, work, 'collection', lambda task, stamp: native.execute(task, now=stamp))
+            actor = WorkActor(store, work, 'collection', lambda task, stamp: native.execute(task, now=stamp),
+                              after_done=native.export_completed_pass)
             with patch('booksys_core.collection.ScheduledCalls'), \
                     patch('booksys_core.collection.catalogue', return_value=(sources, None)) as pages, \
                     patch('booksys_core.collection.CRAWL_PAGES', 1):
                 tasks.scan('collection', root/'monitor.yaml', now=AT)
                 self.assertEqual(actor.step(now=AT), 'done')
                 self.assertEqual(len(submitted), 20)
+                self.assertFalse((root/'catalogue.yaml').exists())
                 self.assertTrue(state.monitor()['categories'][category]['continuation'])
-                # Complete fiches are outside this test's category work.
-                for source in sources[:20]:
-                    state.fiche(source, {'status': 'complete'})
                 resumed_at = datetime.fromisoformat(state.monitor()['categories'][category]['last_cycle'])
                 tasks.scan('collection', root/'monitor.yaml', now=resumed_at)
                 self.assertEqual(actor.step(now=resumed_at), 'done')
                 self.assertEqual(submitted, sources)
+                self.assertTrue((root/'catalogue.yaml').exists())
+                self.assertTrue((root/'all-links.txt').exists())
                 self.assertEqual(pages.call_count, 1)
                 self.assertNotIn('continuation', state.monitor()['categories'][category])
 
@@ -109,6 +116,8 @@ class NativeStageTests(unittest.TestCase):
         from unittest.mock import Mock
 
         from library.stage_model import METHODS, Obligation, Task
+        from booksys_core.errors import CollectionError
+        from mirror_routing import route_package
         from retirement_history import evidence_digest
 
         with tempfile.TemporaryDirectory() as directory:
@@ -124,7 +133,9 @@ class NativeStageTests(unittest.TestCase):
             state.capture(SOURCE, {'title': 'Synthetic', 'downloads': {'1': {'hoster': 'Host', 'urls': [url]}}})
             candidate = {'phase': 'retired', 'source': SOURCE, 'submission': entry,
                          'packages': {'1': package}, 'origins': {}, 'routing': {}, 'files': {}, 'unrelated': {}}
-            history.retire(SOURCE, {**candidate, 'evidence_digest': evidence_digest(candidate)})
+            proof = {**candidate, 'evidence_digest': evidence_digest(candidate)}
+            history.retire(SOURCE, proof)
+            history.retire(SOURCE + '-unrelated', {**proof, 'evidence_digest': 'bad'})
             native = Mock(return_value=package)
             adapter = NativeStages(Catalog(collector, store=store), root / 'reception', root / 'library',
                                    collector, browser=None, client=SimpleNamespace(call=native))
@@ -140,9 +151,22 @@ class NativeStageTests(unittest.TestCase):
                 self.assertEqual(adapter.ready(retired_task, now=AT), '')
                 self.assertEqual(adapter.execute(retired_task, now=AT).outcome, 'done')
                 self.assertEqual([item.kwargs for item in reads.call_args_list],
-                                 [{'sources': [SOURCE]}, {'sources': [SOURCE]}, {}])
+                                 [{'sources': [SOURCE]}] * 3)
                 hosts.assert_not_called()
                 native.assert_not_called()
+
+            path = collector / 'mirror-routing.yaml'
+            for changed in ({**entry, 'name': 'Booksys-reused'}, {**entry, 'links': [url]}):
+                with self.assertRaisesRegex(CollectionError, 'submission ownership changed'):
+                    route_package(adapter.client, SOURCE, changed, {}, {}, root / 'reception', path)
+            for record, error in (
+                ({**proof, 'evidence_digest': 'bad'}, 'Retirement evidence changed'),
+                ({**proof, 'phase': 'deleting'}, 'Removal intent needs reconciliation'),
+            ):
+                history.retire(SOURCE, record)
+                with self.assertRaisesRegex(CollectionError, error):
+                    route_package(adapter.client, SOURCE, entry, {}, {}, root / 'reception', path)
+            native.assert_not_called()
 
             history.retire(SOURCE, {**candidate, 'phase': 'prepared', 'evidence_digest': evidence_digest(candidate)})
             for primary in ({'primary_links': [url]}, {'primary_host': 'Host', 'links': [url]}, {}):

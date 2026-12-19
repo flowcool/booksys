@@ -6,8 +6,8 @@ Local Bookys collector, pyLoad submission pipeline and portable comic-library to
 This is a personal MIT project. Issues and contributions carry no support or
 response-time commitment.
 
-The current runtime uses PostgreSQL as its only operational authority. A
-controller serves HTTP in its own process. Independent workers use work_items
+The current runtime uses PostgreSQL as its only operational authority.
+Independent workers use work_items
 for collection, intake, metadata, copies and routing. Byparr owns the retained
 browser session. Archive validation and CBZ conversion run in the application.
 
@@ -38,7 +38,7 @@ tools and Node. Set BOOKSYS_TEST_PG_DSN_FILE to a mode-0600 file for a disposabl
 test database. Never select a shared or operator database. CI creates its own
 temporary database and preserves synthetic evidence. Run the suite with
 uv run python -m unittest discover -s tests -v. Type checks use
-uv run mypy booksys.py pipeline.py fiches.py library booksys_core.
+uv run mypy booksys.py pipeline.py library booksys_core.
 
 Keep credentials, actual source downloads and operational proof outside Git.
 Never repeat an uncertain downloader or publication write. Retain its journals
