@@ -1,56 +1,9 @@
 """Pure allowlisted presentation fields; no storage or service dependency."""
 from __future__ import annotations
-from html.parser import HTMLParser
-import re
 from typing import Any
-from urllib.parse import urlsplit
 
 def bounded(value: Any, length: int = 240) -> str:
     return str(value or '')[:length]
-
-
-def source_url(value: Any) -> str:
-    text = bounded(value, 1000)
-    try:
-        parsed = urlsplit(text)
-        if (parsed.scheme == 'https' and parsed.hostname in ('catalogue.bnf.fr', 'openlibrary.org',
-                'www.bdtheque.com', 'api.mangadex.org', 'mangadex.org')
-                and not parsed.username and not parsed.password and parsed.port in (None, 443)):
-            return text
-    except ValueError:
-        pass
-    return ''
-
-
-def fields(value: dict[str, Any], names: tuple[str, ...], limit: int = 500) -> dict[str, str]:
-    return {name: bounded(value[name], limit) for name in names if value.get(name) is not None}
-
-
-def description_text(value: Any) -> str:
-    class Text(HTMLParser):
-        def __init__(self) -> None:
-            super().__init__()
-            self.parts: list[str] = []
-            self.hidden = 0
-
-        def handle_starttag(self, tag: str, attrs: Any) -> None:
-            if tag in ('script', 'style'):
-                self.hidden += 1
-            elif not self.hidden and tag in ('p', 'div', 'br', 'li'):
-                self.parts.append('\n\n')
-
-        def handle_endtag(self, tag: str) -> None:
-            if tag in ('script', 'style'):
-                self.hidden = max(0, self.hidden - 1)
-            elif not self.hidden and tag in ('p', 'div', 'li'):
-                self.parts.append('\n\n')
-
-        def handle_data(self, data: str) -> None:
-            if not self.hidden:
-                self.parts.append(data)
-    parser = Text()
-    parser.feed(bounded(value, 12000))
-    return '\n\n'.join(' '.join(p.split()) for p in ''.join(parser.parts).split('\n\n') if p.strip())[:4000]
 
 
 def operator_reason(value: Any) -> str:
@@ -98,22 +51,3 @@ def reader_publication(asset: dict[str, Any]) -> tuple[str, str]:
               'pages_differ': 'Pages différentes.',
               'copy_unverified': 'Copie existante à vérifier.'}.get(selection.get('review'), '')
     return publication, 'À vérifier : ' + review if review else ''
-
-
-
-def public_value(value: Any, *, key: str = '') -> Any:
-    """Filter every display scalar; approved bibliographic URLs retain provenance."""
-    from booksys_core.diagnostics import safe_text
-    if isinstance(value, dict):
-        return {safe_text(str(name)): public_value(item, key=str(name)) for name, item in value.items()}
-    if isinstance(value, list):
-        return [public_value(item, key=key) for item in value]
-    if isinstance(value, str):
-        if key == 'url':
-            return source_url(value)
-        if key in ('cover', 'fiche', 'bundle_parent') and re.fullmatch(r'/(?:cover/[0-9a-f]{64}\.png|fiche/[A-Za-z0-9_-]{1,64})', value):
-            return value
-        return safe_text(value, limit=12000 if key == 'summary' else 4000)
-    if value is None or type(value) in (int, float, bool):
-        return value
-    return None

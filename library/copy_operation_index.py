@@ -1,11 +1,7 @@
-"""Indexed copy-journal ownership. Install explicitly with the migration role."""
+"""Schema definitions for indexed copy-journal ownership."""
 from __future__ import annotations
 
-import argparse
-from pathlib import Path
-
-from library.postgres import Database, DeadlineConnection
-from library.primitives import LibraryError
+from library.postgres import DeadlineConnection
 
 
 def schema(db: DeadlineConnection) -> None:
@@ -32,21 +28,3 @@ def schema(db: DeadlineConnection) -> None:
     # NULL keys retain malformed scopes. Readers must still reject them globally.
     db.execute('CREATE INDEX IF NOT EXISTS copy_operations_asset_v1 ON copy_operations '
                '(namespace, copy_operation_asset_v1(payload), id)')
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dsn-file', type=Path, required=True)
-    parser.add_argument('--schema', default='booksys')
-    parser.add_argument('--seconds', type=int, default=300)
-    args = parser.parse_args()
-    if not Database._private(args.dsn_file) or args.seconds <= 0:
-        raise LibraryError('Use an owned private credential file and a positive deadline')
-    database = Database(args.dsn_file.read_text().strip(), args.schema)
-    with database.connection(write=True, seconds=args.seconds) as db:
-        schema(db)
-    print('Copy-journal ownership index installed; journal payloads unchanged')
-
-
-if __name__ == '__main__':
-    main()

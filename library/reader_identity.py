@@ -1,13 +1,9 @@
 """Stored work evidence for comparing classified reader copies."""
 from __future__ import annotations
 
-import time
-from typing import Any
-
 from psycopg import sql
 
-from library.postgres import Database, DeadlineConnection
-from library.primitives import LibraryError
+from library.postgres import DeadlineConnection
 
 
 # Use the same JSON representation as the previous classified_works query.
@@ -87,54 +83,3 @@ def install(db: DeadlineConnection, namespace: str) -> None:
 
 def require_complete(db: DeadlineConnection) -> None:
     db.execute('ALTER TABLE assets ALTER COLUMN reader_identity SET NOT NULL')
-
-
-def _revision(db: DeadlineConnection, authority: str) -> int:
-    row = db.execute('SELECT authority_id,schema_version,global_revision FROM meta '
-                     'WHERE singleton=1 FOR UPDATE').fetchone()
-    if row is None or row[:2] != (authority, 2):
-        raise LibraryError('Reader identity conversion requires the exact schema-2 authority')
-    return int(row[2])
-
-
-def backfill(database: Database, *, authority: str, seconds: int, batch_size: int = 200) -> dict[str, Any]:
-    """Commit bounded batches. NULL tracks rows still to convert."""
-    if seconds <= 0 or batch_size <= 0:
-        raise LibraryError('Reader identity conversion requires a positive deadline and batch size')
-    start = time.monotonic()
-    stop = start + seconds
-    with database.connection(write=True, seconds=seconds) as db:
-        revision = _revision(db, authority)
-        install(db, database.schema)
-    updated = 0
-    while True:
-        with database.connection(write=True, seconds=stop - time.monotonic()) as db:
-            if _revision(db, authority) != revision:
-                raise LibraryError('Catalogue revision changed during reader identity conversion')
-            count = db.execute("""
-                WITH batch AS (
-                    SELECT id FROM assets WHERE reader_identity IS NULL ORDER BY id LIMIT %s
-                )
-                UPDATE assets AS a SET reader_identity=reader_identity_v1(a.payload)
-                FROM batch WHERE a.id=batch.id
-            """, (batch_size,)).rowcount
-        updated += count
-        if count < batch_size:
-            break
-    with database.connection(write=True, seconds=stop - time.monotonic()) as db:
-        if _revision(db, authority) != revision:
-            raise LibraryError('Catalogue revision changed during reader identity conversion')
-        db.execute('LOCK TABLE assets IN SHARE ROW EXCLUSIVE MODE')
-        row = db.execute("""
-            SELECT count(*), min(id) FILTER (
-                WHERE reader_identity IS DISTINCT FROM reader_identity_v1(payload))
-            FROM assets
-        """).fetchone()
-        assert row is not None
-        checked, mismatch = row
-        if mismatch is not None:
-            raise LibraryError(f'Reader identity readback mismatch: assets {mismatch}')
-        require_complete(db)
-    return {'status': 'conversion_committed', 'authority': authority, 'schema': database.schema,
-            'schema_version': 2, 'global_revision': revision, 'assets_updated': updated,
-            'assets_checked': checked, 'elapsed_seconds': round(time.monotonic() - start, 3)}

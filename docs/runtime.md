@@ -7,11 +7,10 @@ Preserve original downloads and uncertain-effect journals.
 | Image | Role |
 | --- | --- |
 | `booksys-worker` | Collector pipeline |
-| `booksys-library` | Library CLI, HTTP controller and queue workers |
+| `booksys-library` | Library CLI and queue workers |
 | `booksys-byparr` | Retained browser-session adapter |
 
 `Dockerfile.stack` supplies the application image used by `compose.stack.yaml`.
-The controller serves HTTP in its own process.
 Collection, intake, metadata, copies and routing use work_items.
 PostgreSQL and the single retained pyLoad remain separate dependencies.
 `Dockerfile.pyload` adds the NAS guard to the downloader image. `Dockerfile.bdnex` adds the

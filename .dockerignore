@@ -16,7 +16,6 @@ library/__pycache__/
 !booksys_core/
 !booksys_core/**
 booksys_core/__pycache__/
-!ops/library_service.py
 !ops/library_cycle.py
 !ops/retire_packages.py
 !ops/route_mirrors.py

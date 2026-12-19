@@ -66,16 +66,3 @@ def inventory(root: Path, *, components: tuple[str, ...] = COMPONENTS) -> dict[s
                     raise LibraryError('Recovery source drift')
                 result[str(path.relative_to(root))] = {'bytes': first.st_size, 'sha256': digest}
     return result
-
-
-
-
-
-def _retired(*args: Any, **kwargs: Any) -> Any:
-    raise LibraryError('SQLite recovery points are historical evidence; recover current PostgreSQL state forward')
-
-
-freeze = _retired
-checkpoint = _retired
-verify_checkpoint = _retired
-restore_checkpoint = _retired

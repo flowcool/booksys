@@ -112,7 +112,6 @@ def main() -> None:
     pulse.start()
     try:
         if args.queue == 'discovery':
-            from library.recovery_schedule import RecoverySchedule
             from library.telegram_pull import POLL_SECONDS, TelegramPull
             try:
                 telegram = TelegramPull.configured(runtime.catalog)
