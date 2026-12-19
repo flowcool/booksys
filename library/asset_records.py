@@ -83,7 +83,14 @@ def write(db: DeadlineConnection, asset: str, revision: int, record: dict[str, A
     nulls = [name for name in (*COLUMNS, 'admission', 'reader_selection', 'stage_metadata')
              if name in residual and residual[name] is None]
     values = tuple(residual.pop(name, None) for name in COLUMNS)
-    selected = selection.retain(db, residual.pop('reader_selection', None))
+    reader_selection = residual.pop('reader_selection', None)
+    selected = selection.retain(db, reader_selection)
+    if reader_selection and (alternate := reader_selection.get('operation')):
+        if db.execute("""SELECT 1 FROM copy_operations
+                          WHERE namespace='admission' AND asset=%s AND id=%s
+                              AND phase='committed' AND selection=%s""",
+                      (asset, alternate, selected)).fetchone() is None:
+            raise LibraryError('Reader selection differs from its committed operation')
     result = residual.pop('work_result', None)
     if 'work_result' in record and result is None:
         nulls.append('work_result')
@@ -164,21 +171,25 @@ def write(db: DeadlineConnection, asset: str, revision: int, record: dict[str, A
                                [(asset, position, target) for position, target in enumerate(origins)])
 
 
-def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, cold: bool = True
-         ) -> list[tuple[str, dict[str, Any], str | None]]:
+def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, cold: bool = True,
+         admission_proof: bool = True) -> list[tuple[str, dict[str, Any], str | None]]:
     columns = ','.join('a.' + name for name in ASSET_COLUMNS)
     selected = ','.join('s.' + name for name in selection.COLUMNS)
-    cold_fields = """
-        p.details, ap.proof, cp.transformation, cm.proof, ARRAY(
-            SELECT ARRAY[name,digest] FROM copy_operation_files f
-            WHERE (f.namespace,f.operation)=(o.namespace,o.id) ORDER BY name)
-        """ if cold else 'NULL,NULL,NULL,NULL,NULL'
-    cold_joins = """
+    source_fields = 'p.details, ap.proof' if cold else 'NULL,NULL'
+    source_joins = """
         LEFT JOIN asset_proof p ON p.asset=a.id
         LEFT JOIN page_manifests ap ON ap.digest=p.page_manifest
+        """ if cold else ''
+    admission_proof = cold and admission_proof
+    copy_fields = """
+        cp.transformation, cm.proof, ARRAY(
+            SELECT ARRAY[name,digest] FROM copy_operation_files f
+            WHERE (f.namespace,f.operation)=(o.namespace,o.id) ORDER BY name)
+        """ if admission_proof else 'NULL,NULL,NULL'
+    copy_joins = """
         LEFT JOIN copy_proof cp ON (cp.namespace,cp.operation)=(o.namespace,o.id)
         LEFT JOIN page_manifests cm ON cm.digest=cp.page_manifest
-        """ if cold else ''
+        """ if admission_proof else ''
     result = []
     for row in db.execute(f"""
         SELECT a.id,a.cover,a.explicit_nulls,{columns},a.work_result_status,d.work_result,
@@ -186,7 +197,7 @@ def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, co
             m.details,o.id,o.target,o.signature,o.status,{selected},s.residual,
             ARRAY(SELECT target FROM asset_origin l WHERE l.source=a.id ORDER BY position),
             ARRAY(SELECT ARRAY[slot,target] FROM asset_destinations t WHERE t.asset=a.id),
-            {cold_fields}
+            {source_fields}, {copy_fields}
         FROM assets a
         LEFT JOIN asset_decision d ON d.asset=a.id
         LEFT JOIN asset_evidence e ON e.asset=a.id
@@ -195,46 +206,50 @@ def rows(db: DeadlineConnection, where: str, params: tuple[Any, ...] = (), *, co
         LEFT JOIN asset_admission ad ON ad.asset=a.id
         LEFT JOIN copy_operations o ON (o.namespace,o.id)=('admission',ad.operation)
         LEFT JOIN reader_selections s ON s.digest=a.selection
-        {cold_joins}
+        {source_joins} {copy_joins}
         """ + where, params):
         asset, cover, nulls, *fields = row
         record: dict[str, Any] = dict.fromkeys(nulls)
-        for name, item in zip(COLUMNS, fields[:len(COLUMNS)], strict=True):
-            if item is not None:
-                record[name] = item
-        status, work, decisions, evidence, retained, *parts = fields[len(COLUMNS):]
-        for group_text in (decisions, evidence, retained, parts[-5]):
+        record.update(zip(COLUMNS, fields[:len(COLUMNS)], strict=True))
+        for name in COLUMNS:
+            if record[name] is None and name not in nulls:
+                del record[name]
+        (status, work, decisions, evidence, retained, metadata_evidence, evaluation, outcome, method,
+         at, next_at, metadata, operation, target, signature, admission_status,
+         *selection_fields, origins, destinations, source, pages, transformation, output_pages,
+         manifest) = fields[len(COLUMNS):]
+        for group_text in (decisions, evidence, retained, source):
             if group_text is not None:
                 record.update(decode(group_text))
-        if parts[-4] is not None:
-            record['page_manifest'] = decode(parts[-4])
+        if pages is not None:
+            record['page_manifest'] = decode(pages)
         if work is not None:
             record['work_result'] = decode(work)
             if status is not None:
                 record['work_result']['status'] = status
-        metadata = parts[6]
+                record['work_result'] = dict(sorted(record['work_result'].items()))
         if metadata is not None:
-            value = decode(metadata)
-            for name, item in zip(METADATA, parts[:6], strict=True):
+            stage = decode(metadata)
+            for name, item in zip(METADATA, (metadata_evidence, evaluation, outcome, method, at, next_at), strict=True):
                 if item is not None:
-                    value.setdefault(name, copy_records.date_text(item) if name in METADATA[-2:] else item)
-            record['stage_metadata'] = value
-        operation, target, signature, admission_status = parts[7:11]
+                    stage.setdefault(name, copy_records.date_text(item) if name in METADATA[-2:] else item)
+            record['stage_metadata'] = dict(sorted(stage.items()))
         if operation is not None:
             admission = {'operation': operation, 'target': target, 'signature': signature, 'status': admission_status}
-            if cold:
-                if parts[-3] is None:
+            if admission_proof:
+                if transformation is None:
                     raise LibraryError('Missing committed transformation proof')
-                admission.update(transformation=copy_records.restore_pages(parts[-3], parts[-2]), manifest=dict(parts[-1]))
-            record['admission'] = admission
-        if parts[-8] is not None:
-            record['reader_selection'] = selection.restore(tuple(parts[11:-7]))
-        record.update(sha256=asset, origins=parts[-7])
-        for slot, target in parts[-6]:
+                admission.update(transformation=copy_records.restore_pages(transformation, output_pages), manifest=dict(manifest))
+            record['admission'] = dict(sorted(admission.items()))
+        if selection_fields[-1] is not None:
+            record['reader_selection'] = selection.restore(tuple(selection_fields))
+        record.update(sha256=asset, origins=origins)
+        for slot, path in destinations:
             name, _, field = slot.partition('.')
             if field:
-                record[name][field] = target
+                record[name][field] = path
+                record[name] = dict(sorted(record[name].items()))
             else:
-                record[name] = target
-        result.append((asset, record, cover))
+                record[name] = path
+        result.append((asset, dict(sorted(record.items())), cover))
     return result

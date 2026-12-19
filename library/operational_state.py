@@ -627,12 +627,6 @@ class CopyOperations:
             rows = copy_records.records(db, 'WHERE (o.namespace,o.id)=(%s,%s)', (self.namespace, identity))
             return rows[0] if rows else None
 
-    def phase_of(self, identity: str) -> str | None:
-        with self._database.connection() as db:
-            row = db.execute('SELECT phase FROM copy_operations WHERE (namespace,id)=(%s,%s)',
-                             (self.namespace, identity)).fetchone()
-            return row[0] if row else None
-
     def admission(self, asset: str, operation: str) -> dict[str, Any] | None:
         with self._database.connection() as db:
             return copy_records.admission(db, asset, operation)

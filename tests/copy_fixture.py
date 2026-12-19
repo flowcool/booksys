@@ -10,7 +10,7 @@ def copy_operation(asset: str, identity: str, *, status: str = 'holding', phase:
              'signature': 'c' * 64, 'status': status, 'created_at': created_at,
              'target': f'{ADMISSION_ROOTS[status]}/album--{asset}--{"c" * 12}',
              'manifest': {'book.cbz': 'd' * 64, 'fiche.md': 'e' * 64}}
-    if phase == 'committed':
+    if phase in ('prepared', 'verified', 'published', 'committed'):
         value['transformation'] = {'source_asset_sha256': asset}
     return {**value, **changes}
 

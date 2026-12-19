@@ -155,7 +155,7 @@ class AdmissionTests(unittest.TestCase):
     def test_recovery_recomputes_the_readback_after_an_interruption(self):
         from unittest.mock import patch
 
-        for phase in ('prepared', 'verified', 'after_substitution'):
+        for phase in ('prepared', 'verified', 'after_substitution', 'published'):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 catalog, reception, _, key = setup_library(root, self)
@@ -176,6 +176,7 @@ class AdmissionTests(unittest.TestCase):
                 result = publisher.operations.get(initial['id'])
                 self.assertEqual(result['phase'], 'committed')
                 self.assertEqual(result['manifest'], initial['manifest'])
+                self.assertFalse((publisher.journals/'evidence'/initial['id']).exists())
 
     def test_copy_scope_is_checked_on_insert_and_recovery_only_reads_selected_asset(self):
         from unittest.mock import Mock

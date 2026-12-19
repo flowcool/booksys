@@ -260,9 +260,9 @@ class Store:
 
     @staticmethod
     def _rows(db: DeadlineConnection, kind: str, where: str, params: tuple[Any, ...] = (),
-              *, cold: bool = True) -> list[tuple[str, dict[str, Any], str | None]]:
+              *, cold: bool = True, admission_proof: bool = True) -> list[tuple[str, dict[str, Any], str | None]]:
         if kind == 'assets':
-            return asset_records.rows(db, where, params, cold=cold)
+            return asset_records.rows(db, where, params, cold=cold, admission_proof=admission_proof)
         columns = ','.join('a.' + name for name, _, _ in FIELDS['origins'])
         rows = []
         for ident, payload, *fields in db.execute(f'SELECT a.id,a.payload,{columns} FROM origins a ' + where, params):
@@ -406,8 +406,18 @@ class Store:
                 db, kind, 'WHERE ' + ' AND '.join(conditions) + ' ORDER BY a.id LIMIT %s',
                 (after, *(filters[key] for key in sorted(filters) if filters[key] is not None), limit))]
 
+    def discovery_set(self, key: str) -> dict[str, Any]:
+        from library.content_screen import excluded, linked_origins, matches
+        with self._database.connection() as db:
+            state = self.working_set('identify', {'assets': [key]}, media=False, _db=db, admission_proof=False)
+            asset = state['assets'].get(key)
+            if asset and asset.get('admission') and not excluded(asset) and matches(asset, linked_origins(state, key)):
+                # The screen hashes the entire asset before recording a protective exclusion.
+                asset['admission'] = copy_records.admission(db, key, asset['admission']['operation'])
+            return state
+
     def working_set(self, action: str, refs: dict[str, list[str]], *, media: bool = True,
-                    _db: DeadlineConnection | None = None,
+                    _db: DeadlineConnection | None = None, admission_proof: bool = True,
                     _payloads: dict[str, dict[str, tuple[str, dict[str, Any]]]] | None = None) -> dict[str, Any]:
         """Resolve relation closure in a consistent snapshot, with exact legacy media.
 
@@ -427,7 +437,7 @@ class Store:
                 if (kind, ident) in visited:
                     continue
                 visited.add((kind, ident))
-                rows = self._rows(db, kind, 'WHERE a.id=%s', (ident,))
+                rows = self._rows(db, kind, 'WHERE a.id=%s', (ident,), admission_proof=admission_proof)
                 if not rows:
                     continue
                 _, record, cover = rows[0]
@@ -468,14 +478,18 @@ class Store:
         result = hashlib.sha256()
         def add(value: Any) -> None:
             raw = encode(value).encode()
-            result.update(len(raw).to_bytes(8, 'big')); result.update(raw)
+            result.update(len(raw).to_bytes(8, 'big'))
+            result.update(raw)
         with self._database.connection() as db:
             revision, ledger = self.check(db)
             add({'schema': 1, 'revision': revision, 'ledger': ledger})
             for kind in TABLES:
                 add(kind)
-                for ident, record, cover in self._rows(db, kind, 'ORDER BY a.id'):
-                    add([ident, self._media(record, cover)])
+                after = ''
+                while rows := self._rows(db, kind, 'WHERE a.id>%s ORDER BY a.id LIMIT 128', (after,)):
+                    for ident, record, cover in rows:
+                        add([ident, self._media(record, cover)])
+                    after = rows[-1][0]
         return result.hexdigest()
 
     def audit(self) -> None:
@@ -483,12 +497,22 @@ class Store:
             self.verify(db)
             db.execute('SET CONSTRAINTS ALL IMMEDIATE')
             state = empty()
+            covers: list[str] = []
             for kind in TABLES:
-                state[kind] = {ident: record for ident, record, _ in self._rows(db, kind, 'ORDER BY a.id', cold=False)}
-            # Admission media and proof are verified at their effect boundaries.
-            for record in state['assets'].values():
-                record.pop('admission', None)
-            validate(state)
+                for ident, record, cover in self._rows(db, kind, 'ORDER BY a.id', cold=False):
+                    state[kind][ident] = record
+                    if cover is not None:
+                        covers.append(cover)
+            parents = dict(db.execute('SELECT source,target FROM origin_parent'))
+        for cover in covers:
+            self._media({}, cover)
+        for record in state['assets'].values():
+            # The copy writer and recovery validate admission proof at the effect boundary.
+            record.pop('admission', None)
+        validate(state)
+        if parents != {ident: record['parent_origin'] for ident, record in state['origins'].items()
+                       if record.get('parent_origin')}:
+            raise LibraryError('Catalogue parent relation differs from origin')
 
     @staticmethod
     def _guard_keys(state: dict[str, Any], claims: dict[str, list[str]] | None = None) -> set[str]:

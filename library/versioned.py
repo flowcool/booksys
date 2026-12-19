@@ -23,7 +23,7 @@ from library.postgres import Database, DeadlineConnection
 TABLES = ('captured_sources', 'captured_downloads', 'captured_download_links', 'collection_categories', 'collection_submissions',
           'collection_checkpoints',
           'fiche_progress', 'retirement_acquisitions', 'retired_packages', 'retired_links', 'retirement_cursor',
-           'routing_packages', 'copy_operations', 'submission_links', 'routing_members', 'asset_admission')
+          'routing_packages', 'copy_operations', 'submission_links', 'routing_members', 'asset_admission')
 
 ChangeToken = tuple[tuple[int, ...], ...]
 

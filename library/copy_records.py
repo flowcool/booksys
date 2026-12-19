@@ -30,7 +30,7 @@ def schema(db: DeadlineConnection) -> None:
             previous_operation TEXT COLLATE "C" CHECK(previous_operation<>id),
             selection TEXT COLLATE "C" REFERENCES reader_selections(digest),
             proof_digest TEXT COLLATE "C", residual TEXT NOT NULL,
-            CHECK(phase <> 'committed' OR proof_digest IS NOT NULL),
+            CHECK(phase NOT IN ('prepared','verified','published','committed') OR proof_digest IS NOT NULL),
             PRIMARY KEY(namespace,id), UNIQUE(namespace,asset,id),
             FOREIGN KEY(namespace,asset,previous_operation) REFERENCES copy_operations(namespace,asset,id))
         """)
@@ -46,6 +46,12 @@ def schema(db: DeadlineConnection) -> None:
                 PRIMARY KEY(namespace,operation{extra_key}),
                 FOREIGN KEY(namespace,operation) REFERENCES copy_operations(namespace,id) ON DELETE CASCADE)
             """)
+    db.execute("""
+        ALTER TABLE reader_selections
+        ADD COLUMN namespace TEXT COLLATE "C" GENERATED ALWAYS AS ('admission'::text) STORED,
+        ADD FOREIGN KEY(namespace,duplicate_of,default_operation)
+            REFERENCES copy_operations(namespace,asset,id) DEFERRABLE INITIALLY DEFERRED
+        """)
     db.execute('CREATE INDEX copy_proof_pages ON copy_proof(page_manifest)')
     db.execute('CREATE INDEX copy_operations_target ON copy_operations(target,namespace,id)')
     db.execute('CREATE INDEX copy_operations_previous ON copy_operations(namespace,asset,previous_operation)')
@@ -86,7 +92,7 @@ def restore_pages(raw: str, pages: str | None) -> Any:
     value = decode(raw)
     if pages is not None:
         value['page_manifest'] = decode(pages)
-    return value
+    return dict(sorted(value.items()))
 
 
 def manifest(db: DeadlineConnection, namespace: str, operation: str) -> dict[str, str]:
@@ -153,11 +159,13 @@ def records(db: DeadlineConnection, where: str, params: tuple[Any, ...]) -> list
                 raise LibraryError('Previous admission is unavailable')
         if selected is not None:
             value['reader_selection'] = selection.restore(tuple(fields[pivot + 8:-1]))
-        if transformation is not None:
+        if expected is not None:
+            if transformation is None:
+                raise LibraryError('Missing transformation proof')
             value['transformation'] = proof(transformation, pages, expected)
         if aborted is not None:
             value['aborted_partial_manifests'] = decode(aborted)
-        result.append(value)
+        result.append(dict(sorted(value.items())))
     return result
 
 
@@ -169,7 +177,7 @@ def insert(db: DeadlineConnection, namespace: str, value: dict[str, Any]) -> Non
         raise LibraryError('Previous admission differs from its operation')
     reserved = {*COLUMNS, 'id', 'previous', 'manifest', 'reader_selection', 'conflict',
                 'transformation', 'aborted_partial_manifests'}
-    residual = {name: item for name, item in value.items() if name not in reserved or item is None}
+    residual = {name: item for name, item in value.items() if name not in reserved or (item is None and name != 'conflict')}
     fields = {name: value.get(name) for name in COLUMNS}
     for name in DATES:
         fields[name], spelling = date_parts(fields[name])
@@ -217,33 +225,40 @@ def advance(db: DeadlineConnection, namespace: str, value: dict[str, Any], expec
     key = namespace, value['id']
     if value['phase'] not in TRANSITIONS.get(expected, set()):
         raise LibraryError('Copy operation result conflict')
-    row = db.execute("""
-        SELECT phase,proof_digest FROM copy_operations WHERE (namespace,id)=(%s,%s) FOR UPDATE
-        """, key).fetchone()
-    if row is None or row[0] != expected:
-        raise LibraryError('Copy operation result conflict')
     phase = value['phase']
     transform = value.get('transformation')
-    proof_hash = row[1]
-    if transform is not None and phase in ('prepared', 'committed'):
-        incoming = value_digest(transform)
-        if proof_hash is None:
+    scope = (*key, expected, value['asset'], value['target'], value['signature'])
+    predicate = '(namespace,id,phase,asset,target,signature)=(%s,%s,%s,%s,%s,%s)'
+    if phase in ('prepared', 'committed'):
+        row = db.execute(f'SELECT proof_digest FROM copy_operations WHERE {predicate} FOR UPDATE', scope).fetchone()
+        if row is None:
+            raise LibraryError('Copy operation result conflict')
+        incoming = value_digest(transform) if transform is not None else None
+        if row[0] is None:
+            if incoming is None:
+                raise LibraryError('Missing transformation proof')
             retain_proof(db, key, value)
             db.execute("UPDATE copy_operation_files SET digest=%s WHERE (namespace,operation)=(%s,%s) AND name='book.cbz'",
                        (value['manifest']['book.cbz'], *key))
             selected = selection.retain(db, value.get('reader_selection'))
-            db.execute('UPDATE copy_operations SET proof_digest=%s,selection=%s WHERE (namespace,id)=(%s,%s)',
-                       (incoming, selected, *key))
-            proof_hash = incoming
-        elif incoming != proof_hash:
-            raise LibraryError('Copy transformation proof changed')
+        else:
+            if incoming != row[0] or value['manifest'] != manifest(db, *key):
+                raise LibraryError('Copy transformation proof changed')
+            selected = None
+        changed = db.execute(f"""
+            UPDATE copy_operations SET phase=%s,committed_at=%s,proof_digest=%s,selection=coalesce(%s,selection)
+            WHERE {predicate}
+            """, (phase, value.get('committed_at'), incoming, selected, *scope))
+    else:
+        params: tuple[Any, ...] = (phase, *scope)
+        if phase in ('verified', 'published'):
+            predicate += ''' AND EXISTS (
+                SELECT 1 FROM copy_operation_files f
+                WHERE (f.namespace,f.operation)=(copy_operations.namespace,copy_operations.id)
+                    AND f.name='book.cbz' AND f.digest=%s)'''
+            params += (value['manifest']['book.cbz'],)
+        changed = db.execute(f'UPDATE copy_operations SET phase=%s WHERE {predicate}', params)
+    if changed.rowcount != 1:
+        raise LibraryError('Copy operation result conflict')
     if phase == 'capacity_aborted' and 'aborted_partial_manifests' in value:
-        db.execute("""
-            INSERT INTO copy_proof(namespace,operation,aborted_partial_manifests) VALUES (%s,%s,%s)
-            ON CONFLICT(namespace,operation) DO UPDATE SET aborted_partial_manifests=excluded.aborted_partial_manifests
-            """, (*key, encode(value['aborted_partial_manifests'])))
-    if phase == 'committed' and proof_hash is None:
-        raise LibraryError('Missing committed transformation proof')
-    db.execute("""
-        UPDATE copy_operations SET phase=%s,committed_at=%s WHERE (namespace,id)=(%s,%s)
-        """, (phase, value.get('committed_at'), *key))
+        retain_proof(db, key, value)

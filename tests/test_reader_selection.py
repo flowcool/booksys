@@ -408,7 +408,7 @@ class ReaderSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
                 retirement.run(*args, action='retire-and-reclaim')
             alias.unlink()
-            with patch.object(retirement.operations, 'for_asset', return_value=[{'phase': 'prepared'}]):
+            with patch.object(retirement.operations, 'has_nonterminal', return_value=True):
                 with self.assertRaisesRegex(LibraryError, 'Admission recovery is pending'):
                     retirement.run(*args, action='retire-and-reclaim')
             with patch('library.reading_retirement.atomic_yaml', side_effect=RuntimeError('before receipt')):

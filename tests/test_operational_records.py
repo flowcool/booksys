@@ -66,11 +66,12 @@ class OperationalRecordsTest(unittest.TestCase):
         owner=CopyOperations(self.database,'admission')
         owner.phase(old)
         completion=owner.prepare({**old,'phase':'committed'}, expected='transforming')
-        owner.phase({**old,'phase':'prepared'}, expected='transforming')
+        new = copy_operation('a' * 64, 'copy', phase='prepared')
+        owner.phase(new, expected='transforming')
         with self.assertRaisesRegex(LibraryError,'Copy operation result conflict'):
             with self.database.connection(write=True) as db:
                 apply_completion(db,completion)
-        self.assertEqual(owner.get('copy'), {**old, 'phase': 'prepared'})
+        self.assertEqual(owner.get('copy'), new)
         with self.database.connection() as db:
             self.assertEqual(db.execute("SELECT phase FROM copy_operations WHERE id='copy'").fetchone(),
                              ('prepared',))

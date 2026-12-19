@@ -16,7 +16,7 @@ def schema(db: DeadlineConnection) -> None:
     db.execute("""
         CREATE TABLE reader_selections(
             digest TEXT COLLATE "C" PRIMARY KEY, duplicate_of TEXT COLLATE "C",
-            default_operation TEXT, operation TEXT, signature TEXT, journal TEXT, review TEXT,
+            default_operation TEXT COLLATE "C", operation TEXT, signature TEXT, journal TEXT, review TEXT,
             residual TEXT NOT NULL)
         """)
     db.execute('CREATE INDEX reader_selections_default ON reader_selections(duplicate_of) WHERE duplicate_of IS NOT NULL')
@@ -29,7 +29,7 @@ def retain(db: DeadlineConnection, value: dict[str, Any] | None) -> str | None:
     columns = [field for field in COLUMNS if type(value.get(field)) is str]
     residual = {field: item for field, item in value.items() if field not in columns}
     args = [value.get(field) if field in columns else None for field in COLUMNS]
-    db.execute('INSERT INTO reader_selections VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',
+    db.execute('INSERT INTO reader_selections(digest,duplicate_of,default_operation,operation,signature,journal,review,residual) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',
                (key, *args, encode(residual)))
     return key
 
@@ -39,4 +39,4 @@ def restore(row: tuple[Any, ...]) -> dict[str, Any]:
     for name, item in zip(COLUMNS, row[:-1], strict=True):
         if item is not None:
             value.setdefault(name, item)
-    return value
+    return dict(sorted(value.items()))

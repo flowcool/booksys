@@ -35,7 +35,7 @@ asset_fact AS MATERIALIZED (
             AND m.input_rev LIKE 'identification-replay:%') AS identification_replay_scheduled,
     coalesce(ar.work ->> 'reason', '(no work result)') AS reason,
     coalesce(ar.work -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
-    jsonb_path_exists(ar.evidence, '$.barcode.codes[*].isbn') AS has_isbn,
+    coalesce(jsonb_path_exists(ar.evidence, '$.barcode.codes[*].isbn'), false) AS has_isbn,
     coalesce(ar.evidence -> 'printed' ->> 'status', '(not read)') AS printed,
     jsonb_array_length(CASE WHEN jsonb_typeof(ar.decision -> 'bdnex' -> 'candidates') = 'array'
       THEN ar.decision -> 'bdnex' -> 'candidates' ELSE '[]'::jsonb END) AS bdnex_candidates,
