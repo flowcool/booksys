@@ -10,7 +10,6 @@ from typing import Any
 from library.primitives import LibraryError
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.readers import COMIC_SUFFIXES, MAX_CBZ_FILE, READER_POLICY
-from library.xmlmetadata import validate_xml
 
 VERSION = 'booksys-cbz-2'
 
@@ -18,7 +17,6 @@ VERSION = 'booksys-cbz-2'
 def build_archive(source: Path, destination: Path, xml: bytes, asset_hash: str, *,
                   source_identity: FileIdentity | None = None,
                   check_capacity: Callable[[], None] = lambda: None) -> dict[str, Any]:
-    validate_xml(xml)
     source, destination = source.absolute(), destination.absolute()
     if source.suffix.lower() not in COMIC_SUFFIXES:
         raise LibraryError('Transform source differs from identified comic asset')

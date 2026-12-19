@@ -594,8 +594,6 @@ class ReadingPublisher:
             for parent in (target.parent.parent, target.parent):
                 if parent.exists() or parent.is_symlink():
                     self.directory(parent)
-            if target.exists() or target.is_symlink():
-                raise LibraryError('Unmanaged reading target already exists')
 
             keys: dict[str, str] | None = None
             if book.issue_key != book.legacy_issue_key:

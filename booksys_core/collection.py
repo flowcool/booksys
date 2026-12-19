@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from collections.abc import Callable
 from pathlib import Path
 import re
-import shutil
 import time
 from typing import Any
 from urllib.parse import urlsplit, parse_qsl, urlencode
@@ -146,14 +145,12 @@ def export_completed_pass(directory: Path, downloader: Pyload) -> None:
 
 
 def run_fiche_once(directory: Path, browser: Byparr, downloader: Pyload, root: Path,
-                   minimum_free: int = 0, *, source_only: str | None = None,
+                   *, source_only: str | None = None,
                    completions: list[OperationalCompletion] | None = None) -> bool:
     """Attempt one eligible fiche between monitor cycles. Never change the queue."""
     with (directory / "pipeline.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         scheduled_browser = ScheduledCalls(directory, browser)
-        if shutil.disk_usage(root).free < minimum_free:
-            raise CollectionError("Free disk reserve reached during fiche preservation")
         state = CollectorState(directory).captured()
         journal = CollectorState(directory).monitor()
         path = directory / "fiches.yaml"
@@ -225,7 +222,7 @@ def run_fiche_once(directory: Path, browser: Byparr, downloader: Pyload, root: P
         return attempted
 
 def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
-             category: str = DEFAULT_CATEGORY, minimum_free: int = 0, *,
+             category: str = DEFAULT_CATEGORY, *,
              clock: Callable[[], float] = time.time,
              monotonic: Callable[[], float] = time.monotonic,
              max_seconds: float = 420, max_items: int = 20,
@@ -350,8 +347,6 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 if browser_timeout is not None:
                     fetch.timeout = browser_timeout
                 downloader.fetch_image = bounded_cover
-            if shutil.disk_usage(directory).free < minimum_free:
-                raise CollectionError('Free disk reserve reached; submissions stopped')
             reserve(35)
             status = downloader.call('status_server')
             if status['pause'] or not status['download']:
