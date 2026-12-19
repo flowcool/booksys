@@ -77,6 +77,37 @@ class WorkActorTests(unittest.TestCase):
     def enqueue_copy(self, state: dict[str, Any], key: str, *, now: datetime) -> None:
         self.work.add('copies', key, input_rev=projection(state, key)['signature'], method=METHODS['copies'], now=now)
 
+    def test_stale_copy_finishes_only_when_the_current_projection_is_admitted(self) -> None:
+        catalog = Catalog(self.store.directory, store=self.store)
+        state = catalog.read()
+        already_admitted = '4' * 64
+        awaiting_admission = '5' * 64
+        old_signature = 'a' * 64
+        for key in (already_admitted, awaiting_admission):
+            self.copies_asset(state, key)
+            current = projection(state, key)
+            state['assets'][key]['admission'] = {
+                'operation': '1' * 32, 'status': current['status'], 'target': current['target'],
+                'signature': current['signature'] if key == already_admitted else 'b' * 64,
+                'manifest': {'book.cbz': 'c' * 64, 'fiche.md': 'd' * 64},
+            }
+        catalog.save(state, expected=state['revision'])
+        execute = Mock(side_effect=AssertionError('Stale task reached the copy writer'))
+        actor = self.copies_actor(execute)
+        with patch('library.stage_runtime.require_nas'), \
+                patch.object(actor, 'receipt', side_effect=AssertionError('Stale task opened a copy journal')) as receipt:
+            for key, outcome, expected in ((already_admitted, 'done', 'done'),
+                                           (awaiting_admission, 'inputs_changed', 'waiting')):
+                with self.subTest(asset=key):
+                    self.work.add('copies', key, input_rev=old_signature, method=METHODS['copies'], now=T0)
+                    claim = self.work.claim('copies', 'previous-worker', now=T0)
+                    assert claim is not None
+                    self.work.retry(claim, 'interrupted', timedelta(0), now=T0)
+                    self.assertEqual(actor.step(now=T0), outcome)
+                    self.assertEqual(self.state('copies', key), expected)
+            receipt.assert_not_called()
+        execute.assert_not_called()
+
     def test_waiting_copies_claims_are_bounded_and_backlog_drains(self) -> None:
         catalog = Catalog(self.store.directory, store=self.store)
         state = catalog.read()

@@ -160,6 +160,9 @@ class StageRuntime:
                                 or asset.get('work_result', {}).get('collection') != 'webtoon'):
                     return 'inputs_changed'
                 from library.admission import current_projection
-                if current_projection(current, task.entity, self.catalog.directory)['signature'] != task.input_revision:
-                    return 'inputs_changed'
+                from library.reader_selection import copies_signature
+
+                signature = current_projection(current, task.entity, self.catalog.directory)['signature']
+                if signature != task.input_revision:
+                    return 'superseded' if copies_signature(asset) == signature else 'inputs_changed'
         return self.native.ready(task, now=stamp) if task.stage not in ('metadata', 'copies') else ''
