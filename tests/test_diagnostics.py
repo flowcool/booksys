@@ -32,6 +32,117 @@ class DiagnosticTests(unittest.TestCase):
             sink.emit.assert_called_once_with(child)
             registration.assert_called_once_with(sink.close)
 
+    @unittest.skipUnless(os.path.isdir('/proc/self/task'), 'Linux thread counters required')
+    def test_idle_writer_has_no_periodic_wakeups(self):
+        from pathlib import Path
+        with open(os.devnull, 'wb') as stream:
+            emitter = Emitter(stream.fileno())
+            try:
+                status = Path(f'/proc/self/task/{emitter.thread.native_id}/status')
+
+                def wakeups():
+                    for line in status.read_text().splitlines():
+                        if line.startswith('voluntary_ctxt_switches:'):
+                            return int(line.split()[1])
+                    self.fail('Missing thread context switch count')
+
+                time.sleep(0.05)
+                before = wakeups()
+                time.sleep(0.2)
+                # Allow the initial park if scheduling delayed thread startup.
+                self.assertLessEqual(wakeups() - before, 1)
+            finally:
+                emitter.close()
+            self.assertFalse(emitter.thread.is_alive())
+
+    def test_full_queue_close_is_bounded_and_drains_in_order(self):
+        import tempfile
+        import threading
+        from unittest.mock import patch
+
+        entered = threading.Event()
+        release = threading.Event()
+        write = os.write
+
+        def delayed_write(fd, value):
+            if fd != emitter.fd:
+                return write(fd, value)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError('Test did not release sink')
+            return write(fd, value)
+
+        with tempfile.TemporaryFile() as stream:
+            emitter = Emitter(stream.fileno())
+            with patch('booksys_core.diagnostics.os.write', side_effect=delayed_write):
+                try:
+                    records = [event(service='library', stage='local', code='progress',
+                                     reason='none', attempt=i) for i in range(257)]
+                    self.assertTrue(emitter.emit(records[0]))
+                    self.assertTrue(entered.wait(2))
+                    for record in records[1:]:
+                        self.assertTrue(emitter.emit(record))
+                    self.assertFalse(emitter.emit(records[0]))
+                    self.assertFalse(emitter.emit({}))
+                    self.assertEqual(emitter.degradation(), {
+                        'queued_count': 256, 'dropped_count': 1, 'rejected_count': 1})
+                    started = time.monotonic()
+                    emitter.close()
+                    self.assertLess(time.monotonic() - started, 0.25)
+                    self.assertFalse(emitter.emit(records[0]))
+                finally:
+                    release.set()
+                    emitter.close()
+                    emitter.thread.join(2)
+                self.assertFalse(emitter.thread.is_alive())
+            stream.seek(0)
+            rows = [parse_event(line) for line in stream.read().decode().splitlines()]
+            self.assertEqual([row for row in rows if row['code'] != 'recovered'], records)
+            notices = [row for row in rows if row['code'] == 'recovered']
+            self.assertEqual(len(notices), 1)
+            self.assertEqual((notices[0]['dropped_count'], notices[0]['rejected_count']), (2, 1))
+            self.assertEqual(emitter.degradation()['queued_count'], 0)
+
+    def test_default_emitter_flushes_at_process_exit(self):
+        import subprocess
+        import sys
+
+        script = """
+from booksys_core.diagnostics import emit
+for attempt in range(3):
+    assert emit(service='library', stage='local', code='progress', attempt=attempt)
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                                text=True, timeout=5, check=True)
+        self.assertEqual([parse_event(line)['attempt'] for line in result.stderr.splitlines()],
+                         [0, 1, 2])
+
+    @unittest.skipUnless(hasattr(os, 'fork'), 'fork required')
+    def test_forked_child_exit_preserves_parent_emitter(self):
+        import subprocess
+        import sys
+
+        script = """
+import os
+import sys
+import warnings
+from booksys_core.diagnostics import emit
+assert emit(service='library', stage='local', code='progress', attempt=0)
+# Exercise the inherited atexit callback without creating a child writer.
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore', DeprecationWarning)
+    child = os.fork()
+if child == 0:
+    sys.exit(0)
+_, status = os.waitpid(child, 0)
+assert status == 0
+assert emit(service='library', stage='local', code='progress', attempt=1)
+"""
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                                text=True, timeout=5, check=True)
+        self.assertEqual([parse_event(line)['attempt'] for line in result.stderr.splitlines()],
+                         [0, 1])
+
     def test_full_pipe_and_queue_never_delay_business_and_account_for_loss(self):
         read_fd, write_fd = os.pipe()
         os.set_blocking(write_fd, False)
@@ -45,9 +156,14 @@ class DiagnosticTests(unittest.TestCase):
             started = time.monotonic()
             for _ in range(600):
                 emitter.emit(event(service='library', stage='diagnostics', code='progress', reason='none'))
-            emitter.close()
             self.assertLess(time.monotonic() - started, 1)
-            self.assertGreater(emitter.degradation()['dropped_count'], 0)
+            started = time.monotonic()
+            emitter.close()
+            self.assertLess(time.monotonic() - started, 0.25)
+            emitter.thread.join(2)
+            self.assertFalse(emitter.thread.is_alive())
+            self.assertEqual(emitter.degradation()['dropped_count'], 600)
+            self.assertEqual(emitter.degradation()['queued_count'], 0)
         finally:
             os.close(write_fd)
             os.close(read_fd)
