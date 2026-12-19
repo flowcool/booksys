@@ -39,13 +39,11 @@ registry digests, visibility and image labels with the release notes and commit.
 
 A published GitHub release triggers the workflow. The workflow verifies that
 its numeric tag points to an ancestor of protected `main`. For each image,
-a parallel job builds one OCI archive with SBOM and maximum provenance,
-runs the existing probes and vulnerability and secret gates, then pushes
-that archive by digest after verifying bootstrap access and visibility.
-It signs and verifies the digest with keyless Cosign
-for the release workflow and tag. The `tags` job waits for all three image
-jobs, verifies the signed digests with authentication, then sets and reads
-back the version tags before the notes job records the digests. The manual
+a parallel job builds one OCI archive and runs the native probes, vulnerability
+gate and secret scan. It verifies private bootstrap access, then pushes the
+tested archive by digest. The tags job checks all three digests, revision and
+version labels, and existing tags before any version tag write. It reads back
+each tag before the notes job records the digests. The manual
 BDneX lab workflow accepts these notes or the source manifest from a historical
 public release.
 
