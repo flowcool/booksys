@@ -732,7 +732,7 @@ class ContinuousReadingTests(unittest.TestCase):
         state = catalog.working_set('admit', {'assets': [asset_id]})
         state['assets'][asset_id]['overrides'] = {'family': None}
         catalog.save(state, expected=state['revision'])
-        self.assertEqual(continuous.actor.step(now=now), 'defer')
+        self.assertEqual(continuous.actor.step(now=now), 'blocked')
         continuous.discover(now)
         self.assertEqual(continuous.work.counts('reading'), {'reading': {'blocked': 1}})
         self.assertFalse(publisher.records())
@@ -850,8 +850,16 @@ class ContinuousReadingTests(unittest.TestCase):
                         with ZipFile(reading / target) as archive:
                             self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
-                    self.assertEqual(outcome, 'retry')
-                    self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
+                    refused = case.startswith('special-')
+                    self.assertEqual(outcome, 'failed' if refused else 'blocked')
+                    event = continuous.work.events('reading', asset_id)[0]
+                    self.assertIn(error, event[3])
+                    if refused:
+                        self.assertTrue(event[3].startswith('class=refused '))
+                    with catalog.backend()._database.connection() as db:
+                        self.assertEqual(db.execute(
+                            "SELECT attempts FROM work_items WHERE stage='reading' AND item=%s", (asset_id,)
+                        ).fetchone(), (int(refused),))
                     self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
 
     def test_alternate_copy_failures_wait_and_reopen_when_selection_clears(self) -> None:
@@ -966,7 +974,9 @@ class ContinuousReadingTests(unittest.TestCase):
         service.after = first
         self.assertEqual(service.step(), 'blocked')
         self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1, 'ready': 1}})
-        self.assertEqual(work.events('reading', first)[0][2:], ('blocked', 'reading_alternate_copy_selection'))
+        event = work.events('reading', first)[0]
+        self.assertEqual(event[2], 'blocked')
+        self.assertIn('Reading issue has an unresolved alternate copy', event[3])
         self.assertEqual(service.step(), 'done')
         self.assertEqual({record['asset'] for record in publisher.records().values()}, {second})
         self.assertEqual(service.step(), 'idle')
@@ -1076,7 +1086,8 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.primitives import LibraryLockBusy
-        from library.reading_continuous import POLL_SECONDS, ReadingContinuous
+        from library.reading_continuous import ReadingContinuous
+        from library.work_actor import SHARED_DELAY
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -1102,14 +1113,14 @@ class ContinuousReadingTests(unittest.TestCase):
             self.assertEqual(normal.step(), 'idle')
             # A previously queued job from before the backfill method was marked separately.
             normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
-            self.assertEqual(normal.step(), 'done')
+            self.assertEqual(normal.step(), 'failed')
             self.assertFalse(list(reading.rglob('*.cbz')))
 
             normal.backfill = True
             with patch.object(publisher, 'publish', side_effect=LibraryLockBusy('fixture')):
                 self.assertEqual(normal.step(), 'defer')
             self.assertEqual(normal.step(), 'idle')
-            clock.now.return_value = now + timedelta(seconds=POLL_SECONDS)
+            clock.now.return_value = now + SHARED_DELAY
             self.assertEqual(normal.step(), 'done')
         self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
 
@@ -1336,17 +1347,24 @@ class ContinuousReadingTests(unittest.TestCase):
         target = reading / 'comics/Archived series/Archived series #007 - Other title.cbz'
         target.parent.mkdir(parents=True, mode=0o755)
         target.parent.parent.chmod(0o755)
-        target.write_bytes(b'local collection')
+        alias = target.with_name(target.name.lower())
+        alias.write_bytes(b'local collection')
 
         native = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(native.close)
         native.step()
         work = WorkItems(catalog.backend()._database)
         self.addCleanup(work.close)
-        self.assertEqual(work.counts('reading'), {'reading': {'waiting': 1}})
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
         events = work.events('reading', asset_id)
-        self.assertIn('Unmanaged reading target already exists', events[0][3])
-        self.assertEqual(target.read_bytes(), b'local collection')
+        self.assertIn('Relocation would create a case or Unicode collision', events[0][3])
+        retained = alias.rename(reading / 'retained.cbz')
+        now = datetime.now(timezone.utc)
+        native.after = ''
+        native.discover(now)
+        self.assertEqual(native.actor.step(now=now), 'done')
+        self.assertTrue(target.is_file())
+        self.assertEqual(retained.read_bytes(), b'local collection')
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),

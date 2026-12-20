@@ -30,15 +30,20 @@ REASONS = frozenset(('none', 'unknown', 'browser_busy', 'remote_rate_limited', '
     'queue_snapshot_unavailable', 'native_package_unavailable', 'routing_prerequisites',
     'retirement_prerequisites', 'native_prerequisites_unavailable', 'reconciliation_required',
     'batch_pending', 'batch_unavailable', 'reader_unavailable', 'evidence_pending', 'intake_pending',
-    'step_failed', 'step_deferred'))
+    'step_failed', 'step_deferred', 'copy_readback_pending', 'scope_refused'))
 REF_KINDS = ('source', 'package', 'file', 'origin', 'asset', 'decision', 'operation', 'task')
 ERRORS = frozenset(('TimeoutError', 'OSError', 'ValueError', 'TypeError', 'KeyError', 'LibraryError',
                    'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired',
                    'BudgetWait', 'LibraryLockBusy', 'ResultInputsChanged', 'TelegramSourceUnavailable',
+                   'StorageUnavailable', 'WorkRefused', 'WorkHeld', 'WorkWait',
                    'CodecError', 'LockNotAvailable', 'QueryCanceled', 'DeadlockDetected', 'DiskFull', 'InterfaceError'))
 FIELDS = frozenset(('schema', 'event_id', 'at', 'service', 'stage', 'code', 'level', 'reason', 'cycle_id',
     'request_id', 'operation_id', 'refs', 'title', 'duration_ms', 'wait_ms', 'attempt', 'repeat_count',
-    'dropped_count', 'next_attempt', 'exception_type', 'message', 'cause_type', 'detail', 'stack', 'measurements', 'queue', 'outcome', 'rejected_count', 'dependency', 'http_status', 'task_state'))
+    'dropped_count', 'next_attempt', 'exception_type', 'message', 'cause_type', 'detail', 'stack', 'measurements', 'queue', 'outcome', 'rejected_count', 'dependency', 'http_status', 'task_state', 'failure_class'))
+WORK_STAGES = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
+               'copies': 'publication', 'reading': 'publication', 'reading-retire': 'retirement',
+               'routing': 'downloads', 'retirement': 'retirement'}
+FAILURE_CLASSES = ('refused', 'local_fault')
 REQUIRED = frozenset(('schema', 'event_id', 'at', 'service', 'stage', 'code', 'level', 'reason', 'refs'))
 
 
@@ -126,6 +131,8 @@ def validate(value: Any) -> dict[str, Any]:
         raise ValueError('Invalid provider dependency')
     if 'http_status' in value and (type(value['http_status']) is not int or not 100 <= value['http_status'] <= 599):
         raise ValueError('Invalid provider HTTP status')
+    if 'failure_class' in value and value['failure_class'] not in FAILURE_CLASSES:
+        raise ValueError('Invalid work failure class')
     if 'task_state' in value and value['task_state'] not in ('ready', 'claimed', 'waiting', 'blocked', 'done', 'failed', 'superseded'):
         raise ValueError('Invalid task state')
     refs = value['refs']
@@ -429,8 +436,11 @@ def exception_details(exc: BaseException) -> dict[str, Any]:
     reason = 'unexpected_exception'
     if isinstance(exc, sqlite3.OperationalError) and getattr(exc, 'sqlite_errorcode', 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         reason = 'storage_busy'
-    elif type(exc).__name__ == 'LibraryError' and exc.args == ('storage_busy',):
-        reason = 'storage_busy'
+    elif type(exc).__name__ == 'LibraryError' and exc.args in (('storage_busy',), ('processing_lock_busy',)):
+        # The older catalogue lock adapters expose these two exact sentinels.
+        reason = exc.args[0]
+    elif isinstance(typed_reason := getattr(exc, 'reason', None), str) and typed_reason in REASONS:
+        reason = typed_reason
     elif isinstance(exc, FileNotFoundError) or type(exc).__name__ == 'ReaderUnavailable':
         reason = 'missing_dependency'
     elif isinstance(exc, ValueError):
