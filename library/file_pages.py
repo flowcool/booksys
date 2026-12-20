@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import io
 from pathlib import Path
-from typing import Any, Iterator
+from collections.abc import Generator
+from typing import Any
 import zipfile
 
 from PIL import Image, ImageOps
@@ -22,7 +23,7 @@ def boundary(count: int) -> list[int]:
 
 
 def selected_pages(path: Path, format: str, manifest: list[dict[str, Any]],
-                   pages: list[int]) -> Iterator[tuple[int, str, bytes]]:
+                   pages: list[int]) -> Generator[tuple[int, str, bytes], None, None]:
     if format == 'pdf':
         from library.pdf_pages import run_poppler
 

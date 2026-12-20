@@ -19,12 +19,13 @@ from library.bdnex_protocol import FamilyLookup, bedetheque_album_id
 from library.candidate_concordance import catalogue_family_for, decide
 from library.cover_sift import METHOD, THRESHOLD, FUNCTION_VERSION, PREPROCESSING
 from library.primitives import LibraryError, digest
+from library.reader_inputs import FileIdentity, fingerprint
 from library.work_identity import (
     NUMBERED_SERIES_ALIASES, asset_assertions, creator_names, informative, normalized, present,
     uses_candidate_concordance,
 )
 
-CoverSource = Callable[[], Path]
+CoverSource = Callable[[], Path | tuple[Path, FileIdentity]]
 CATALOGUE_UNIQUE_THRESHOLD = 20.0  # Florent, 2026-11-25: only for a catalogue-unique album.
 CATALOGUE_IDENTIFICATION_METHOD = 'catalogue-unique-cover-v1'
 
@@ -305,7 +306,11 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
             return
         reference = response['body']
         receipt['reference_sha256'] = hashlib.sha256(reference).hexdigest()
-        archive_path = source()  # Existing resolver rechecks source/parent hashes even on reuse.
+        resolved = source()  # Recheck source provenance even on comparison cache hits.
+        archive_path, identity = (resolved, None) if isinstance(resolved, Path) else resolved
+        if identity is not None and fingerprint(archive_path) != identity:
+            review('extraction_unavailable')
+            return
         # Failures and passes within a fallback chain reuse only identical inputs.
         reuse_key = digest({'asset': asset['sha256'], 'evidence': {k: v for k, v in evidence.items()
             if k != 'cover_confirmation'}, 'member': member, 'policy': receipt['order_policy'],
@@ -318,7 +323,8 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
         else:
             with tempfile.TemporaryDirectory(dir=decode.WORK_ROOT) as directory:
                 extracted = decode.run('first_page', archive_path, {'asset_sha256': asset['sha256'],
-                    'reader_policy': reader_policy, 'member': member}, destination=Path(directory))
+                    'reader_policy': reader_policy, 'member': member, 'source_identity': identity},
+                    destination=Path(directory))
                 member = extracted.get('member') if pdf else member
                 if (extracted.get('status') != 'extracted' or extracted.get('input_sha256') != asset['sha256']
                         or not member):

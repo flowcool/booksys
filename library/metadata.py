@@ -23,6 +23,7 @@ from library.cover_transport import fetch_binary
 if TYPE_CHECKING:
     from library.bdnex import BDneXClient
     from library.cover_confirmation import CoverSource
+    from library.reader_inputs import FileIdentity
 
 PROVIDER_BUDGET: ContextVar[RollingBudget | None] = ContextVar('current_provider_budget', default=None)
 
@@ -455,7 +456,8 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
     from library.asset_evidence import bind_evidence
     from library.evidence_stage import accepted_identity, current_barcode
     from library.file_evidence import label_hint_queries, printed_evidence
-    from library.origins import resolve_asset
+    from library.origins import resolve_verified_origin
+    from library.readers import READER_POLICY
     from library.printed_model import single_printed_isbn
     from library.work_enrichment import enrich_work
 
@@ -463,8 +465,26 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
     barcode = current_barcode(asset, asset_id)
     if barcode.get('codes') and not asset.get('printed'):
         asset['printed'] = printed_evidence(asset_id, barcode, [])
-    cover_source = (lambda: resolve_asset(store, reception, state, asset_id)) if reception is not None else None
-    _prepare_album(state, asset_id, providers, references, cover_source=cover_source)
+
+    def cover_source() -> Path | tuple[Path, FileIdentity]:
+        assert reception is not None
+        media_format = asset.get('format')
+        manifest = asset.get('page_manifest')
+        pages = asset.get('pages')
+        # Version 4 changed the size limit. Version 3 proves the same page order.
+        proven = (asset.get('status') == 'validated' and asset.get('reader_policy') in ('single-comic-3', READER_POLICY)
+                  and type(pages) is int and pages > 0
+                  and (media_format == 'pdf' or (media_format in ('cbz', 'cbr') and bool(manifest)
+                                                 and len(manifest) == pages)))
+        origin_id, path, identity = resolve_verified_origin(store, reception, state, asset_id,
+                                                           reuse_intake_digest=proven)
+        origin = state['origins'][origin_id]
+        if proven and not origin.get('parent_origin') and origin.get('fingerprint') == list(identity):
+            return path, identity
+        return path
+
+    source = cover_source if reception is not None else None
+    _prepare_album(state, asset_id, providers, references, cover_source=source)
     content_screen.check_catalogue(asset, origins, ())
     result = asset['work_result']
     if result['status'] in ('private', 'periodical') or result.get('reason_code') == 'periodical_issue_uncertain':
@@ -510,7 +530,7 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
                 providers.events.append({'dependency': 'gemini', 'status': 'unavailable',
                                          'reason': 'Gemini output truncated'})
         if queries:
-            enrich_work(state, asset_id, providers, cover_source=cover_source, fallback_queries=queries)
+            enrich_work(state, asset_id, providers, cover_source=source, fallback_queries=queries)
             content_screen.check_catalogue(asset, origins, ())
     return state
 
