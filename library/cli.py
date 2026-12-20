@@ -174,7 +174,7 @@ def main() -> int:
         else:
             # A local mutation is a manual cycle, serialized with the service.
             with lock(args.state / 'library-cycle.lock', blocking=False):
-                if args.command not in ('admit', 'reconcile'):
+                if args.command not in ('admit', 'reconcile', 'recheck-reviews'):
                     from library.operational_state import CopyOperations
                     operations = CopyOperations(Catalog(args.state).backend()._database, 'admission')
                     if operations.has_nonterminal():

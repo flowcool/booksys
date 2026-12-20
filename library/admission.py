@@ -521,6 +521,9 @@ class AdmissionPublisher(AdmissionRecovery):
                       else self.operations.for_asset(asset, self.operation_applies))
         for op in sorted(operations, key=lambda value: (value['phase'] == 'committed', value['created_at'])):
             self.reconcile_operation(op)
+            if self.prepared:
+                # The catalogue still names the replaced copy until the caller commits this result.
+                return operations
         entries = (self.store.records('assets') if asset is None
                    else [(asset, self.store.backend().get('assets', asset, media=False) or {})])
         for key, entry in entries:
