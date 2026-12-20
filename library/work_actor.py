@@ -10,7 +10,6 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 from booksys_core.diagnostics import WORK_STAGES, context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
-from booksys_core.errors import NativeRefusal
 from library.locking import commit_guard, effect_guard, mutation_guard
 from library.postgres import CommitUnknown, storage_unavailable
 from library.primitives import LibraryError
@@ -44,7 +43,7 @@ def failure(exc: BaseException) -> tuple[str, BaseException]:
         seen.add(id(cause))
         if isinstance(cause, CommitUnknown):
             break
-        if isinstance(cause, (WorkRefused, NativeRefusal)):
+        if isinstance(cause, WorkRefused):
             return 'refused', cause
         if isinstance(cause, WorkHeld):
             return 'held', cause

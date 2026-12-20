@@ -303,6 +303,22 @@ class WorkActorTests(unittest.TestCase):
         receipt.assert_called_once()
         run.assert_called_once()
 
+    def test_native_refusal_keeps_three_attempts_and_reads_back(self) -> None:
+        from booksys_core.errors import NativeRefusal
+
+        self.work.max_attempts['routing'] = 3
+        self.work.add('routing', 'asset', input_rev='r', method='m', now=T0)
+        run = Mock(side_effect=NativeRefusal('pyLoad rejected get_package_data'))
+        receipt = Mock(return_value=('absent', 'no effect'))
+        actor = self.actor(run, queue='routing', clock=None, receipt=receipt)
+        for minutes, state in ((0, 'waiting'), (5, 'waiting'), (20, 'failed')):
+            self.assertEqual(actor.step(now=T0 + timedelta(minutes=minutes)), 'retry')
+            self.assertEqual(self.state('routing', 'asset'), state)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(receipt.call_count, 2)
+        self.assertIn('class=local_fault attempts exhausted: submission_refused',
+                      self.work.events('routing', 'asset')[0][3])
+
     def test_nested_failure_keeps_request_and_attempt_when_refs_change(self):
         from unittest.mock import patch
         from booksys_core.diagnostics import event, emit
