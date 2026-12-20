@@ -64,6 +64,7 @@ class StageRuntime:
                 # commits the row stamps with it. Read both in this snapshot.
                 # Asset writes own the evidence, decision, admission and origin links.
                 # Origin writes also reach parents and the other members of their bundle.
+                # Ordered lookups keep each edge read keyed despite recursive row estimates.
                 through = checkpoint.get('through', revision)
                 changed = [key for key, in db.execute("""
                     WITH RECURSIVE changed_assets AS (
@@ -71,7 +72,10 @@ class StageRuntime:
                     ), changed_origins AS (
                         SELECT id FROM origins WHERE revision>%s AND revision<=%s
                         UNION
-                        SELECT target FROM asset_origin JOIN changed_assets ON source=changed_assets.id
+                        SELECT linked_origin.target FROM changed_assets
+                        CROSS JOIN LATERAL (
+                            SELECT target FROM asset_origin WHERE source=changed_assets.id ORDER BY position
+                        ) linked_origin
                     ), linked(id) AS (
                         SELECT id FROM changed_origins
                         UNION
@@ -84,7 +88,10 @@ class StageRuntime:
                     ), changed(id) AS (
                         SELECT id FROM changed_assets
                         UNION
-                        SELECT source FROM asset_origin JOIN linked ON target=linked.id
+                        SELECT owner.source FROM linked
+                        CROSS JOIN LATERAL (
+                            SELECT source FROM asset_origin WHERE target=linked.id ORDER BY source
+                        ) owner
                     )
                     SELECT id FROM changed WHERE id>%s ORDER BY id LIMIT 100
                     """, (seen, through, seen, through, checkpoint.get('changed_after', '')))]

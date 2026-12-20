@@ -14,6 +14,14 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS origins_external_reopen
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS assets_revision ON booksys.assets(revision,id);
 
+CREATE INDEX CONCURRENTLY IF NOT EXISTS origins_revision ON booksys.origins(revision,id);
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_queued_package
+    ON booksys.collection_submissions(package_id) WHERE status='queued';
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS retirement_pending_release
+    ON booksys.retirement_acquisitions(source) WHERE phase='deleting' AND release;
+
 CREATE INDEX CONCURRENTLY IF NOT EXISTS copy_operations_pending_classified
     ON booksys.copy_operations(namespace,created_at,id)
     WHERE status='classified' AND phase IN ('transforming','prepared','verified','published');
@@ -28,6 +36,9 @@ BEGIN
         ('work_recent_copies', 'work_items'),
         ('origins_external_reopen', 'origins'),
         ('assets_revision', 'assets'),
+        ('origins_revision', 'origins'),
+        ('collection_queued_package', 'collection_submissions'),
+        ('retirement_pending_release', 'retirement_acquisitions'),
         ('copy_operations_pending_classified', 'copy_operations')
     ) AS expected(index_name, table_name)
     WHERE NOT EXISTS (

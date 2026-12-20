@@ -118,6 +118,8 @@ def schema(db: DeadlineConnection) -> None:
         for column, _, kind in columns:
             db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
     db.execute('ALTER TABLE collection_checkpoints ADD COLUMN remote_deadline_kind TEXT')
+    db.execute("CREATE INDEX collection_queued_package ON collection_submissions(package_id) WHERE status='queued'")
+    db.execute("CREATE INDEX retirement_pending_release ON retirement_acquisitions(source) WHERE phase='deleting' AND release")
     db.execute('CREATE TABLE origin_destinations(origin TEXT COLLATE "C" NOT NULL REFERENCES origins(id) '
                'ON DELETE CASCADE,slot TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(origin,slot))')
     db.execute('CREATE INDEX origin_destinations_target ON origin_destinations(target,origin)')
@@ -216,7 +218,18 @@ def records(db: DeadlineConnection, table: str, suffix: str = '', params: tuple[
         result.append((*row[:len(keys)],value))
     if table=='collection_submissions' and result:
         children: dict[tuple[Any,...],list[Any]] = {}
-        for source,role,position,url in db.execute('SELECT source,role,position,url FROM submission_links WHERE source=ANY(%s) ORDER BY source,role,position',([row[0] for row in result],)):
+        if len(result) <= 100:
+            # Even a bounded page can make ANY choose a full read of submission_links.
+            links = '''
+                SELECT link.source,link.role,link.position,link.url FROM unnest(%s::text[]) AS selected(source)
+                CROSS JOIN LATERAL (
+                    SELECT source,role,position,url FROM submission_links
+                    WHERE source=selected.source ORDER BY role,position
+                ) link
+                '''
+        else:
+            links = 'SELECT source,role,position,url FROM submission_links WHERE source=ANY(%s) ORDER BY source,role,position'
+        for source,role,position,url in db.execute(links, ([row[0] for row in result],)):
             children.setdefault((source,role),[]).append(url)
         for source,record in result:
             for role in ('links','all_links','primary_links'):

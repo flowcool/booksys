@@ -81,6 +81,7 @@ def schema(db: DeadlineConnection) -> None:
             id TEXT COLLATE "C" PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT COLLATE "C" NOT NULL,
             source_ref TEXT COLLATE "C", pid BIGINT, fid BIGINT, asset_id TEXT COLLATE "C", state TEXT COLLATE "C")
         """)
+    db.execute('CREATE INDEX origins_revision ON origins(revision,id)')
     for column in ('source_ref', 'pid', 'fid', 'asset_id'):
         db.execute(f'CREATE INDEX origins_{column} ON origins({column},id)')
     db.execute("""
