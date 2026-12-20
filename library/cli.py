@@ -49,6 +49,8 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
+    recheck = commands.add_parser('recheck-reviews', help='List unconfirmed-work holds without a current review lead')
+    recheck.add_argument('--apply', action='store_true', help='Release the listed holds and let discovery publish them')
     for name in ('admit', 'reconcile', 'preflight', 'reader-selection'):
         command = commands.add_parser(name)
         command.add_argument('--reception', type=Path, required=name != 'reader-selection')
@@ -135,6 +137,10 @@ def run(args: argparse.Namespace) -> Any:
         from library.series_evidence import requeue_series
 
         return requeue_series(store, args.method, apply_changes=args.apply)
+    if args.command == 'recheck-reviews':
+        from library.reader_selection import recheck_reviews
+
+        return recheck_reviews(store, apply_changes=args.apply)
     if args.lab:
         qualification = lab_preflight(args.reception, args.library, args.state)
     elif args.isolated:
@@ -163,7 +169,7 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series') and not args.apply):
+        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'recheck-reviews') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.
