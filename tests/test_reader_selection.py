@@ -158,6 +158,17 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertNotEqual(fresh['manifest']['fiche.md'], stranded['manifest']['fiche.md'])
         self.assertEqual(manifest(publisher.recovery / (stranded['id'] + '-unadmitted')), stranded['manifest'])
 
+    def test_worker_recovers_a_replacement_interrupted_after_the_previous_move(self):
+        store, _, key, publisher = self.copies()
+        previous, stranded = self.strand_after_previous_move(publisher, key)
+        prepared = []
+        worker = AdmissionPublisher(store, publisher.reception, publisher.root,
+                                    isolated=True, local_recovery=True, prepared=prepared)
+        worker.reconcile(asset=key)
+        self.assertEqual([row.value['id'] for row in prepared[0].completions], [stranded['id']])
+        self.assertEqual(manifest(publisher.root / stranded['target']), stranded['manifest'])
+        self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
+
     def test_first_holding_rollback_resumes_after_target_move(self):
         store, _, key, publisher = self.copies()
         stranded = self.strand_copy(publisher, key, 'published')
@@ -1093,10 +1104,17 @@ class ReaderSelectionTests(unittest.TestCase):
         admission = state['assets'][second]['admission']
         state['assets'][second]['reader_selection'] = {'review': 'work_unconfirmed', 'signature': admission['signature']}
         store.save(state, expected=state['revision'])
+        unrelated = self.add_copy(store, reception, 4, [image_bytes()] * 4)
+        self.identify(store, unrelated, {'title': 'Unrelated work'})
+        self.strand_copy(publisher, unrelated, 'prepared')
         command = ['--state', str(store.directory), 'recheck-reviews']
         self.assertEqual(run(parser().parse_args(command)), {'held': 2, 'releasable_assets': [second]})
         self.assertIn('reader_selection', store.get('assets', second))
-        self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'held': 2, 'released_assets': [second]})
+        with patch.object(CopyOperations, 'has_nonterminal', return_value=True):
+            self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'held': 2, 'released_assets': []})
+        with patch('sys.argv', ['booksys', *command, '--apply']), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), {'held': 2, 'released_assets': [second]})
         self.assertNotIn('reader_selection', store.get('assets', second))
         self.assertEqual(store.get('assets', second)['admission'], admission)
         self.assertEqual(store.get('assets', third)['reader_selection']['review'], 'work_unconfirmed')

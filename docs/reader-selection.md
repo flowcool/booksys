@@ -20,7 +20,8 @@ name as their title.
 A hold stays with its copy until the copy changes. After a change of the
 comparison rule, list the unconfirmed-work holds that no longer have a review
 lead. Stop discovery and copies before you add `--apply`. Discovery then
-publishes the released copies. The command moves no file.
+publishes the released copies. The command moves no file. It skips an asset
+with an unfinished copy; run it again after that copy completes.
 
 ```sh
 python -m library.cli --state "$STATE" recheck-reviews

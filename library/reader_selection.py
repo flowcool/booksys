@@ -96,8 +96,10 @@ def copies_signature(asset: dict[str, Any]) -> str | None:
 def recheck_reviews(catalog: Catalog, *, apply_changes: bool) -> dict[str, Any]:
     """Release the unconfirmed-work holds that the current comparison no longer supports."""
     from library.content_screen import blocked
+    from library.operational_state import CopyOperations
 
     store = catalog.backend()
+    operations = CopyOperations(store._database, 'admission')
     works = [(key, identity(summary)) for key, summary in store.classified_works()]
     with store._database.connection() as db:
         held = {row[0] for row in db.execute(
@@ -112,7 +114,7 @@ def recheck_reviews(catalog: Catalog, *, apply_changes: bool) -> dict[str, Any]:
         state = catalog.result_set('admit', {'assets': [key]}, media=False)
         asset = state['assets'][key]
         selection, admission = asset.get('reader_selection', {}), asset.get('admission', {})
-        if (blocked(state, key) or selection.get('review') != 'work_unconfirmed'
+        if (blocked(state, key) or operations.has_nonterminal(key) or selection.get('review') != 'work_unconfirmed'
                 or admission.get('status') != 'classified'
                 or selection.get('signature') != admission.get('signature')):
             continue
