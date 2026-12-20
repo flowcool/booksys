@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from library.work_identity import IDENTITY_FIELDS, accepted_work, creator_names, informative, normalized
+
+if TYPE_CHECKING:
+    from library.catalog import Catalog
 
 
 def identity(asset: dict[str, Any]) -> dict[str, Any]:
@@ -37,6 +40,11 @@ def work_comparison(left: dict[str, Any], right: dict[str, Any]) -> tuple[bool, 
     numbered = a.get('series') and a.get('number') and all(a[k] == b.get(k) for k in ('series', 'number'))
     titled = a.get('title') and a['title'] == b.get('title')
     if not (reference or numbered or titled):
+        return False, False
+    # Many volumes use the series name as their title. Another number or series
+    # with another Bedetheque album then proves another work.
+    if (not reference and not numbered and 'bedetheque' in shared
+            and any(a.get(k) and b.get(k) and a[k] != b[k] for k in ('series', 'number'))):
         return False, False
     if (any(a[k] != b[k] for k in a.keys() & b.keys())
             or any(not left['refs'][p] & right['refs'][p] for p in shared)):
@@ -83,3 +91,32 @@ def output_pages(asset: str, record: dict[str, Any]) -> tuple[str, ...]:
 
 def copies_signature(asset: dict[str, Any]) -> str | None:
     return (asset.get('reader_selection') or asset.get('admission') or {}).get('signature')
+
+
+def recheck_reviews(catalog: Catalog, *, apply_changes: bool) -> dict[str, Any]:
+    """Release the unconfirmed-work holds that the current comparison no longer supports."""
+    from library.content_screen import blocked
+
+    store = catalog.backend()
+    works = [(key, identity(summary)) for key, summary in store.classified_works()]
+    with store._database.connection() as db:
+        held = {row[0] for row in db.execute(
+            "SELECT a.id FROM assets a JOIN reader_selections s ON s.digest=a.selection "
+            "WHERE coalesce(s.review, s.residual::json->>'review')='work_unconfirmed'")}
+    cleared = [key for key, work in works if key in held and work
+               and not any(peer != key and work_comparison(work, other)[0] for peer, other in works)]
+    if not apply_changes:
+        return {'held': len(held), 'releasable_assets': cleared}
+    released = []
+    for key in cleared:
+        state = catalog.result_set('admit', {'assets': [key]}, media=False)
+        asset = state['assets'][key]
+        selection, admission = asset.get('reader_selection', {}), asset.get('admission', {})
+        if (blocked(state, key) or selection.get('review') != 'work_unconfirmed'
+                or admission.get('status') != 'classified'
+                or selection.get('signature') != admission.get('signature')):
+            continue
+        asset.pop('reader_selection')
+        catalog.save(state, expected=state['revision'])
+        released.append(key)
+    return {'held': len(held), 'released_assets': released}

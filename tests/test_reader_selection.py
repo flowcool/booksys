@@ -1066,6 +1066,41 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertTrue(row['reason'])
                 self.assertEqual(row['publication'], 'classified')
 
+    def test_a_volume_titled_like_its_series_is_not_an_alternate_copy(self):
+        store, reception, first, publisher = self.copies()
+        work = {'family': 'Manga', 'series': 'Quartet', 'title': 'Quartet'}
+        others = [self.add_copy(store, reception, index, [image_bytes()] * index) for index in range(2, 6)]
+        self.identify(store, first, {**work, 'number': 1}, '101')
+        publisher.publish_asset(first)
+        cases = (({**work, 'number': 2}, '102', None),
+                 ({**work, 'series': 'Another quartet', 'number': 9}, '103', None),
+                 ({**work, 'number': 4}, None, 'work_unconfirmed'),
+                 ({**work, 'number': 1}, '105', 'work_unconfirmed'))
+        for key, (fields, reference, review) in zip(others, cases):
+            with self.subTest(fields=fields, reference=reference):
+                self.identify(store, key, fields, reference)
+                publisher.publish_asset(key)
+                self.assertEqual(store.get('assets', key).get('reader_selection', {}).get('review'), review)
+
+    def test_recheck_releases_only_the_holds_without_a_current_lead(self):
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()] * 2)
+        third = self.add_copy(store, reception, 3, [image_bytes()] * 3)
+        for key, number, reference in ((first, 1, '101'), (second, 2, '102'), (third, 1, '103')):
+            self.identify(store, key, {'series': 'Quartet', 'title': 'Quartet', 'number': number}, reference)
+            publisher.publish_asset(key)
+        state = store.working_set('admit', {'assets': [second]})
+        admission = state['assets'][second]['admission']
+        state['assets'][second]['reader_selection'] = {'review': 'work_unconfirmed', 'signature': admission['signature']}
+        store.save(state, expected=state['revision'])
+        command = ['--state', str(store.directory), 'recheck-reviews']
+        self.assertEqual(run(parser().parse_args(command)), {'held': 2, 'releasable_assets': [second]})
+        self.assertIn('reader_selection', store.get('assets', second))
+        self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'held': 2, 'released_assets': [second]})
+        self.assertNotIn('reader_selection', store.get('assets', second))
+        self.assertEqual(store.get('assets', second)['admission'], admission)
+        self.assertEqual(store.get('assets', third)['reader_selection']['review'], 'work_unconfirmed')
+
     def test_double_seven_stays_in_holding_without_confirmed_identity(self):
         store, reception, first, publisher = self.copies()
         for key in (first, self.add_copy(store, reception, 2, [image_bytes()]),

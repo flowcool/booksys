@@ -11,6 +11,22 @@ An asset already in holding can gain a duplicate reference when identification
 completes. Its holding copy stays in place. Periodicals and webtoons use their
 existing publication rules.
 
+A shared title alone does not hold a copy when the series or number differs
+and Bedetheque identifies two different albums. Many volumes use the series
+name as their title.
+
+## Recheck older holds
+
+A hold stays with its copy until the copy changes. After a change of the
+comparison rule, list the unconfirmed-work holds that no longer have a review
+lead. Stop discovery and copies before you add `--apply`. Discovery then
+publishes the released copies. The command moves no file.
+
+```sh
+python -m library.cli --state "$STATE" recheck-reviews
+python -m library.cli --state "$STATE" recheck-reviews --apply
+```
+
 ## Preview
 
 Run the report with the selected catalogue and reader library. This command
