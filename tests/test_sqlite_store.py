@@ -76,6 +76,9 @@ class StoreTests(unittest.TestCase):
         from library.locking import defer_contention
         with defer_contention():
             raise LibraryError('storage_busy')
+        from library.postgres import StatementDeadline
+        with defer_contention():
+            raise StatementDeadline('PostgreSQL operation deadline expired')
         with self.assertRaisesRegex(LibraryError, 'source_policy_changed'), defer_contention():
             raise LibraryError('source_policy_changed')
         with self.assertRaisesRegex(LibraryError, 'lost authority'), defer_contention():
