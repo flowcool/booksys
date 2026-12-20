@@ -11,11 +11,12 @@ from collections.abc import Callable, Iterator
 from typing import Any, TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
 from library.multipart_model import is_multipart
 from library.origins import TelegramSourceUnavailable, archive_source_stamp, external_source_path, is_archive_origin
 from library.store import Change, PreparedResult
-from library.primitives import LibraryError, WorkingState, digest, now
+from library.primitives import TABLES, LibraryError, WorkingState, digest, now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS, same_file_identity
 from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, inspect_file, fingerprint, sha256, READER_POLICY
 
@@ -317,21 +318,54 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
     engine = {'bundle': BUNDLE_POLICY, 'reader': READER_POLICY, 'decoder_readiness': readiness}
     bundle_engine = digest(engine)
     generic_bundle_engine = digest({**engine, 'generic_archive': GENERIC_ARCHIVE_POLICY})
-    def load_asset(key: str) -> None:
+    def refresh_asset(key: str, oid: str, token: dict[str, Any]) -> None:
+        refs = {kind: set(ids) for kind, ids in token['refs'].items()}
+        refs.setdefault('assets', set()).add(key)
+        origin_ids = refs.setdefault('origins', set())
+        origin_ids.add(oid)
+        fresh = store.result_set(token['action'], {kind: sorted(ids) for kind, ids in refs.items()},
+                                 claims=token['claims'], media=False)
+        assert isinstance(fresh, WorkingState) and fresh.conflict is not None
+        # File validation used the old origin records. Reuse it only while they still match.
+        old_origins = state.original['origins']
+        if any(fresh['origins'].get(ident) != old_origins.get(ident)
+               for ident in origin_ids | old_origins.keys()):
+            raise ResultInputsChanged('Intake origin changed during asset load')
+        for kind in TABLES:
+            before, after = state.original[kind], state[kind]
+            for ident in before.keys() | after.keys():
+                if before.get(ident) == after.get(ident):
+                    continue
+                if fresh.original[kind].get(ident) != before.get(ident):
+                    raise ResultInputsChanged('Intake update changed during asset load')
+                if ident in after:
+                    fresh[kind][ident] = after[ident]
+                else:
+                    del fresh[kind][ident]
+        store.verify_result(fresh.conflict)
+        state.update(fresh)
+        state.original, state.conflict = fresh.original, fresh.conflict
+
+    def load_asset(key: str, oid: str) -> None:
         if key in state['assets']:
             return
         assert state.conflict is not None
         try:
-            state.conflict = store.extend_result(state.conflict, {'assets': [key]})
-            existing = store.working_set('retire', {'assets': [key]}, media=False)
-            # Bind the canonical read to the expanded snapshot, including absent keys.
-            store.verify_result(state.conflict)
+            try:
+                expanded = store.extend_result(state.conflict, {'assets': [key]})
+                existing = store.working_set('retire', {'assets': [key]}, media=False)
+                # Bind the canonical read to the expanded snapshot, including absent keys.
+                store.verify_result(expanded)
+            except ResultInputsChanged:
+                refresh_asset(key, oid, state.conflict)
+                return
         except (LibraryError, OSError) as exc:
             from booksys_core.diagnostics import emit, exception_details
             emit(service='library', stage='local', code='failed', **exception_details(exc))
             # Same boundary as save(): a transient conflict retries the step, it never rejects the file.
             raise RuntimeError('Intake asset load failed') from exc
-        for kind in ('assets', 'origins'):
+        state.conflict = expanded
+        for kind in TABLES:
             for ident, record in existing[kind].items():
                 if ident not in state[kind]:
                     state[kind][ident] = copy.deepcopy(record)
@@ -493,7 +527,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                         old_origin = previous
                         if old_origin and old_origin['sha256'] and old_origin['sha256'] != key:
                             raise LibraryError('Origin bytes changed after identification')
-                        load_asset(key)
+                        load_asset(key, oid)
                         asset = state['assets'].setdefault(key, {**result, 'origins': [], 'assertions': [],
                             'overrides': {}, 'disposition': 'pending', 'captured_hints': {}})
                         if not asset['assertions']:

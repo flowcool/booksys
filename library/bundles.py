@@ -223,7 +223,7 @@ def retain(source: Path, state_dir: Path, *, stable_seconds: float = 2,
 def receive_bundle(state: dict[str, Any], state_dir: Path, source: Path, oid: str,
                    origin: dict[str, Any], hint: dict[str, Any], *, save: Callable[[], None],
                    stable_seconds: float = 2, parts: list[Path] | None = None, detached: bool = False,
-                   load_asset: Callable[[str], None] | None = None) -> None:
+                   load_asset: Callable[[str, str], None] | None = None) -> None:
     previous = state['origins'].get(oid, {})
     stamp = list(fingerprint(source))
     if previous.get('bundle') and (not matches_retained(source, previous.get('fingerprint', []), previous['sha256'],
@@ -238,7 +238,7 @@ def receive_bundle(state: dict[str, Any], state_dir: Path, source: Path, oid: st
 def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, Any], oid: str,
                   origin: dict[str, Any], hint: dict[str, Any], *, stamp: list[int],
                   stable_seconds: float = 2, save: Callable[[], None] = lambda: None,
-                  parts: list[Path] | None = None, load_asset: Callable[[str], None] | None = None) -> None:
+                  parts: list[Path] | None = None, load_asset: Callable[[str, str], None] | None = None) -> None:
     from library.intake import decoder_readiness, retry_at
     readiness = decoder_readiness()
     previous = state['origins'].get(oid, {})
@@ -301,7 +301,7 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
                          intake_next_attempt=time.time() + 300)
             if result['status'] == 'validated':
                 if load_asset is not None:
-                    load_asset(member['sha256'])
+                    load_asset(member['sha256'], cid)
                 asset = state['assets'].setdefault(member['sha256'], {**result, 'origins': [],
                     'assertions': [], 'overrides': {}, 'disposition': 'pending', 'captured_hints': {}})
                 if not asset['assertions']:

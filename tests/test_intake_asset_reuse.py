@@ -13,7 +13,7 @@ import zipfile
 
 from PIL import Image
 
-from booksys_core.errors import LibraryError
+from booksys_core.errors import LibraryError, ResultInputsChanged
 from library.catalog import Catalog
 from library.intake import receive
 from library.primitives import digest
@@ -197,17 +197,19 @@ class IntakeAssetReuseTests(unittest.TestCase):
         self.assertEqual([part.read_bytes() for part in parts],
                          [b'unchanged tracked volume 1', b'unchanged tracked volume 2'])
 
-    def test_t7_multipart_asset_conflict_retries_without_rejecting_the_member(self) -> None:
+    def test_t7_persistent_multipart_asset_conflict_leaves_member_unrejected(self) -> None:
         content = comic()
         key = hashlib.sha256(content).hexdigest()
         _, original = self.ingest(1, content)
-        with patch.object(Catalog, 'extend_result', side_effect=LibraryError('Result conflict: relevant inputs changed')), \
+        conflict = ResultInputsChanged('Result conflict: relevant inputs changed')
+        with patch.object(Catalog, 'verify_result', side_effect=conflict) as verify, \
                 patch('booksys_core.diagnostics.emit') as diagnostic:
             with self.assertRaisesRegex(RuntimeError, 'Intake asset load failed'):
                 self.ingest_multipart(content)
+        self.assertEqual(verify.call_count, 2)
         diagnostic.assert_called_once()
         event = diagnostic.call_args.kwargs
-        self.assertEqual(event['exception_type'], 'LibraryError')
+        self.assertEqual(event['exception_type'], 'ResultInputsChanged')
         self.assertEqual((event['service'], event['stage'], event['code']), ('library', 'local', 'failed'))
         self.assertIn('load_asset', [frame['function'] for frame in event['stack']])
         self.assertEqual(event['message'], 'Result conflict: relevant inputs changed')
@@ -217,3 +219,60 @@ class IntakeAssetReuseTests(unittest.TestCase):
                              for _, origin in self.catalog.records('origins') if origin['source'] == source))
         _, child, _ = self.ingest_multipart(content)
         self.assertEqual(set(self.catalog.get('assets', key)['origins']), {original, child})  # type: ignore[index]
+
+    def test_t8_multipart_asset_read_refreshes_after_concurrent_metadata(self) -> None:
+        content = comic()
+        key = hashlib.sha256(content).hexdigest()
+        _, original = self.ingest(1, content)
+        verify_result = self.catalog.verify_result
+        wrote_metadata = False
+
+        def verify_after_metadata_write(conflict: dict[str, Any]) -> None:
+            nonlocal wrote_metadata
+            if not wrote_metadata:
+                concurrent = self.catalog.result_set('retire', {'assets': [key]}, media=False)
+                concurrent['assets'][key].update(overrides={'title': 'New operator title'}, disposition='retained')
+                self.catalog.save(concurrent, expected=concurrent['revision'])
+                wrote_metadata = True
+            verify_result(conflict)
+
+        with patch.object(self.catalog, 'verify_result', side_effect=verify_after_metadata_write):
+            source, child, parts = self.ingest_multipart(content)
+
+        asset = self.catalog.get('assets', key)
+        assert asset is not None
+        self.assertEqual(set(asset['origins']), {original, child})
+        self.assertEqual(asset['overrides'], {'title': 'New operator title'})
+        self.assertEqual(asset['disposition'], 'retained')
+        member = self.catalog.get('origins', child)
+        assert member is not None
+        self.assertEqual(member['availability'], 'validated')
+        parent = self.catalog.get('origins', member['parent_origin'])
+        assert parent is not None
+        self.assertEqual((parent['source'], parent['availability']), (source, 'bundle'))
+        self.assertEqual(parent['sha256'], hashlib.sha256(parts[0].read_bytes()).hexdigest())
+        self.assertEqual([part['path'] for part in parent['source_parts']], [part.name for part in parts])
+
+    def test_t9_multipart_asset_refresh_refuses_a_changed_parent_origin(self) -> None:
+        content = comic()
+        key = hashlib.sha256(content).hexdigest()
+        _, original = self.ingest(1, content)
+        source = 'https://www.bookys-ebooks.com/2-multipart'
+        parent = digest({'source': source, 'pid': 2, 'fid': 21})
+        verify_result = self.catalog.verify_result
+        concurrent_origin = {'source': source, 'pid': 2, 'fid': 21, 'path': 'concurrent.part1.rar',
+                             'availability': 'pending', 'sha256': None}
+
+        def verify_after_origin_write(conflict: dict[str, Any]) -> None:
+            concurrent = self.catalog.result_set('retire', {'origins': [parent]}, media=False)
+            concurrent['origins'][parent] = concurrent_origin
+            self.catalog.save(concurrent, expected=concurrent['revision'])
+            verify_result(conflict)
+
+        with patch.object(self.catalog, 'verify_result', side_effect=verify_after_origin_write):
+            with self.assertRaisesRegex(RuntimeError, 'Intake asset load failed') as failure:
+                self.ingest_multipart(content)
+        self.assertIsInstance(failure.exception.__cause__, ResultInputsChanged)
+        self.assertEqual(str(failure.exception.__cause__), 'Intake origin changed during asset load')
+        self.assertEqual(self.catalog.get('origins', parent), concurrent_origin)
+        self.assertEqual(self.catalog.get('assets', key)['origins'], [original])  # type: ignore[index]
