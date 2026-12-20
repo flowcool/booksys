@@ -18,7 +18,7 @@ from library.operational_state import CollectorState, NativeHistory
 from library.primitives import digest, now
 from library.reception import reception_path
 from mirrors import host_sets, link_identity
-from retirement_history import evidence_digest, history_path, same_package
+from retirement_history import evidence_digest, history_path, same_package, validate_history
 
 
 class Release:
@@ -71,14 +71,17 @@ class Release:
         return None
 
     def candidates(self, limit: int) -> tuple[list[tuple[str, dict[str, Any], dict[str, Any]]], list[dict[str, Any]]]:
-        history = NativeHistory(self.collector, database=self.database)
-        done = history.retirement_sources()
-        routes = history.routing()['packages']
-        state = CollectorState(self.collector, database=self.database)
-        entries = state.monitor()['submissions']
-        records = state.captured()['items']
         live = self._queue()
+        if not live:
+            return [], live
         by_pid = {p['pid']: p for p in live}
+        state = CollectorState(self.collector, database=self.database)
+        entries = state.queued_submissions(pids=list(by_pid))
+        if not entries:
+            return [], live
+        history = NativeHistory(self.collector, database=self.database)
+        done = validate_history(history.retirements(sources=list(entries)))['acquisitions']
+        routes = history.routing(pids=[str(pid) for pid in by_pid])['packages']
         chosen = []
         for source in sorted(entries):
             entry = entries[source]
@@ -90,7 +93,10 @@ class Release:
                 route = None  # an entry of an earlier package that had this id
             if route and (route.get('attempt_pid') is not None or route.get('phase') not in ('stopped', 'active', 'restored')):
                 continue  # fallback attempts and unsettled routes stay with the older retirement path
-            required = self._required(package, entry, records.get(source), route)
+            record = None
+            if route or not self._finished(package):
+                record = state.captured(sources=[source])['items'].get(source)
+            required = self._required(package, entry, record, route)
             if required is None:
                 continue
             host = urlsplit(source).hostname or ''
@@ -149,7 +155,7 @@ class Release:
         active = {d['package_id'] for d in self.client.call('status_downloads')}
         chosen = [c for c in chosen if c[2]['pid'] not in active]
         history = NativeHistory(self.collector, database=self.database)
-        routes = history.routing()['packages']
+        routes = history.routing(pids=[str(package['pid']) for _, _, package in chosen])['packages']
         records = {}
         for source, entry, package in chosen:
             operation: dict[str, Any] = {

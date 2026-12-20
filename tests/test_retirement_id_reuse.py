@@ -9,7 +9,7 @@ from unittest.mock import patch
 from booksys_core.errors import CollectionError
 from library.codec import encode
 from library.operational_fields import sync
-from library.operational_state import NativeHistory
+from library.operational_state import CollectorState, NativeHistory
 from library.primitives import LibraryError, digest, empty
 from library.release import Release
 from postgres_fixture import create_store
@@ -94,8 +94,8 @@ class RetirementGenerationTests(unittest.TestCase):
             self.assertEqual(retained_snapshot([retained], snapshot), [retained])
             with database.connection(write=True) as db:
                 db.execute("UPDATE retirement_acquisitions SET phase='retired'")
-            with self.assertRaisesRegex(LibraryError, 'Operational consistency mismatch'):
-                release.reconcile()
+            self.assertEqual(release.reconcile(), 0)
+            CollectorState(root, database=database).submission(source, {'status': 'queued', 'package_id': 1})
             with self.assertRaisesRegex(LibraryError, 'Operational consistency mismatch'):
                 release.candidates(10)
             self.assertEqual(release.client.deleted, [])
@@ -125,8 +125,9 @@ class RetirementGenerationTests(unittest.TestCase):
                 sync(db, 'retired_links', (source, '1', 0), broken)
             with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
                 retained_snapshot([], snapshot)
-            with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
-                release.reconcile()
+            self.assertEqual(release.reconcile(), 0)
+            self.assertEqual(release.candidates(10), ([], []))
+            release.client.queue = [reused]
             with self.assertRaisesRegex(CollectionError, 'Retirement evidence changed'):
                 release.candidates(10)
 

@@ -497,7 +497,7 @@ class TelegramPullTests(unittest.TestCase):
         self.assertEqual(origin["reader_policy"], "single-comic-3")
 
         retry_at = self.now + timedelta(seconds=30)
-        with patch("library.native_stages.RuntimeObservation.queue", return_value=([], {})):
+        with patch("library.native_stages.RuntimeObservation.intake_queue", return_value=[]):
             self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=retry_at), 1)
             self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=retry_at), 0)
         actor.clock = None
@@ -549,7 +549,7 @@ class TelegramPullTests(unittest.TestCase):
               patch('library.intake.decoder_readiness', return_value='tools-ready'),
               patch('library.decode.WORK_ROOT', str(self.root / 'work')),
               patch('library.stage_runtime.require_nas'),
-              patch('library.native_stages.RuntimeObservation.queue', return_value=([], {})),
+              patch('library.native_stages.RuntimeObservation.intake_queue', return_value=[]),
               patch('library.native_stages.EXTERNAL_POLICY_REOPEN_BATCH', 2)):
             self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 2)
             self.assertEqual(runtime.native.discover_intake(runtime.tasks, now=self.now), 1)

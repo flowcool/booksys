@@ -110,7 +110,8 @@ class StageTasks:
         else:valid=current==(task.input_revision,task.method,task.source_guard)
         if not valid:raise LibraryError('source_changed_rescan_required')
 
-    def scan(self, queue: str, journal: Path, *, now: datetime, kind: str = 'monitor') -> Scan:
+    def scan(self, queue: str, journal: Path, *, now: datetime, kind: str = 'monitor',
+             registered: str | None = None) -> Scan:
         """Rescan a retained bounded journal view; no business step executes here.
 
         T8 owns projections from native collection/routing/retirement formats.
@@ -123,11 +124,18 @@ class StageTasks:
         if self.policy is None:
             return Scan(blocked='source_policy_missing')
         try:
-            source, cursor = self.policy.register(queue, journal,kind=kind)
+            source = registered
+            if source is None:
+                source, _ = self.policy.register(queue, journal, kind=kind)
             projection, registration = self.policy._scan_projection(journal, queue)
-            if decode(registration)['cursor'] != cursor:
-                raise LibraryError('source_cursor_changed')
-            page, continued = projection.page_after(cursor, PAGE)
+            retained = decode(registration)
+            changed = retained.get('sha256') != projection.view['_source_sha256']
+            cursor = retained['cursor']
+            page: tuple[str, ...]
+            if registered is not None and not changed and not cursor and not retained.get('rescan'):
+                page, continued = (), False
+            else:
+                page, continued = projection.page_after(cursor, PAGE)
             obligations = []
             for entity in page:
                 record = projection.view['items'][entity]
@@ -136,7 +144,7 @@ class StageTasks:
                     record.get('blocked', ''), source=source))
             with self.store._database.connection(write=True) as db:
                 self._check(db)
-                guard_keys = {'source:'+source, 'queue:'+queue}
+                guard_keys = {'source:'+source, 'queue:'+queue} if obligations else {'source:'+source}
                 for item in obligations:
                     guard_keys.update(('task:'+item.key, 'task-entity:'+item.stage+':'+item.entity))
                 guards(db, guard_keys)
@@ -158,11 +166,12 @@ class StageTasks:
             from datetime import timedelta
             retry_before = instant(now-timedelta(seconds=60))
             due = {key: source for key, source in sources.items()
-                   if source.get('cursor') or source.get('last_scan', '') <= retry_before}
+                   if source.get('cursor') or source.get('rescan') or source.get('last_scan', '') <= retry_before}
             if not due:
                 return Scan()
             ident, source = min(due.items(), key=lambda item: (item[1].get('last_scan', ''), item[0]))
-            result = self.scan(source['queue'], Path(source['path']), now=now,kind=source.get('kind','monitor'))
+            result = self.scan(source['queue'], Path(source['path']), now=now,kind=source.get('kind','monitor'),
+                               registered=ident)
             if result.blocked and result.blocked != 'source_cursor_changed':
                 self.policy.retain_scan_failure(ident, source, instant(now))
             return result

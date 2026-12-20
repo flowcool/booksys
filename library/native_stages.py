@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import re
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,6 @@ from library.operational_state import CollectorState,RuntimeObservation,Operatio
 # Prefilter only: retirement and routing re-read the live pyLoad queue before any write.
 # Discovery refreshes the snapshot about every minute, but a loaded host stretches that.
 
-_EXTERNAL_SCAN_AT = 0.0
 EXTERNAL_POLICY_REOPEN_BATCH = 100
 _RETIRED_INTAKE_REPLAY_METHOD = METHODS['intake'] + '-retired-replay-v1'
 
@@ -37,6 +35,7 @@ class NativeStages:
         self.catalog, self.reception, self.library, self.collector = catalog, reception, library, collector
         self.browser, self.client = browser, client
         self.snapshots = snapshots
+        self._external_reopen: tuple[int, str] | None = None
 
     def discover_intake(self, tasks: StageTasks, *, now: datetime) -> int:
         if self.snapshots is None:
@@ -50,21 +49,51 @@ class NativeStages:
         backend = self.catalog.backend()
         readiness = decoder_readiness()
         policy_revision = digest({'reader': READER_POLICY, 'decoder_readiness': readiness})
-        reopens = backend.external_intake_reopens(reader_policy=READER_POLICY, decoder_readiness=readiness,
-                                                 input_revision=policy_revision, limit=EXTERNAL_POLICY_REOPEN_BATCH)
-        for oid in reopens:
-            tasks.discover(Obligation('intake', 'external-' + oid, policy_revision, METHODS['intake']), now=now)
-        count = len(reopens)
+        reopen_key = (backend.polled_revision(), policy_revision)
+        count = 0
+        if self._external_reopen != reopen_key:
+            reopens = backend.external_intake_reopens(reader_policy=READER_POLICY, decoder_readiness=readiness,
+                                                     input_revision=policy_revision, limit=EXTERNAL_POLICY_REOPEN_BATCH)
+            for oid in reopens:
+                tasks.discover(Obligation('intake', 'external-' + oid, policy_revision, METHODS['intake']), now=now)
+            if len(reopens) < EXTERNAL_POLICY_REOPEN_BATCH:
+                self._external_reopen = reopen_key
+            count = len(reopens)
         database = backend._database
-        monitor = CollectorState(self.collector,database=database).monitor()
-        queue,_ = RuntimeObservation(database).queue()
-        observed = {p['pid']: p for p in queue}
-        cursor_state=OperationalState(database)
-        cursor={'after':cursor_state.discovery('intake')}
-        sources = sorted(source for source in monitor['submissions'] if source > cursor['after'])[:100]
+        collector = CollectorState(self.collector, database=database)
+        observation = RuntimeObservation(database)
+        queue = observation.intake_queue()
+        cursor_state = OperationalState(database)
+        cursor = cursor_state.discovery('intake')
+        changes = cursor_state.intake_changes()
+        entries = collector.queued_submissions(
+            pids=[p['pid'] for p in queue],
+            sources=list(set(changes) | {source for p in queue
+                         if (source := p.get('retirement_source') or p.get('mirror_source'))}),
+        )
+        from library.intake import GENERIC_ARCHIVE_POLICY
+        from library.bundle_worker import POLICY as BUNDLE_POLICY
+        fingerprint = digest([policy_revision, METHODS['intake'], BUNDLE_POLICY, GENERIC_ARCHIVE_POLICY, sorted(replay_tasks)])
+        stamp = now.timestamp()
+        updated = dict(cursor)
+        if cursor.get('fingerprint') != fingerprint:
+            updated.update(fingerprint=fingerprint, after='', next_pass=0)
+        after = updated.get('after', '')
+        if after or stamp >= updated.get('next_pass', 0):
+            page = collector.queued_submissions(after=after, limit=100)
+            entries.update(page)
+            if not after:
+                updated['next_pass'] = stamp + 86400
+            updated['after'] = next(reversed(page)) if len(page) == 100 else ''
+        sources = sorted(entries)
         retirements = self._intake_retirements(sources)
+        observed = {p['pid']: p for p in queue}
+        historical = {p['pid'] for record in retirements.values() for p in record['packages'].values()
+                      if p['pid'] not in observed}
+        if historical:
+            observed.update({p['pid']: p for p in observation.packages(sorted(historical))})
         for source in sources:
-            entry = monitor['submissions'][source]
+            entry = entries[source]
             if entry.get('status') != 'queued':
                 continue
             packages = intake_packages(observed, source, entry, retirements.get(source, {}))
@@ -84,12 +113,8 @@ class NativeStages:
             tasks.discover(Obligation('intake', task_id, revision, method, replay=replay),
                            now=now, matches_previous=matches_previous)
             count += 1
-        # Discover at most one hundred source obligations per pass and save the continuation cursor.
-        cursor_state.save_discovery(sources[-1] if len(sources) == 100 else '',kind='intake')
-        # The originals do not change: walk the share once a day, not at every 5-30 s sweep (about 1,400 NFS entries).
-        global _EXTERNAL_SCAN_AT
-        if EXTERNAL_ROOT.is_dir() and time.monotonic() >= _EXTERNAL_SCAN_AT:
-            _EXTERNAL_SCAN_AT = time.monotonic() + 86400
+        cursor_state.finish_intake_changes(changes)
+        if stamp >= cursor.get('external_at', 0) and EXTERNAL_ROOT.is_dir():
             for oid, origin in external_origins(EXTERNAL_ROOT):
                 previous = self.catalog.get('origins', oid)
                 if previous is None:
@@ -103,6 +128,9 @@ class NativeStages:
                 tasks.discover(Obligation('intake', 'external-' + oid,
                     digest({'origin': oid, 'reader': READER_POLICY}), METHODS['intake']), now=now)
                 count += 1
+            updated['external_at'] = stamp + 86400
+        if updated != cursor:
+            cursor_state.save_discovery(updated, kind='intake')
         return count
 
     def _intake_retirements(self, sources: list[str]) -> dict[str, Any]:
@@ -193,7 +221,10 @@ class NativeStages:
             from library.intake import receive_external
             from library.origins import TelegramSourceUnavailable
             try:
-                return StepResult('done', prepared=receive_external(self.catalog, task.entity.removeprefix('external-')))
+                successors: list[Obligation] = []
+                prepared = receive_external(self.catalog, task.entity.removeprefix('external-'), at=now,
+                                            successors=successors)
+                return StepResult('done', prepared=prepared, successors=successors)
             except TelegramSourceUnavailable:
                 return StepResult('defer', diagnostic={'reason': 'recovery_wait',
                                   'exception_type': 'TelegramSourceUnavailable', 'message': 'Telegram archive source unavailable'})
@@ -202,14 +233,15 @@ class NativeStages:
             if self.snapshots is None:
                 raise LibraryError('Intake snapshot authority missing')
             from library.intake import receive, retry_at
-            captured = CollectorState(self.collector,database=self.catalog.backend()._database).captured()
+            captured = CollectorState(self.collector,database=self.catalog.backend()._database).captured(sources=[source])
             queue,_ = RuntimeObservation(self.catalog.backend()._database).queue()
             retirements = self._intake_retirements([source])
             from library.store import PreparedResult
             intake_results: list[PreparedResult]=[]
+            intake_successors: list[Obligation] = []
             state = receive(self.catalog, self.reception, captured, monitor, queue,
                     source_only=source, incremental=True, prepared=intake_results, retirements=retirements,
-                    replay_retired=task.method == _RETIRED_INTAKE_REPLAY_METHOD)
+                    replay_retired=task.method == _RETIRED_INTAKE_REPLAY_METHOD, at=now, successors=intake_successors)
             from booksys_core.diagnostics import emit, opaque, diagnostic_fields
             import hashlib
             # Reuse the committed scoped intake result. No diagnostic-only I/O.
@@ -235,7 +267,7 @@ class NativeStages:
                          and (not origin.get('parent_origin') or
                               state['origins'].get(origin['parent_origin'], {}).get('bundle'))
                          if (due := retry_at(origin, bundle=bool(origin.get('bundle_engine_policy')))) is not None]
-            return StepResult('defer' if deadlines else 'done', prepared=intake_results[0],
+            return StepResult('defer' if deadlines else 'done', prepared=intake_results[0], successors=intake_successors,
                               due_at=datetime.fromtimestamp(min(deadlines), timezone.utc) if deadlines else None,
                               diagnostic={'reason': 'recovery_wait'} if deadlines else {})
         if task.stage == 'collection':

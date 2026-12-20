@@ -88,6 +88,11 @@ def apply_completion(db: DeadlineConnection, result: OperationalCompletion) -> N
         sync(db,table,(result.identity,),result.value)
 
 
+
+def note_intake_source(db: DeadlineConnection, source: str) -> None:
+    db.execute("INSERT INTO collection_checkpoints(kind,payload) VALUES (%s,to_json(gen_random_uuid())::text) "
+               "ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload", ('intake-source:' + source,))
+
 def retain_retirement(db: DeadlineConnection, source: str, value: dict[str,Any]) -> None:
     db.execute('INSERT INTO retirement_acquisitions(source,payload) VALUES (%s,%s) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',
                (source,encode({**value,'packages':{}})))
@@ -100,6 +105,7 @@ def retain_retirement(db: DeadlineConnection, source: str, value: dict[str,Any])
         for index,link in enumerate(package['links']):
             db.execute('INSERT INTO retired_links(source,pid,position,payload) VALUES (%s,%s,%s,%s)',(source,pid,index,encode(link)))
             sync(db,'retired_links',(source,pid,index),link)
+    note_intake_source(db, source)
 
 
 def schema(db: DeadlineConnection) -> None:
@@ -130,16 +136,30 @@ class OperationalState:
     def __init__(self, database: Database):
         self._database = database
 
-    def discovery(self, kind: str = 'business') -> str:
+    def discovery(self, kind: str = 'business') -> dict[str, Any]:
         with self._database.connection() as db:
-            row = db.execute('SELECT after_key FROM stage_discovery WHERE kind=%s',(kind,)).fetchone()
-            return row[0] if row else ''
+            row = db.execute('SELECT after_key FROM stage_discovery WHERE kind=%s', (kind,)).fetchone()
+        if not row:
+            return {}
+        # Earlier releases stored only the key of their current full pass.
+        return dict(decode(row[0])) if row[0].startswith('{') else {'after': row[0]}
 
-    def save_discovery(self, after: str, kind: str = 'business') -> None:
-        if not isinstance(after,str) or kind not in ('business','intake'):
-            raise LibraryError('Invalid discovery continuation')
+    def save_discovery(self, value: dict[str, Any], kind: str = 'business') -> None:
         with self._database.connection(write=True) as db:
-            db.execute('INSERT INTO stage_discovery VALUES (%s,%s) ON CONFLICT(kind) DO UPDATE SET after_key=excluded.after_key',(kind,after))
+            db.execute('INSERT INTO stage_discovery VALUES (%s,%s) ON CONFLICT(kind) DO UPDATE SET after_key=excluded.after_key',
+                       (kind, encode(value)))
+
+    def intake_changes(self) -> dict[str, str]:
+        with self._database.connection() as db:
+            return {kind.removeprefix('intake-source:'): marker for kind, marker in db.execute(
+                "SELECT kind,payload FROM collection_checkpoints WHERE kind LIKE 'intake-source:%' ORDER BY kind LIMIT 100")}
+
+    def finish_intake_changes(self, changes: dict[str, str]) -> None:
+        if changes:
+            with self._database.connection(write=True) as db:
+                db.execute("DELETE FROM collection_checkpoints c USING unnest(%s::text[], %s::text[]) AS s(kind,marker) "
+                           "WHERE c.kind=s.kind AND c.payload=s.marker",
+                           (['intake-source:' + source for source in changes], list(changes.values())))
 
 
 class CollectorState:
@@ -148,19 +168,24 @@ class CollectorState:
         self.directory=directory
         self._database=database or Database.configured(directory)
 
-    def captured(self) -> dict[str,Any]:
+    def captured(self, *, sources: list[str] | None = None) -> dict[str,Any]:
         def load(db: DeadlineConnection) -> Any:
-            records={source:decode(payload) for source,payload in
-                     db.execute('SELECT source,payload FROM captured_sources ORDER BY source')}
-            links: dict[tuple[str,str],list[str]]={}
-            for source,target,url in db.execute('SELECT source,target,url FROM captured_download_links ORDER BY source,target,position'):
+            where, params = (' WHERE source=ANY(%s)', (sources,)) if sources is not None else ('', ())
+            records = {source:decode(payload) for source,payload in
+                       db.execute('SELECT source,payload FROM captured_sources' + where, params)}
+            links: dict[tuple[str,str],list[str]] = {}
+            for source,target,url in db.execute('SELECT source,target,url FROM captured_download_links'
+                                               + where + ' ORDER BY source,target,position', params):
                 links.setdefault((source,target),[]).append(url)
-            for source,target,payload in db.execute('SELECT source,target,payload FROM captured_downloads ORDER BY source,target'):
-                record=decode(payload)
+            for source,target,payload in db.execute('SELECT source,target,payload FROM captured_downloads' + where, params):
+                record = decode(payload)
                 if 'urls' in record:
-                    record['urls']=links.get((source,target),[])
-                records[source]['downloads'][target]=record
+                    record['urls'] = links.get((source,target),[])
+                records[source]['downloads'][target] = record
             return {'version':1,'items':records}
+        if sources is not None:
+            with self._database.connection() as db:
+                return dict(load(db))
         from library.versioned import cached
         value: dict[str, Any] = cached(self._database, 'captured', ('captured_sources', 'captured_downloads', 'captured_download_links'), load)
         return value
@@ -204,6 +229,20 @@ class CollectorState:
         value: dict[str, Any] = cached(self._database, 'monitor', ('collection_categories', 'collection_submissions', 'collection_checkpoints', 'submission_links'), load)
         return value
 
+    def queued_submissions(self, *, pids: list[int] | None = None, sources: list[str] | None = None,
+                           after: str = '', limit: int | None = None) -> dict[str, Any]:
+        params: tuple[Any, ...]
+        if pids is not None or sources is not None:
+            if not pids and not sources:
+                return {}
+            where = "WHERE status='queued' AND (package_id=ANY(%s) OR source=ANY(%s))"
+            params = (pids or [], sources or [])
+        else:
+            where = "WHERE status='queued' AND source>%s ORDER BY source LIMIT %s"
+            params = (after, limit)
+        with self._database.connection() as db:
+            return dict(operational_records(db, 'collection_submissions', where, params))
+
     def category(self, source: str, record: dict[str,Any]) -> None:
         with self._database.connection(write=True) as db:
             guards(db,completion_guards(OperationalCompletion('category',source,None,record)))
@@ -215,6 +254,7 @@ class CollectorState:
             guards(db,{'submission:'+source})
             db.execute('INSERT INTO collection_submissions(source,payload) VALUES (%s,%s) ON CONFLICT(source) DO UPDATE SET payload=excluded.payload',(source,encode(record)))
             sync(db,'collection_submissions',(source,),record)
+            note_intake_source(db, source)
             if record.get('status') == 'queued':
                 self._checkpoint(db, 'submission-pending:' + source, None)
 
@@ -322,9 +362,7 @@ def native_input(db: DeadlineConnection, binding: dict[str,Any], queue: str, *, 
     return revision,value['method'],digest(view['_native']['guards'][entity])
 
 
-_QUEUE_CACHE: dict[tuple[str,str],tuple[float,list[dict[str,Any]]]]={}
-
-_PUBLISHED: dict[tuple[str,str],str]={}
+_QUEUE_CACHE: dict[tuple[str,str],tuple[str | float,list[dict[str,Any]]]]={}
 
 
 class RuntimeObservation:
@@ -336,9 +374,11 @@ class RuntimeObservation:
         # The same snapshot every minute rewrote about 2300 rows (delete and insert) for nothing: this process is the only
         # publisher, so an identical snapshot only refreshes the observation time.
         fingerprint=digest(packages)
-        unchanged=_PUBLISHED.get((self._database.dsn,self._database.schema))==fingerprint
         with self._database.connection(write=True) as db:
             guards(db,{'native-observation'})
+            previous = db.execute("SELECT payload::jsonb->>'fingerprint' FROM collection_checkpoints "
+                                  "WHERE kind='native-observation-content'").fetchone()
+            unchanged = previous == (fingerprint,)
             if not unchanged:
                 db.execute('DELETE FROM observed_links')
                 db.execute('DELETE FROM observed_packages')
@@ -359,25 +399,56 @@ class RuntimeObservation:
                             + ' FROM jsonb_to_recordset(%s::jsonb) AS r(' + ','.join(c+' '+t for c,t in types) + ')',
                             (json.dumps(rows,ensure_ascii=False),))
             db.execute('INSERT INTO native_observation VALUES (1,%s,%s,%s) ON CONFLICT(singleton) DO UPDATE SET observed_at=excluded.observed_at,remaining_bytes=excluded.remaining_bytes,overshoot_bytes=excluded.overshoot_bytes',(at,remaining,overshoot))
-        _PUBLISHED[(self._database.dsn,self._database.schema)]=fingerprint
+            if not unchanged:
+                CollectorState._checkpoint(db, 'native-observation-content', {
+                    'fingerprint': fingerprint, 'live': [p['pid'] for p in packages if not p.get('retirement')],
+                    'deleting': [p['pid'] for p in packages if p.get('retirement') == 'deleting'],
+                })
+
+    @staticmethod
+    def _packages(db: DeadlineConnection, pids: list[int] | None = None) -> list[dict[str, Any]]:
+        if pids == []:
+            return []
+        where, params = ('WHERE pid=ANY(%s) ', (pids,)) if pids is not None else ('', ())
+        links: dict[int, list[dict[str, Any]]] = {}
+        for pid, _, record in operational_records(db, 'observed_links', where + 'ORDER BY pid,position', params):
+            links.setdefault(pid, []).append(record)
+        return [{**record, 'links': links.get(pid, [])} for pid, record in
+                operational_records(db, 'observed_packages', where + 'ORDER BY position', params)]
+
+    def intake_queue(self) -> list[dict[str, Any]]:
+        with self._database.connection() as db:
+            row = db.execute("SELECT (SELECT payload FROM collection_checkpoints "
+                             "WHERE kind='native-observation-content') FROM native_observation WHERE singleton=1").fetchone()
+            if row is None:
+                raise LibraryError('Native observation unavailable')
+            if row[0] is not None:
+                header = decode(row[0])
+                pids = header['live'] + header['deleting']
+            else:
+                pids = [pid for pid, in db.execute(
+                    "SELECT pid FROM observed_packages WHERE payload::jsonb->>'retirement' IS DISTINCT FROM 'retired'")]
+            return self._packages(db, pids)
+
+    def packages(self, pids: list[int]) -> list[dict[str, Any]]:
+        with self._database.connection() as db:
+            return self._packages(db, pids)
 
     def queue(self) -> tuple[list[dict[str,Any]],float]:
         with self._database.connection() as db:
-            header=db.execute('SELECT observed_at FROM native_observation WHERE singleton=1').fetchone()
+            header = db.execute("SELECT observed_at,(SELECT payload::jsonb->>'fingerprint' FROM collection_checkpoints "
+                                "WHERE kind='native-observation-content') FROM native_observation WHERE singleton=1").fetchone()
             if header is None:
                 raise LibraryError('Native observation unavailable')
-            key=(self._database.dsn,self._database.schema)
-            cached=_QUEUE_CACHE.get(key)
-            if cached is not None and cached[0]==header[0]:
-                # The snapshot is replaced only by a newer publish; decoding it again for
-                # every readiness check cost half of a retirement step.
-                return copy.deepcopy(cached[1]),header[0]
-            links: dict[int,list[dict[str,Any]]]={}
-            for pid,position,record in operational_records(db,'observed_links','ORDER BY pid,position'):
-                links.setdefault(pid,[]).append(record)
-            value=[{**record,'links':links.get(pid,[])} for pid,record in operational_records(db,'observed_packages','ORDER BY position')]
-            _QUEUE_CACHE[key]=(header[0],copy.deepcopy(value))
-            return value,header[0]
+            stamp, fingerprint = header
+            token = fingerprint or stamp
+            key = (self._database.dsn,self._database.schema)
+            cached = _QUEUE_CACHE.get(key)
+            if cached is not None and cached[0] == token:
+                return copy.deepcopy(cached[1]), stamp
+            value = self._packages(db)
+            _QUEUE_CACHE[key] = (token, copy.deepcopy(value))
+            return value, stamp
 
     def capacity(self) -> dict[str,Any]:
         with self._database.connection() as db:
@@ -493,12 +564,15 @@ class ProviderCache:
             return value
 
     def retain(self, url: str, value: dict[str,Any]) -> None:
+        album = url.startswith(tuple(prefix[:-1] for prefix in _ALBUM_PREFIXES))
         with self._database.connection(write=True) as db:
             db.execute('INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload',(self.namespace,url,encode(value)))
             sync(db,'provider_cache',(self.namespace,url),value)
+            if album:
+                db.execute("INSERT INTO collection_checkpoints(kind,payload) VALUES ('provider-album-cache',to_json(gen_random_uuid())::text) "
+                           "ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload")
         body = value.get('body')
-        if (value.get('status') == 'ok' and isinstance(body, str)
-                and url.startswith(tuple(prefix[:-1] for prefix in _ALBUM_PREFIXES))):
+        if album and value.get('status') == 'ok' and isinstance(body, str):
             with self._album_isbns_lock:
                 if self._album_isbns_expires != float('-inf'):  # never built: the first lookup builds it
                     self._add_page(url, body)
@@ -508,7 +582,6 @@ class ProviderCache:
 class _RetirementView:
     acquisitions: dict[str, Any]
     sources: frozenset[str]
-    pending_releases: dict[str, Any]
 
 
 class NativeHistory:
@@ -516,7 +589,11 @@ class NativeHistory:
     def __init__(self, directory: Path, *, database: Database | None = None):
         self._database = database if database is not None else Database.configured(directory)
 
-    def routing(self) -> dict[str,Any]:
+    def routing(self, *, pids: list[str] | None = None) -> dict[str,Any]:
+        if pids is not None:
+            with self._database.connection() as db:
+                return {'schema': 1, 'packages': dict(operational_records(
+                    db, 'routing_packages', 'WHERE pid=ANY(%s)', (pids,)))}
         def load(db: DeadlineConnection) -> Any:
             return {'schema':1,'packages':{key:record for key,record in operational_records(db,'routing_packages','ORDER BY pid')}}
         from library.versioned import cached
@@ -568,9 +645,7 @@ class NativeHistory:
 
         def load(db: DeadlineConnection) -> _RetirementView:
             acquisitions = validate_history(self._load_retirements(db))['acquisitions']
-            pending = {source: record for source, record in acquisitions.items()
-                       if record.get('phase') == 'deleting' and record.get('release') and len(record['packages']) == 1}
-            return _RetirementView(acquisitions, frozenset(acquisitions), pending)
+            return _RetirementView(acquisitions, frozenset(acquisitions))
 
         value: _RetirementView = cached(
             self._database, 'validated-retirements', self.RETIREMENT_TABLES, load, detached=False)
@@ -580,7 +655,18 @@ class NativeHistory:
         return self._retirement_view().sources
 
     def pending_releases(self) -> dict[str, Any]:
-        return copy.deepcopy(self._retirement_view().pending_releases)
+        from library.versioned import cached
+        from retirement_history import validate_history
+
+        def load(db: DeadlineConnection) -> dict[str, Any]:
+            sources = [source for source, in db.execute(
+                "SELECT source FROM retirement_acquisitions WHERE phase='deleting' AND release")]
+            if not sources:
+                return {}
+            records = validate_history(self._load_retirements(db, sources))['acquisitions']
+            return {source: record for source, record in records.items() if len(record['packages']) == 1}
+
+        return dict(cached(self._database, 'pending-releases', self.RETIREMENT_TABLES, load))
 
     def _snapshot_acquisitions(self) -> dict[str, Any]:
         """Private read-only cache for retained_snapshot. It detaches the data it returns."""

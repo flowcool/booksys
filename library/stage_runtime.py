@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,38 +38,103 @@ class StageRuntime:
             client=client, browser=browser, snapshots=root/'snapshots')
         self.client, self.isolated = client, isolated
         self.failure_cursor = ''
-        self._pass_revision: int | None = None      # catalogue revision when the running full pass started
-        self._seen_revision = -1                    # revision up to which discovery has looked at the assets
-        self._pending_keys: list[str] = []          # assets of an incremental pass not yet looked at
-        self._done_at = 0.0                         # monotonic time the last full pass ended
+        self._business_checkpoint: dict[str, Any] | None = None
 
     def discover_business(self, *, now: datetime) -> int:
-        """Obligations of the business stages. A full pass every 5 minutes; between two, only the assets written since."""
+        """Visit changed closures, due inputs and one bounded page of the safety pass."""
         from library.operational_state import OperationalState
-        state = OperationalState(self.tasks.store._database)
-        after = state.discovery()
+
         store = self.tasks.store
-        # Scan at most one hundred assets per pass and reuse changed IDs between five-minute full scans.
-        if not after and time.monotonic() - self._done_at >= 300:
-            # A full pass covers obligations that depend on runtime state, even for unchanged assets.
-            self._pass_revision = store.polled_revision()
-            self._pending_keys = []
-        elif not after:
-            if not self._pending_keys:
-                revision = store.polled_revision()
-                if revision == self._seen_revision:
-                    return 0
-                self._pending_keys = store.changed_ids('assets', self._seen_revision)
-                self._seen_revision = revision
-            chunk, self._pending_keys = self._pending_keys[:100], self._pending_keys[100:]
-            return self.business.discover(self.tasks, now=now, keys=chunk) if chunk else 0
-        page = store.scan_ids('assets', after=after, limit=100)
-        count = self.business.discover(self.tasks, now=now, keys=page)
-        finished = len(page) < 100
-        state.save_discovery('' if finished else page[-1])
-        if finished:
-            self._done_at = time.monotonic()
-            self._seen_revision = self._pass_revision if self._pass_revision is not None else -1
+        state = OperationalState(store._database)
+        if self._business_checkpoint is None:
+            self._business_checkpoint = state.discovery()
+        previous = self._business_checkpoint
+        checkpoint = dict(previous)
+        stamp = now.timestamp()
+        fingerprint = self.business.discovery_fingerprint()
+        if checkpoint.get('fingerprint') != fingerprint:
+            checkpoint.update(fingerprint=fingerprint, next_pass=0, after='')
+
+        keys: set[str] = set()
+        with store._database.connection() as db:
+            revision, _ = store.check(db)
+            seen = checkpoint.setdefault('revision', revision)
+            if seen < revision:
+                # The catalogue allocates revisions under the meta row lock and
+                # commits the row stamps with it. Read both in this snapshot.
+                # Asset writes own the evidence, decision, admission and origin links.
+                # Origin writes also reach parents and the other members of their bundle.
+                through = checkpoint.get('through', revision)
+                changed = [key for key, in db.execute("""
+                    WITH RECURSIVE changed_assets AS (
+                        SELECT id FROM assets WHERE revision>%s AND revision<=%s
+                    ), changed_origins AS (
+                        SELECT id FROM origins WHERE revision>%s AND revision<=%s
+                        UNION
+                        SELECT target FROM asset_origin JOIN changed_assets ON source=changed_assets.id
+                    ), linked(id) AS (
+                        SELECT id FROM changed_origins
+                        UNION
+                        SELECT neighbour.id FROM linked
+                        JOIN LATERAL (
+                            SELECT target AS id FROM origin_parent WHERE source=linked.id
+                            UNION ALL
+                            SELECT source AS id FROM origin_parent WHERE target=linked.id
+                        ) neighbour ON true
+                    ), changed(id) AS (
+                        SELECT id FROM changed_assets
+                        UNION
+                        SELECT source FROM asset_origin JOIN linked ON target=linked.id
+                    )
+                    SELECT id FROM changed WHERE id>%s ORDER BY id LIMIT 100
+                    """, (seen, through, seen, through, checkpoint.get('changed_after', '')))]
+                keys.update(changed)
+                if len(changed) == 100:
+                    checkpoint.update(through=through, changed_after=changed[-1])
+                else:
+                    checkpoint['revision'] = through
+                    checkpoint.pop('through', None)
+                    checkpoint.pop('changed_after', None)
+
+            recovery = dict(db.execute('SELECT name,recovered FROM dependency_readiness WHERE available AND recovered>0'))
+            album = db.execute("SELECT payload FROM collection_checkpoints WHERE kind='provider-album-cache'").fetchone()
+            album_marker = album[0] if album else ''
+            pending = set(checkpoint.get('pending', []))
+            if recovery != checkpoint.get('recovery', {}):
+                pending.update(key for key, in db.execute("""
+                    SELECT m.asset FROM asset_metadata m JOIN work_items w ON w.stage='metadata' AND w.item=m.asset
+                    WHERE m.outcome='retry' AND w.state IN ('failed','ready','claimed','waiting')
+                      AND m.details::jsonb ? 'failed_dependencies'
+                    """))
+                checkpoint['recovery'] = recovery
+            if album_marker != checkpoint.get('album', ''):
+                pending.update(key for key, in db.execute(
+                    "SELECT id FROM assets WHERE work_result_status='private'"))
+                checkpoint['album'] = album_marker
+
+        if pending:
+            batch = sorted(pending)[:100]
+            keys.update(batch)
+            checkpoint['pending'] = sorted(pending.difference(batch))
+        after = checkpoint.get('after', '')
+        if after or stamp >= checkpoint.get('next_pass', 0):
+            page = store.scan_ids('assets', after=after, limit=100)
+            keys.update(page)
+            if not after:
+                checkpoint['next_pass'] = stamp + 86400
+            checkpoint['after'] = page[-1] if len(page) == 100 else ''
+
+        deadlines = dict(checkpoint.get('deadlines', {}))
+        due = [key for key, deadline in deadlines.items() if deadline <= stamp]
+        keys.update(due[:100])
+        count = self.business.discover(self.tasks, now=now, keys=sorted(keys), deadlines=deadlines) if keys else 0
+        if deadlines:
+            checkpoint['deadlines'] = deadlines
+        else:
+            checkpoint.pop('deadlines', None)
+        if checkpoint != previous:
+            state.save_discovery(checkpoint)
+            self._business_checkpoint = checkpoint
         return count
 
     def actor(self, queue: str) -> Any:
