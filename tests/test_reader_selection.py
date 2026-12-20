@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from booksys_core.errors import ResultInputsChanged
 from library.admission import AdmissionPublisher, settle_pending_classified
 from library.business_stages import BusinessStages
 from library.cli import main, parser, run
@@ -28,7 +27,7 @@ from library.publication import manifest, publication_lock, rename_atomic
 from library.readers import sha256
 from library.stage_tasks import StageTasks
 from library.work_actor import WorkActor
-from library.work_items import WorkItems
+from library.work_items import WorkItems, WorkWait
 from test_library_bundles import comic, inputs as bundle_inputs
 from test_library_intake import SOURCE
 from test_library_publish import setup_library
@@ -667,7 +666,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 recovery_manifest = manifest(recovery)
 
                 with publication_lock(store.directory, publisher.root):
-                    with self.assertRaisesRegex(ResultInputsChanged, rf"{stranded['id']} \(published\).*{reason}"):
+                    with self.assertRaisesRegex(WorkWait, rf"{stranded['id']} \(published\).*{reason}"):
                         settle_pending_classified(store, publisher.root, publisher.operations)
 
                 self.assertEqual(publisher.operations.get(stranded['id']), stranded)
@@ -746,7 +745,7 @@ class ReaderSelectionTests(unittest.TestCase):
             fiche = retained / 'fiche.md'
             original = fiche.read_bytes()
             fiche.write_bytes(b'changed')
-            with self.assertRaisesRegex(ResultInputsChanged, rf"{stranded['id']} \(published\).*Managed file drift"):
+            with self.assertRaisesRegex(WorkWait, rf"{stranded['id']} \(published\).*Managed file drift"):
                 settle_pending_classified(store, publisher.root, publisher.operations)
             self.assertEqual(publisher.operations.get(stranded['id']), stranded)
             self.assertEqual(fiche.read_bytes(), b'changed')
@@ -786,7 +785,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 old_manifest = manifest(old_recovery if damage == 'missing' else old_target)
 
                 with publication_lock(store.directory, publisher.root):
-                    with self.assertRaisesRegex(ResultInputsChanged, rf"{stranded['id']} \(published\).*{reason}"):
+                    with self.assertRaisesRegex(WorkWait, rf"{stranded['id']} \(published\).*{reason}"):
                         settle_pending_classified(store, publisher.root, publisher.operations)
 
                 self.assertEqual(publisher.operations.get(stranded['id']), stranded)
@@ -871,6 +870,8 @@ class ReaderSelectionTests(unittest.TestCase):
             self.assertEqual(new['phase'], 'committed')
 
     def test_unsettled_classified_readback_reports_journal_phase_and_cause(self):
+        from library.admission import projection
+
         for damage, reason in (('missing', 'Published admission target is missing'),
                                ('drifted', 'Managed file drift')):
             with self.subTest(damage=damage):
@@ -880,15 +881,46 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.identify(store, second, {'title': 'Second work'})
                 stranded = self.strand_copy(publisher, first, 'published')
                 target = publisher.root / stranded['target']
+                fiche = (target / 'fiche.md').read_bytes()
                 if damage == 'missing':
                     target.rename(publisher.recovery / stranded['id'])
                 else:
                     (target / 'fiche.md').write_text('changed')
                 worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
-                with self.assertRaisesRegex(ResultInputsChanged, rf"{stranded['id']} \(published\): {reason}"):
+                with self.assertRaisesRegex(WorkWait, rf"{stranded['id']} \(published\): {reason}"):
                     worker.publish_asset(second)
                 self.assertEqual(worker.operations.get(stranded['id']), stranded)
                 self.assertEqual(worker.operations.for_asset(second, worker.operation_applies), [])
+
+                backend = store.backend()
+                WorkItems.upgrade(backend._database)
+                work = WorkItems(backend._database, max_attempts={'copies': 1})
+                self.addCleanup(work.close)
+                now = datetime.now(timezone.utc)
+
+                def add(key):
+                    state = store.working_set('admit', {'assets': [key]})
+                    work.add('copies', key, input_rev=projection(state, key)['signature'], method='copy', now=now)
+
+                business = BusinessStages(store, reception, publisher.root, None, isolated=True)
+                actor = WorkActor(backend, work, 'copies',
+                                  lambda task, at: business.execute(task, now=at), receipt=business.receipt,
+                                  ready=lambda task, _: 'intake_pending' if task.entity == first else '')
+                add(second)
+                self.assertEqual(actor.step(now=now), 'defer')
+                with backend._database.connection() as db:
+                    self.assertEqual(db.execute(
+                        "SELECT state,attempts,wait_reason FROM work_items WHERE stage='copies' AND item=%s", (second,)
+                    ).fetchone(), ('waiting', 0, 'copy_readback_pending'))
+
+                if damage == 'missing':
+                    (publisher.recovery / stranded['id']).rename(target)
+                else:
+                    (target / 'fiche.md').write_bytes(fiche)
+                add(first)
+                self.assertEqual(actor.step(now=now), 'done')
+                self.assertEqual(worker.operations.get(stranded['id'])['phase'], 'committed')
+                self.assertEqual(actor.step(now=now + timedelta(minutes=1)), 'done')
 
     def test_classified_copy_preserves_unrelated_transforming_journal(self):
         store, reception, first, publisher = self.copies()

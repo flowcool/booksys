@@ -6,6 +6,7 @@ A worker that lost its claim cannot finish the item. One event row per state cha
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 from uuid import uuid4
 
+from booksys_core.diagnostics import REASONS, WORK_STAGES, emit, opaque
 from library.postgres import Database, DeadlineConnection
 from library.primitives import LibraryError
 
@@ -60,6 +62,29 @@ END $grants$;
 """
 
 
+class WorkRefused(LibraryError):
+    """The current input is outside the accepted scope."""
+
+    reason = 'scope_refused'
+
+
+class WorkHeld(LibraryError):
+    """A missing proof or a conflicting target needs a qualified change."""
+
+    def __init__(self, message: str, *, reason: str = 'operator_decision_pending', hold: str = ''):
+        super().__init__(message)
+        self.reason = reason
+        self.hold = hold or reason
+
+
+class WorkWait(LibraryError):
+    """A shared dependency must recover before the work can proceed."""
+
+    def __init__(self, message: str, *, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class Item:
     stage: str
@@ -96,7 +121,7 @@ class WorkItems:
     def _tx(self) -> Iterator[Any]:
         """One transaction on the thread's connection. A broken connection is dropped; the next call reconnects."""
         import psycopg
-        conn = getattr(self._local, 'conn', None)
+        conn: Any = getattr(self._local, 'conn', None)
         if conn is None or conn.closed:
             conn = psycopg.connect(self.db.dsn, autocommit=True, connect_timeout=10)
             conn.execute(f'SET search_path TO {self.db.schema}')
@@ -108,10 +133,14 @@ class WorkItems:
         try:
             with conn.transaction():
                 yield conn
+            for report in getattr(conn, 'work_failures', None) or ():
+                report()
         except psycopg.OperationalError:
             conn.close()
             self._local.conn = None
             raise
+        finally:
+            conn.work_failures = None
 
     def close(self) -> None:
         conn = getattr(self._local, 'conn', None)
@@ -252,12 +281,14 @@ class WorkItems:
         return Item(*row) if row else None
 
     def _finish(self, item: Item, to_state: str, *, detail: str, now: datetime | None, error: str = '', reason: str = '',
-                next_at: datetime | None = None, refund: bool = False) -> bool:
+                next_at: datetime | None = None, refund: bool = False, failure_class: str = 'local_fault') -> bool:
         with self._tx() as db:
-            return self.finish_in(db, item, to_state, detail=detail, now=now, error=error, reason=reason, next_at=next_at, refund=refund)
+            return self.finish_in(db, item, to_state, detail=detail, now=now, error=error, reason=reason, next_at=next_at, refund=refund,
+                                  failure_class=failure_class)
 
     def finish_in(self, db: Any, item: Item, to_state: str, *, detail: str = '', now: datetime | None = None, error: str = '',
-                  reason: str = '', next_at: datetime | None = None, refund: bool = False) -> bool:
+                  reason: str = '', next_at: datetime | None = None, refund: bool = False,
+                  failure_class: str = 'local_fault') -> bool:
         """Fenced end of a claim, inside the caller's transaction. False when the claim was lost."""
         at = _instant(now)
         previous = db.execute('SELECT last_error FROM work_items WHERE stage=%s AND item=%s FOR UPDATE',
@@ -278,6 +309,21 @@ class WorkItems:
             return False            # the claim was lost: the caller must discard its result
         if error and row[1] and row[0] == 'waiting' and previous and previous[0] == error:
             return True
+        if row[0] == 'failed':
+            detail = f'class={failure_class} {detail or error}'
+            refs = [{'kind': 'task', 'id': hashlib.sha256((item.stage + item.item).encode()).hexdigest()}]
+            if item.item.startswith('source-') and opaque(item.item[7:]):
+                refs.append({'kind': 'source', 'id': item.item[7:]})
+            diagnostic_reason = error.partition(' ')[0]
+            if getattr(db, 'work_failures', None) is None:
+                db.work_failures = []
+            db.work_failures.append(lambda: emit(
+                service='collector' if item.stage == 'collection' else 'library',
+                stage=WORK_STAGES.get(item.stage, 'diagnostics'),
+                code='failed', reason=diagnostic_reason if diagnostic_reason in REASONS else 'step_failed',
+                refs=refs, request_id=hashlib.sha256(item.item.encode()).hexdigest(), attempt=item.attempts,
+                task_state='failed', failure_class=failure_class,
+                **({'queue': item.stage} if item.stage in WORK_STAGES else {})))
         db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,'claimed',%s,%s)",
                    (item.stage, item.item, at, row[0], (detail or to_state if row[1] else 'input changed during the step')[:200]))
         return True
@@ -289,9 +335,9 @@ class WorkItems:
         """A prerequisite is missing. No attempt is consumed; the oldest-first order is kept."""
         return self._finish(item, 'waiting', detail=reason, now=now, error=error, reason=reason, next_at=until, refund=True)
 
-    def block(self, item: Item, reason: str, *, now: datetime | None = None) -> bool:
+    def block(self, item: Item, reason: str, *, now: datetime | None = None, error: str = '') -> bool:
         """Hold a claimed item until discovery clears its prerequisite. Refund the attempt."""
-        return self._finish(item, 'blocked', detail=reason, now=now, reason=reason, refund=True)
+        return self._finish(item, 'blocked', detail=error or reason, now=now, reason=reason, error=error, refund=True)
 
     def retry(self, item: Item, error: str, delay: timedelta, *, now: datetime | None = None) -> bool:
         """The step failed. Retry later, or fail for good at the stage limit."""
@@ -305,8 +351,8 @@ class WorkItems:
             return self.finish_in(db, item, 'failed', detail='attempts exhausted: ' + error, now=at, error=error)
         return self.finish_in(db, item, 'waiting', detail='retry: ' + error, now=at, error=error, reason='retry', next_at=at + delay)
 
-    def fail(self, item: Item, error: str, *, now: datetime | None = None) -> bool:
-        return self._finish(item, 'failed', detail=error, now=now, error=error)
+    def fail(self, item: Item, error: str, *, now: datetime | None = None, failure_class: str = 'local_fault') -> bool:
+        return self._finish(item, 'failed', detail=error, now=now, error=error, failure_class=failure_class)
 
     def claim_item(self, stage: str, item: str, worker: str, *, now: datetime | None = None) -> Item | None:
         """Take one named item that is ready (an operator command), not the oldest one."""

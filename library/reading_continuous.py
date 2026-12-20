@@ -22,11 +22,12 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_journal import JournalCache
+from library.reading_relocation import ReadingRelocation
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
-from library.work_actor import WorkActor, WorkBlock
-from library.work_items import Item, WorkItems
+from library.work_actor import WorkActor
+from library.work_items import Item, WorkHeld, WorkItems, WorkRefused
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -241,12 +242,8 @@ class ReadingContinuous:
         admission = state['assets'].get(task.entity, {}).get('admission', {})
         if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
             return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
-        try:
-            result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
-                                         action='retire-and-reclaim', published_sha=reading['sha256'])
-        except LibraryLockBusy:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'processing_lock_busy'})
+        result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
+                                     action='retire-and-reclaim', published_sha=reading['sha256'])
         if result['status'] not in ('reclaimed', 'restored'):
             raise LibraryError('Unexpected reading retirement result')
         return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
@@ -298,6 +295,9 @@ class ReadingContinuous:
                                           AND w.last_error NOT LIKE %(family_error)s
                                           AND NOT (one_shot.unnumbered AND w.last_error LIKE ANY(%(one_shot_errors)s))))
                              OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
+                             OR (w.state='blocked' AND w.wait_reason='conflict_wait')
+                             OR (w.state='blocked' AND w.wait_reason='identity_unknown'
+                                 AND i.asset=ANY(%(priority)s::text[]))
                              OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s, %(selection_wait)s)
                                  AND hold.reason<>w.wait_reason))
                     THEN o.id
@@ -366,13 +366,32 @@ class ReadingContinuous:
             for asset, _, operation, method, replay, reason, state, wait_reason in rows:
                 reserved = asset in reserved_assets
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
+                if (operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason
+                        and not self.target_available(asset, operation, records)):
+                    continue
                 if operation and (not reserved or state in ('ready', 'waiting')
-                                  or (state == 'blocked' and wait_reason == METADATA_WAIT)):
+                                  or (state == 'blocked' and wait_reason in (METADATA_WAIT, 'conflict_wait'))):
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
         if full:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
+
+    def target_available(self, asset: str, operation: str, records: dict[str, Record]) -> bool:
+        """Check a held destination without claiming work or changing a file."""
+        try:
+            locations = self.publisher.locations(records, cache=self.journal_cache)
+            legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
+            book = select_candidate(self.catalog, self.library, asset, records,
+                                    operation=operation, require_selection=True, allow_integrals=True,
+                                    allow_catalogue_one_shots=True, locations=locations, legacy_keys=legacy_keys)
+            if not isinstance(book, Candidate):
+                return True
+            target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
+            ReadingRelocation(self.publisher).collision(target)
+            return not (target.exists() or target.is_symlink())
+        except (LibraryError, OSError):
+            return False
 
     def gate(self, now: datetime) -> str:
         try:
@@ -409,7 +428,7 @@ class ReadingContinuous:
     def publication_gate(self, now: datetime) -> str:
         return self.publication_view(now)[0]
 
-    def publish(self, task: Task, now: datetime) -> StepResult | WorkBlock:
+    def publish(self, task: Task, now: datetime) -> StepResult:
         try:
             records = self.publisher.records(cache=self.journal_cache)
             locations = self.publisher.locations(records, cache=self.journal_cache)
@@ -432,30 +451,23 @@ class ReadingContinuous:
                 # The next discovery page will queue the newer committed admission.
                 return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
             if not row[0]:
-                return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
+                raise WorkRefused(OUTSIDE_CUTOFF)
             if not row[1]:
-                return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
+                raise WorkRefused('Admission is outside continuous reading scope')
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
                                         legacy_keys=self.publisher.legacy_keys(records, cache=self.journal_cache))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
-        except (ReadingPeriodicalConflict, ScreenedPublication) as exc:
-            return StepResult('done', diagnostic={'detail': str(exc)})
-        except ReadingSelectionPending:
-            return WorkBlock(SELECTION_WAIT, {'reason': 'operator_decision_pending',
-                                             'message': UNRESOLVED_ALTERNATE_COPY})
+        except ScreenedPublication as exc:
+            raise WorkRefused(str(exc)) from exc
+        except ReadingPeriodicalConflict as exc:
+            raise WorkHeld(str(exc), reason='conflict_wait') from exc
+        except ReadingSelectionPending as exc:
+            raise WorkHeld(str(exc), hold=SELECTION_WAIT) from exc
         except ReadingFamilyUnconfirmed as exc:
-            # Metadata can change after discovery. Return the claim without spending its attempt.
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'identity_unknown', 'message': str(exc)})
-        except LibraryLockBusy:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'processing_lock_busy'})
-        except OSError:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'nas_unavailable'})
+            raise WorkHeld(str(exc), reason='identity_unknown', hold=FAMILY_WAIT) from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
     def step(self) -> str:
