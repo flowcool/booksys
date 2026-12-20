@@ -120,6 +120,10 @@ def main() -> None:
             with lock(args.root/'state/stage-discovery.lock', blocking=False):
                 with (args.root/'state/library-cycle.lock').open('a') as serial:
                     fcntl.flock(serial, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    policy = runtime.tasks.policy
+                    assert policy is not None
+                    for queue in ('collection', 'routing'):
+                        policy.register(queue, args.collector/'monitor.yaml')
                     notify('READY=1')
                     snapshot_at = time.monotonic()
                     telegram_at = snapshot_at
@@ -153,8 +157,6 @@ def main() -> None:
                                     emit(service=service, stage='diagnostics', queue=args.queue, code='degraded', **exception_details(exc))
                                     pass  # Unproved recovery cannot reopen exhausted work.
                             runtime.discover_business(now=stamp)
-                            for queue in ('collection', 'routing'):
-                                runtime.tasks.policy.register(queue, args.collector/'monitor.yaml')  # type: ignore[union-attr]
                             if time.monotonic() >= trim_at:
                                 trim_at = time.monotonic() + 300
                                 # Discovery re-arms changed inputs and methods. Maintenance never resets failures.

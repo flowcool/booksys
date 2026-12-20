@@ -62,22 +62,13 @@ class SourceInputWriteTests(unittest.TestCase):
             for minutes in (1, 2):
                 before = writes()
                 stamp = now + timedelta(minutes=minutes)
-                self.assertEqual(tasks.scan('collection', journal, now=stamp), Scan(1))
+                with store._database.connection(write=True) as db:
+                    db.execute('SELECT entity FROM source_inputs WHERE source=%s FOR UPDATE', (source,))
+                    self.assertEqual(tasks.scan('collection', journal, now=stamp), Scan(1))
                 self.assertEqual(writes() - before, 0)
                 registration = policy.sources()[source]
                 self.assertEqual(registration['last_scan'], stamp.isoformat())
                 self.assertEqual(policy.progress(source, category_key), progress)
-
-            # A retained row can have the correct binding and an incomplete scalar projection.
-            with store._database.connection(write=True) as db:
-                db.execute('UPDATE source_inputs SET original=NULL WHERE source=%s AND entity=%s', (source, category_key))
-            before = writes()
-            self.assertEqual(tasks.scan('collection', journal, now=now + timedelta(minutes=3)), Scan(1))
-            self.assertEqual(writes() - before, 1)
-            self.assertEqual(policy.progress(source, category_key), progress)
-            with store._database.connection() as db:
-                self.assertEqual(db.execute('SELECT original FROM source_inputs WHERE source=%s AND entity=%s',
-                                            (source, category_key)).fetchone(), (digest({'deep_page': 6}),))
 
             before = writes()
             state.category(category, {'deep_page': 7})

@@ -131,12 +131,19 @@ class SourcePolicy:
             raise LibraryError('source_cursor_changed')
         value = decode(row[0])
         view = projection.view
+        changed = value.get('sha256') != view['_source_sha256']
+        if value['cursor'] and (changed or value.get('rescan')):
+            value['rescan'] = True  # A new projection may add an item behind this pass.
+        else:
+            value.pop('rescan', None)
         value.update(cursor=cursor,sha256=view['_source_sha256'],last_scan=stamp)
         value.pop('inputs',None)
         if view.get('_native'):
             value['native']={'queue':view['_native']['queue']}
         db.execute('UPDATE source_registry SET payload=%s WHERE id=%s', (encode(value),source))
         sync(db,'source_registry',(source,),value)
+        if not changed:
+            return
         db.execute('INSERT INTO source_inputs(source,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind) '
                    'SELECT %s,entity,input_revision,method,guard,binding,kind,identity,original,registration_kind '
                    'FROM jsonb_to_recordset(%s::jsonb) AS i(entity text,input_revision text,method text,guard text,binding text,'

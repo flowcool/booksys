@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime
 import copy
 import os
 import shutil
@@ -23,6 +24,7 @@ from library.reception import reception_path as reception_path
 
 if TYPE_CHECKING:
     from library.postgres import DeadlineConnection
+    from library.stage_model import Obligation
 
 EXTERNAL_ROOT = Path(os.environ.get('BOOKSYS_ORIGINALS_ROOT', '/data/booksys/comics-originals'))
 GENERIC_ARCHIVE_POLICY = 'generic-image-archive-1'
@@ -148,7 +150,32 @@ def external_origins(root: Path) -> Iterator[tuple[str, dict[str, Any]]]:
                 'availability': 'pending'}
 
 
-def receive_external(store: Catalog, oid: str) -> PreparedResult:
+def _prepare_intake(store: Catalog, state: dict[str, Any], at: datetime | None,
+                    successors: list[Obligation] | None) -> PreparedResult:
+    prepared = store.prepare(state)
+    if successors is not None and at is not None:
+        from library.business_stages import BusinessStages
+        from library.mangaupdates import read_references
+        from library.work_stages import work_stages
+
+        origins = prepared.change.upserts.get('origins', {})
+        keys = set(prepared.change.upserts.get('assets', {}))
+        for key, asset in state['assets'].items():
+            if any(oid in origins or state['origins'][oid].get('parent_origin') in origins
+                   for oid in asset['origins']):
+                keys.add(key)
+        stages = work_stages()
+        references = None
+        for key in sorted(keys):
+            if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
+                references = read_references(store.directory)
+            successors.extend(item for item in BusinessStages.obligations(state, key, now=at, references=references)
+                              if item.stage in stages)
+    return prepared
+
+
+def receive_external(store: Catalog, oid: str, *, at: datetime | None = None,
+                     successors: list[Obligation] | None = None) -> PreparedResult:
     origin = store.get('origins', oid)
     if origin is None or not origin['source'].startswith('external:'):
         raise LibraryError('External origin is missing')
@@ -195,7 +222,7 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
                         raise LibraryError('External origin changed during bundle intake')
                     record_bundle(state, directory, manifest, oid, origin,
                                   {'title': Path(telegram['original_name']).stem}, stamp=list(stamp))
-                    return store.prepare(state)
+                    return _prepare_intake(store, state, at, successors)
         elif telegram is not None and (generic_archive or not (archive and stamp[2] > MAX_FILE)):
             inspected_hash = result.get('sha256') or sha256(path)
             if inspected_hash != telegram['sha256'] or fingerprint(path) != stamp:
@@ -239,14 +266,15 @@ def receive_external(store: Catalog, oid: str) -> PreparedResult:
         from library.content_screen import apply
 
         apply(state, key)
-    return store.prepare(state)
+    return _prepare_intake(store, state, at, successors)
 
 
 def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[str, Any],
             queue: list[dict[str, Any]], *, stable_seconds: float = 2,
             incremental: bool = False, source_only: str | None = None,
             prepared: list[PreparedResult] | None = None, media_directory: Path | None=None,
-            retirements: dict[str, Any] | None = None, replay_retired: bool = False) -> dict[str, Any]:
+            retirements: dict[str, Any] | None = None, replay_retired: bool = False,
+            at: datetime | None = None, successors: list[Obligation] | None = None) -> dict[str, Any]:
     # The caller obtains immutable snapshots without holding a collector lock.
     # Parsing and hashing happen before the short catalogue compare-and-save.
     from retirement_history import intake_packages
@@ -289,7 +317,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
         assert state.conflict is not None
         try:
             state.conflict = store.extend_result(state.conflict, {'assets': [key]})
-            existing = store.backend().get('assets', key, media=False)
+            existing = store.working_set('retire', {'assets': [key]}, media=False)
             # Bind the canonical read to the expanded snapshot, including absent keys.
             store.verify_result(state.conflict)
         except (LibraryError, OSError) as exc:
@@ -297,10 +325,15 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
             emit(service='library', stage='local', code='failed', **exception_details(exc))
             # Same boundary as save(): a transient conflict retries the step, it never rejects the file.
             raise RuntimeError('Intake asset load failed') from exc
-        if existing is not None:
-            state['assets'][key] = copy.deepcopy(existing)
-            state.original['assets'][key] = copy.deepcopy(existing)
+        for kind in ('assets', 'origins'):
+            for ident, record in existing[kind].items():
+                if ident not in state[kind]:
+                    state[kind][ident] = copy.deepcopy(record)
+                    state.original[kind][ident] = record
+
     def save() -> None:
+        if prepared is not None:
+            return  # The actor commits all intake changes with the claim and successors.
         try:
             store.save(state, expected=state['revision'])
             fresh = store.result_set('retire', {'origins': list(state['origins'])}, media=False)
@@ -490,7 +523,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
         if package.get('retirement') and package.get('retirement_source') == origin['source']:
             origin['retirement'] = package['retirement']
     if prepared is not None:
-        prepared.append(store.prepare(state))
+        prepared.append(_prepare_intake(store, state, at, successors))
         return state
     store.save(state, expected=state['revision'])
     if backend is None:
