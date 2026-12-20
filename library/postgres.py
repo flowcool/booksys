@@ -17,7 +17,7 @@ import stat
 import sys
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import psycopg
 from psycopg import pq, sql
@@ -37,30 +37,64 @@ class CommitUnknown(LibraryError):
     """Resolve the same logical commit key before any dependent action."""
 
 
+class StorageUnavailable(LibraryError):
+    """The database cannot complete an operation within its resource budget."""
+
+    def __init__(self, message: str, *, reason: str = 'storage_busy'):
+        super().__init__(message)
+        self.reason = reason
+
+
+class StatementDeadline(LibraryError):
+    """The operation exhausted its PostgreSQL execution budget."""
+
+    reason = 'operation_timeout'
+
+
+def database_failure(exc: BaseException) -> StorageUnavailable | StatementDeadline | None:
+    if isinstance(exc, (StorageUnavailable, StatementDeadline)):
+        return exc
+    if isinstance(exc, psycopg.errors.QueryCanceled):
+        return StatementDeadline('PostgreSQL statement cancelled or timed out')
+    if isinstance(exc, (psycopg.errors.DiskFull, psycopg.errors.OutOfMemory)):
+        return StorageUnavailable('PostgreSQL storage or shared memory exhausted', reason='disk_full')
+    if isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError,
+                        psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable)):
+        return StorageUnavailable('storage_busy')
+    return None
+
+
 class DeadlineConnection(psycopg.Connection[Any]):
     deadline: float
     lock_cap_ms: int | None = None
+    work_failures: list[Callable[[], bool]] | None = None
     _applied: tuple[int, int] | None = None   # (statement, lock) timeout in ms last sent to the server
 
     def wait(self, gen: Any, interval: float = 0.1, timeout: float | None = None) -> Any:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise LibraryError('storage_busy')
-        return super().wait(gen, interval=interval, timeout=remaining)
+            raise StatementDeadline('PostgreSQL operation deadline expired')
+        try:
+            return super().wait(gen, interval=interval, timeout=remaining)
+        except psycopg.errors._WaitTimeout as exc:
+            raise StatementDeadline('PostgreSQL operation deadline expired') from exc
 
     def execute(self, query: Any, params: Any = None, *, prepare: bool | None = None,
                 binary: bool = False) -> psycopg.Cursor[Any]:
         remaining = int((self.deadline - time.monotonic()) * 1000)
         if remaining < 1:
-            raise LibraryError('storage_busy')
+            raise StatementDeadline('PostgreSQL operation deadline expired')
         # Each statement receives the remaining TOTAL budget, not a fresh wait. The server side timeout is sent again
         # only when 0.5 s of the budget went by since the last one: a statement can overrun the deadline by at most
         # 0.5 s on the server, and wait() above still stops the client at the exact deadline. Most transactions last
         # milliseconds, so this removes about half of all statements (one set_config before each query).
-        lock_ms = min(remaining, self.lock_cap_ms) if self.lock_cap_ms is not None else remaining
+        # Give the server time to return LockNotAvailable before the client deadline.
+        lock_ms = max(1, remaining - 50)
+        if self.lock_cap_ms is not None:
+            lock_ms = min(lock_ms, self.lock_cap_ms)
         applied = self._applied
         if (applied is None or abs(applied[0] - remaining) > 500 or remaining > applied[0]
-                or abs(applied[1] - lock_ms) > 500 or lock_ms > applied[1]):
+                or abs(applied[1] - lock_ms) > 500 or lock_ms > applied[1] or applied[1] >= remaining - 25):
             super().execute("SELECT set_config('lock_timeout', %s, false), "
                             "set_config('statement_timeout', %s, false)", (f'{lock_ms}ms', f'{remaining}ms'))
             self._applied = (remaining, lock_ms)
@@ -118,7 +152,10 @@ class Database:
         """One transaction. The backend connection is kept for the next call of this thread when the transaction ended
         cleanly: opening one costs a server process, a password check and two statements (15 ms; about 250 a second
         were opened on the lab). Any error closes it. A kept connection that died while idle is replaced once."""
-        stop = min(acquisition_deadline.get() or float('inf'), time.monotonic() + seconds)
+        started = time.monotonic()
+        stop = min(acquisition_deadline.get() or float('inf'), started + seconds)
+        if stop <= started:
+            raise StatementDeadline('PostgreSQL operation deadline expired')
         key = (self.dsn, self.schema, os.getpid(), threading.get_ident())
         connection = _POOL.pop(key, None)
         reused = connection is not None
@@ -135,6 +172,8 @@ class Database:
                 connection._applied = None
                 try:
                     connection.execute('BEGIN' if write else 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                except StatementDeadline as exc:
+                    raise StorageUnavailable('storage_busy') from exc
                 except (psycopg.OperationalError, psycopg.InterfaceError):
                     if not reused:
                         raise
@@ -145,23 +184,27 @@ class Database:
             yield connection
             if not connection.closed and connection.info.transaction_status != pq.TransactionStatus.IDLE:
                 try:
-                    connection.execute('COMMIT')
-                except psycopg.errors.DiskFull as exc:
-                    raise LibraryError('PostgreSQL storage exhausted') from exc
-                except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+                    committed = connection.execute('COMMIT').statusmessage == 'COMMIT'
+                except (StorageUnavailable, StatementDeadline) as exc:
                     raise CommitUnknown('commit_unresolved') from exc
+                except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+                    if exc.sqlstate is not None and not exc.sqlstate.startswith('08'):
+                        raise
+                    raise CommitUnknown('commit_unresolved') from exc
+                if committed:
+                    for report in connection.work_failures or ():
+                        report()
             keep = not connection.closed and connection.info.transaction_status == pq.TransactionStatus.IDLE
-        except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
-                psycopg.errors.DeadlockDetected) as exc:
-            raise LibraryError('storage_busy') from exc
-        except psycopg.errors.DiskFull as exc:
-            raise LibraryError('PostgreSQL storage exhausted') from exc
-        except psycopg.OperationalError as exc:
-            raise LibraryError('storage_busy') from exc
-        except psycopg.IntegrityError as exc:
-            raise LibraryError('Catalogue relational constraint failed') from exc
+        except psycopg.Error as exc:
+            if isinstance(exc, psycopg.IntegrityError):
+                raise LibraryError('Catalogue relational constraint failed') from exc
+            error = database_failure(exc)
+            if error is None:
+                raise
+            raise error from exc
         finally:
             if connection is not None:
+                connection.work_failures = None
                 if keep:
                     _POOL[key] = connection
                     # Threads and schemas that are gone leave their idle connection here: keep at most 8 per process
@@ -186,10 +229,10 @@ class Database:
                 if status == pq.PollingStatus.OK:
                     break
                 if status == pq.PollingStatus.FAILED:
-                    raise LibraryError('PostgreSQL connection failed')
+                    raise StorageUnavailable('PostgreSQL connection failed')
                 remaining = stop - time.monotonic()
                 if remaining <= 0:
-                    raise LibraryError('storage_busy')
+                    raise StorageUnavailable('storage_busy')
                 select.select([pg.socket] if status == pq.PollingStatus.READING else [],
                               [pg.socket] if status == pq.PollingStatus.WRITING else [], [], remaining)
         except BaseException:
@@ -197,11 +240,14 @@ class Database:
             raise
         connection = DeadlineConnection(pg)
         connection.deadline = stop
-        connection.autocommit = True
         try:
+            connection.autocommit = True
             connection.execute(sql.SQL('SET search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
             # Reads touch a few keys through many joins. Stale estimates start JIT: 39 ms to compile a 0.2 ms query.
             connection.execute('SET jit=off')
+        except StatementDeadline as exc:
+            connection.close()
+            raise StorageUnavailable('storage_busy') from exc
         except BaseException:
             connection.close()
             raise

@@ -23,7 +23,7 @@ from xml.etree import ElementTree
 from PIL import Image
 
 from library.primitives import LibraryError
-from library.reader_inputs import sha256, signature_format
+from library.reader_inputs import fingerprint, sha256, signature_format
 from library.readers import (MAX_ARCHIVE_MEMBERS, MAX_COMICINFO_BYTES, MAX_EXPANDED,
                              MAX_FILE, MAX_PAGES, READER_POLICY)
 
@@ -399,6 +399,10 @@ def main() -> None:
     output: dict[str, Any]
     file_hash = hashlib.sha256()
     try:
+        cover = json.loads(sys.stdin.buffer.read(2 * 1024**2)) if operation == 'first_page' else {}
+        source_identity = cover.get('source_identity')
+        if source_identity is not None and list(fingerprint(path)) != source_identity:
+            raise PendingFile('Cover source identity drift')
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as handle:
             magic = handle.read(8)
@@ -415,7 +419,7 @@ def main() -> None:
                         raise PendingFile(MULTIPLE_IMAGE_GROUPS)
                 if path.stat().st_size > MAX_FILE:
                     raise LibraryError('File size limit or empty file')
-            if not (transform or readback):
+            if not (transform or readback) and source_identity is None:
                 file_hash.update(magic)
                 while chunk := handle.read(1024 * 1024):
                     file_hash.update(chunk)
@@ -428,24 +432,36 @@ def main() -> None:
             output = {'status': 'pending', 'reason': 'Suffix and actual format differ'}
         else:
             if operation == 'first_page':
-                request = json.loads(sys.stdin.buffer.read(2 * 1024**2))
-                expected = request['member']
-                if request['asset_sha256'] != file_hash.hexdigest():
+                expected = cover['member']
+                if source_identity is not None:
+                    if cover['reader_policy'] not in ('single-comic-3', READER_POLICY):
+                        raise PendingFile('Cover archive policy drift')
+                elif cover['asset_sha256'] != file_hash.hexdigest():
                     raise PendingFile('Cover source hash drift')
                 destination = work / 'first-page.img'
                 if real == '.pdf':
                     if expected is not None:
                         raise PendingFile('Unexpected archive member for PDF cover')
-                    inspect_pdf(path)
+                    if source_identity is None:
+                        inspect_pdf(path)
                     data = render_pdf_page(path, 1)
                     if not data or len(data) > MAX_MEMBER:
                         raise PendingFile('PDF cover byte limit or empty output')
                     expected = {'name': '000001.jpg', 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
                     destination.write_bytes(data)
+                elif source_identity is not None:
+                    from contextlib import closing
+                    from library.file_pages import selected_pages
+
+                    if expected is None:
+                        raise PendingFile('Cover archive manifest unavailable')
+                    with closing(selected_pages(path, real[1:], [expected], [1])) as cover_pages:
+                        _, _, data = next(cover_pages)
+                    destination.write_bytes(data)
                 else:
                     # v4 raised the size limit without changing v3 page order. For an
                     # unversioned manifest, the current reader proves the order below.
-                    if expected is None or request['reader_policy'] not in (None, 'single-comic-3', READER_POLICY):
+                    if expected is None or cover['reader_policy'] not in (None, 'single-comic-3', READER_POLICY):
                         raise PendingFile('Cover archive manifest unavailable or policy drift')
 
                     def first_member(name: str, data: bytes) -> None:
@@ -458,7 +474,9 @@ def main() -> None:
                     if (inspected['status'] != 'validated' or not destination.is_file()
                             or inspected['page_manifest'][0] != expected):
                         raise PendingFile('Cover first-page manifest drift')
-                if sha256(path) != request['asset_sha256']:
+                unchanged = (list(fingerprint(path)) == source_identity if source_identity is not None
+                             else sha256(path) == cover['asset_sha256'])
+                if not unchanged:
                     raise PendingFile('Cover source changed during extraction')
                 output = {'status': 'extracted', 'member': expected}
             elif transform:
@@ -503,7 +521,8 @@ def main() -> None:
         output = {'status': 'pending' if unavailable else 'rejected',
                   'reason': f'{type(exc).__name__}: {exc}'}
     if not (transform or readback):
-        output['input_sha256'] = file_hash.hexdigest()
+        output['input_sha256'] = (cover['asset_sha256'] if operation == 'first_page' and output['status'] == 'extracted'
+                                  else file_hash.hexdigest())
     output['original_suffix'] = original_suffix
     output['reader_policy'] = READER_POLICY
     print(json.dumps(output))

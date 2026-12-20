@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 from library.business_stages import BusinessStages
 from library.intake import external_origins
-import library.native_stages as native_stages
 from library.native_stages import NativeStages
+from library.operational_state import RuntimeObservation
 from library.origins import resolve_asset_origin
 from library.stage_model import Task
 from postgres_fixture import create_catalog
@@ -40,15 +40,10 @@ class ExternalOriginTests(unittest.TestCase):
             tasks = MagicMock()
             at = datetime.now(timezone.utc)
             (root/'work').mkdir()
+            RuntimeObservation(catalog.backend()._database).publish(
+                [], at=at.timestamp(), remaining=None, overshoot=None)
             with patch('library.intake.EXTERNAL_ROOT', originals), \
-                 patch('library.decode.WORK_ROOT', str(root/'work')), \
-                 patch('library.native_stages.CollectorState') as collector, \
-                 patch('library.native_stages.RuntimeObservation') as observation, \
-                 patch('library.native_stages.OperationalState') as cursor:
-                collector.return_value.monitor.return_value = {'submissions': {}}
-                observation.return_value.queue.return_value = ([], 0)
-                cursor.return_value.discovery.return_value = ''
-                self.enterContext(patch.object(native_stages, '_EXTERNAL_SCAN_AT', 0.0))
+                 patch('library.decode.WORK_ROOT', str(root/'work')):
                 self.assertEqual(adapter.discover_intake(tasks, now=at), 1)
                 obligation = tasks.discover.call_args.args[0]
                 task = Task(obligation.key, obligation.stage, obligation.entity,
@@ -59,9 +54,8 @@ class ExternalOriginTests(unittest.TestCase):
                 assert prepared is not None
                 catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
                                          conflict=prepared.conflict)
-                native_stages._EXTERNAL_SCAN_AT = 0.0  # Run the next daily scan under a new policy.
                 with patch('library.readers.READER_POLICY', 'new-reader'):
-                    self.assertEqual(adapter.discover_intake(tasks, now=at), 0)
+                    self.assertEqual(adapter.discover_intake(tasks, now=at + timedelta(days=1)), 0)
                 tasks.discover.assert_called_once()
                 state = catalog.read()
                 self.assertEqual((len(state['origins']), len(state['assets'])), (1, 1))

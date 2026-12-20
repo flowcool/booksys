@@ -7,7 +7,7 @@ import io
 import os
 import stat
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -127,10 +127,11 @@ class IntakeSignatureTests(unittest.TestCase):
                     patch('library.native_stages.RuntimeObservation') as observation, \
                     patch('library.native_stages.OperationalState') as cursor, \
                     patch('library.intake.EXTERNAL_ROOT', root / 'absent'):
-                collector.return_value.monitor.return_value = {'submissions': {
-                    SOURCE: {'status': 'queued', 'package_id': 1, 'name': 'tracked'}}}
-                observation.return_value.queue.return_value = (queue, AT.timestamp())
-                cursor.return_value.discovery.return_value = ''
+                collector.return_value.queued_submissions.return_value = {
+                    SOURCE: {'status': 'queued', 'package_id': 1, 'name': 'tracked'}}
+                observation.return_value.intake_queue.return_value = queue
+                cursor.return_value.discovery.return_value = {}
+                cursor.return_value.intake_changes.return_value = {}
                 stages.discover_intake(tasks, now=AT)
                 before = tasks.discover.call_args.args[0].input_revision
                 oid = digest({'source': SOURCE, 'pid': 1, 'fid': 1})
@@ -269,6 +270,13 @@ class IntakeReuseTests(unittest.TestCase):
             reception.mkdir()
             (reception / 'album.cbz').write_bytes(b'PK\x03\x04not a real archive')
             catalog, records = memory_catalog(root)
+            from library.stage_model import Change, PreparedResult
+            catalog.prepare.side_effect = lambda state: PreparedResult(
+                Change(upserts={'origins': state['origins']}), state.conflict, state['revision'])
+            def commit(change: Change, **kwargs: Any) -> None:
+                for kind, entries in change.upserts.items():
+                    records[kind].update(entries)
+            catalog.backend.return_value.commit.side_effect = commit
             stages = NativeStages(catalog, reception, root / 'library', root / 'collector',
                                   browser=None, client=None, snapshots=root / 'snapshots')
             queue = [{'pid': 1, 'name': 'tracked', 'folder': '.', 'links': [
@@ -290,6 +298,8 @@ class IntakeReuseTests(unittest.TestCase):
                         (300, 2, 'defer', 1200), (1200, 3, 'done', None), (9999, 3, 'done', None)):
                     clock.return_value = AT.timestamp() + seconds
                     result = stages.execute(task, now=datetime.fromtimestamp(clock.return_value, timezone.utc))
+                    assert result.prepared is not None
+                    commit(result.prepared.change)
                     self.assertEqual(result.outcome, outcome)
                     self.assertEqual(decoder.call_count, expected_calls)
                     self.assertEqual(result.due_at.timestamp() if result.due_at else None,
@@ -400,6 +410,73 @@ class IntakeSaveTests(unittest.TestCase):
 
 
 class IntakeQueueTests(unittest.TestCase):
+    def test_native_intake_commits_successors_and_checks_history_daily(self) -> None:
+        from postgres_fixture import create_catalog
+        from library.operational_state import CollectorState, NativeHistory, RuntimeObservation
+        from library.readers import sha256
+        from library.work_actor import WorkActor
+        from library.work_items import WorkItems
+        from retirement_history import evidence_digest
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                'BOOKSYS_WORK_STAGES': 'intake,evidence,metadata,copies'}):
+            root = Path(folder)
+            path = root / 'album.cbz'
+            path.write_bytes(b'synthetic archive')
+            key = sha256(path)
+            catalog: Catalog = create_catalog(self, root / 'state')  # type: ignore[no-untyped-call]
+            store = catalog.backend()
+            database = store._database
+            tasks = StageTasks(store)
+            StageTasks.upgrade(store)
+            work = WorkItems(database)
+            self.addCleanup(work.close)
+            collector = CollectorState(root, database=database)
+            entry = {'status': 'queued', 'package_id': 1, 'name': 'Booksys-fixture'}
+            package = {'pid': 1, 'name': entry['name'], 'folder': '.', 'links': [
+                {'fid': 1, 'url': 'https://example.invalid/file', 'name': path.name,
+                 'status': 0, 'size': path.stat().st_size}]}
+            collector.submission(SOURCE, entry)
+            collector.capture(SOURCE, {'title': 'Synthetic'})
+            retired = {'phase': 'retired', 'source': SOURCE, 'submission': entry, 'packages': {'1': package},
+                       'origins': {}, 'files': {}, 'routing': {}, 'unrelated': {}}
+            retired['evidence_digest'] = evidence_digest(retired)
+            observation = RuntimeObservation(database)
+            observation.publish([package], at=AT.timestamp(), remaining=None, overshoot=None)
+            native = NativeStages(catalog, root, root, root, client=None, browser=None, snapshots=root)
+            actor = WorkActor(store, work, 'intake', lambda task, stamp: native.execute(task, now=stamp))
+            inspect = {'sha256': key, 'status': 'validated', 'format': 'cbz', 'size': path.stat().st_size, 'pages': 3}
+            original = StageTasks._discover
+
+            def reject_copies(self: StageTasks, db: Any, obligation: Obligation, **kwargs: Any) -> Task:
+                if obligation.stage == 'copies':
+                    raise LibraryError('Synthetic successor write failed')
+                return original(self, db, obligation, **kwargs)
+
+            with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), \
+                    patch('library.intake.inspect_file', return_value=inspect) as decode:
+                native.discover_intake(tasks, now=AT)
+                with patch.object(StageTasks, '_discover', reject_copies):
+                    self.assertEqual(actor.step(now=AT), 'retry')
+                self.assertIsNotNone(catalog.get('assets', key))
+                self.assertEqual(work.counts('evidence'), {})
+                self.assertEqual(work.counts('metadata'), {})
+                self.assertEqual(actor.step(now=AT + timedelta(hours=1)), 'done')
+                decode.assert_called_once()
+                for stage in ('evidence', 'metadata', 'copies'):
+                    self.assertEqual(work.counts(stage), {stage: {'ready': 1}})
+
+                NativeHistory(root, database=database).retire(SOURCE, retired)
+                observed = {**package, 'retirement': 'retired', 'retirement_source': SOURCE}
+                observation.publish([observed], at=AT.timestamp() + 3600, remaining=None, overshoot=None)
+                native.discover_intake(tasks, now=AT + timedelta(hours=1))
+                self.assertEqual(actor.step(now=AT + timedelta(hours=1)), 'done')
+                path.write_bytes(b'a revised synthetic archive')
+                self.assertEqual(native.discover_intake(tasks, now=AT + timedelta(hours=2)), 0)
+                self.assertEqual(work.counts('intake'), {'intake': {'done': 1}})
+                self.assertEqual(native.discover_intake(tasks, now=AT + timedelta(days=1)), 1)
+                self.assertEqual(work.counts('intake'), {'intake': {'ready': 1}})
+
     def test_legacy_revision_survives_upgrade_and_remount(self) -> None:
         from postgres_fixture import create_catalog
         from library.operational_state import CollectorState, RuntimeObservation
@@ -484,11 +561,13 @@ class IntakeQueueTests(unittest.TestCase):
             stages = NativeStages(catalog, reception, root / 'library', root / 'collector',
                                   browser=None, client=None, snapshots=root / 'snapshots')
             actor = WorkActor(backend, work, 'intake', lambda task, now: stages.execute(task, now=now))
-            original_save = catalog.save
-            def save_and_discover(state: dict[str, Any], *, expected: int) -> None:
-                original_save(state, expected=expected)
-                stages.discover_intake(tasks, now=AT)
-            with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), patch.object(catalog, 'save', side_effect=save_and_discover):
+            original_commit = backend.commit
+            def save_and_discover(change: Any, **kwargs: Any) -> int:
+                revision = original_commit(change, **kwargs)
+                if kwargs.get('work_claim') is None:
+                    stages.discover_intake(tasks, now=AT)
+                return revision
+            with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), patch.object(backend, 'commit', side_effect=save_and_discover):
                 stages.discover_intake(tasks, now=AT)
                 self.assertEqual(actor.step(now=AT), 'done')
                 for _ in range(2):

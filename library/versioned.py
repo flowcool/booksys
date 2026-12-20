@@ -27,7 +27,7 @@ TABLES = ('captured_sources', 'captured_downloads', 'captured_download_links', '
 
 ChangeToken = tuple[tuple[int, ...], ...]
 
-_CACHE: dict[tuple[str, str, str], tuple[ChangeToken, Any]] = {}
+_CACHE: dict[tuple[str, str, str], tuple[tuple[ChangeToken, tuple[str, ...]], Any]] = {}
 _AVAILABLE: dict[tuple[str, str], bool] = {}
 _LOCK = threading.Lock()
 
@@ -71,7 +71,8 @@ def cached(database: Database, key: str, tables: tuple[str, ...], loader: Callab
 
 
 def cached_in(database: Database, db: DeadlineConnection, key: str, tables: tuple[str, ...],
-              loader: Callable[[DeadlineConnection], Any], *, detached: bool = True) -> Any:
+              loader: Callable[[DeadlineConnection], Any], *, detached: bool = True,
+              checkpoints: tuple[str, ...] = ()) -> Any:
     """Read or reuse a value inside the caller's repeatable-read transaction."""
     scope = (database.dsn, database.schema)
     if scope not in _AVAILABLE:
@@ -79,7 +80,7 @@ def cached_in(database: Database, db: DeadlineConnection, key: str, tables: tupl
         if not row or row[0] is None:
             return loader(db)
         _AVAILABLE[scope] = True
-    current = token(db, tables)
+    current = token(db, tables), checkpoints
     cache_key = scope + (key,)
     with _LOCK:
         hit = _CACHE.get(cache_key)

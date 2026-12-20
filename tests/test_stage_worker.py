@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 from library import stage_worker
 from library.primitives import LibraryError
 from library.reading_continuous import ReadingContinuous
-from library.reading_continuous import ReadingContinuous
 
 
 class ReadingCadenceTests(unittest.TestCase):
@@ -78,11 +77,11 @@ class ReadingCadenceTests(unittest.TestCase):
                 stage_worker.main()
 
         self.assertEqual(calls, [
-            ('reading', 100), ('reading', 103), ('copies', 106),
-            ('retirement discovery', 106), ('retirement claim', 106),
-            ('reading', 107), ('retirement claim', 107), ('retirement claim', 108),
+            ('reading', 100), ('retirement discovery', 103), ('retirement claim', 103),
+            ('reading', 103), ('retirement claim', 106), ('copies', 106),
+            ('reading', 107), ('retirement claim', 107),
             ('copies', 136), ('retirement discovery', 136), ('reading', 137),
-            ('retirement claim', 138),
+            ('retirement claim', 137),
             ('reading', 168), ('copies', 168), ('retirement discovery', 168), ('retirement claim', 168),
         ])
         reading.close.assert_called_once_with()
@@ -114,6 +113,11 @@ class ReadingCadenceTests(unittest.TestCase):
         worker_stop = Mock(spec=threading.Event, is_set=stop.is_set, set=stop.set, wait=wait)
         reading = Mock(spec=ReadingContinuous)
         reading.step.side_effect = reading_step
+        def retire_step(**_: object) -> str:
+            calls.append(('retirement', now, 'done'))
+            return 'done'
+
+        reading.retire_step.side_effect = retire_step
         runtime = Mock()
         runtime.actor.return_value = Mock(queue='copies', step=copies_step)
         with TemporaryDirectory() as directory:
@@ -134,9 +138,10 @@ class ReadingCadenceTests(unittest.TestCase):
                   patch('library.reading_continuous.service', return_value=reading)):
                 stage_worker.main()
 
-        # Five seconds of reading, then five seconds of copies: the waiting item no longer ends the turn.
+        # A waiting item still leaves time for later copies, with a retirement after each step.
         self.assertEqual([c for c in calls if c[0] == 'reading'], [('reading', t, 'done') for t in range(100, 105)])
         self.assertEqual([c[2] for c in calls if c[0] == 'copies'], ['intake_pending', 'done', 'retry', 'done', 'done'])
+        self.assertEqual(calls[1::2], [('retirement', t, 'done') for t in range(101, 111)])
 
     def test_idle_reading_retries_at_the_regular_poll_interval(self) -> None:
         now = 100

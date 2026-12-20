@@ -35,11 +35,14 @@ mutation_guard: ContextVar[Callable[[Any], AbstractContextManager[None]] | None]
 def defer_contention() -> Iterator[None]:
     """Retain claims and receipts for the next pass without replaying effects."""
     from booksys_core.errors import LibraryError
+    from library.postgres import StatementDeadline
     try:
         yield
     except LibraryError as exc:
-        if str(exc) != 'storage_busy':
+        # A slow discovery read must not stop the worker. The next pass reads again from its checkpoint.
+        timed_out = isinstance(exc, StatementDeadline)
+        if str(exc) != 'storage_busy' and not timed_out:
             raise
         from booksys_core.diagnostics import emit, exception_details
         emit(service='library',stage='diagnostics',code='waiting',
-             **{**exception_details(exc),'reason':'storage_busy'})
+             **{**exception_details(exc),'reason':StatementDeadline.reason if timed_out else 'storage_busy'})

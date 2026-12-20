@@ -57,6 +57,10 @@ def schema(db: DeadlineConnection) -> None:
     db.execute('CREATE INDEX copy_operations_previous ON copy_operations(namespace,asset,previous_operation)')
     db.execute('CREATE INDEX copy_operations_selection ON copy_operations(selection)')
     db.execute("""
+        CREATE INDEX copy_operations_pending_classified ON copy_operations(namespace,created_at,id)
+        WHERE status='classified' AND phase IN ('transforming','prepared','verified','published')
+        """)
+    db.execute("""
         CREATE TABLE asset_admission(
             asset TEXT COLLATE "C" PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
             operation TEXT COLLATE "C" NOT NULL,

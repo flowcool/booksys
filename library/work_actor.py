@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from contextlib import nullcontext
+from dataclasses import replace
 
-from booksys_core.diagnostics import context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
+from booksys_core.diagnostics import WORK_STAGES, context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
 from library.locking import commit_guard, effect_guard, mutation_guard
+from library.postgres import CommitUnknown, StorageUnavailable, database_failure
 from library.primitives import LibraryError
 from booksys_core.network_admission import before_native_write
 from booksys_core.scheduler import Deferred
@@ -17,7 +19,7 @@ from booksys_core.values import seconds
 from library.stage_model import Change, Obligation, StepResult, Task, instant
 
 from library.stage_tasks import StageTasks
-from library.work_items import Item, WorkItems, retry_delay
+from library.work_items import Item, WorkHeld, WorkItems, WorkRefused, WorkWait, retry_delay
 
 # Poll unmet routing prerequisites hourly. Queue and intake evidence can change without a new submission revision.
 WAIT_BACKOFF = {
@@ -26,8 +28,44 @@ WAIT_BACKOFF = {
     'native_package_unavailable': 300,
     'routing_prerequisites': 3600,
 }
-STAGE_OF = {'collection': 'collection', 'intake': 'local', 'evidence': 'local', 'metadata': 'identity',
-            'copies': 'publication', 'reading': 'publication', 'reading-retire': 'retirement', 'routing': 'downloads', 'retirement': 'retirement'}
+SHARED_DELAY = timedelta(seconds=60)
+PROVIDER_DELAY = timedelta(minutes=15)
+PROVIDER_REASONS = frozenset(('provider_unavailable', 'provider_timeout',
+                              'provider_http_failure', 'remote_rate_limited'))
+SHARED_REASONS = PROVIDER_REASONS | {
+    'storage_busy', 'disk_full', 'processing_lock_busy', 'nas_unavailable', 'copy_readback_pending',
+}
+
+
+def shared_delay(reason: str) -> timedelta:
+    return PROVIDER_DELAY if reason in PROVIDER_REASONS else SHARED_DELAY
+
+
+def failure(exc: BaseException) -> tuple[str, BaseException]:
+    """Unwrap adapter errors without treating an uncertain commit as a failed write."""
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, CommitUnknown):
+            break
+        if isinstance(cause, WorkRefused):
+            return 'refused', cause
+        if isinstance(cause, WorkHeld):
+            return 'held', cause
+        if error := database_failure(cause):
+            return ('shared_outage' if isinstance(error, StorageUnavailable) else 'local_fault'), error
+        if isinstance(cause, WorkWait):
+            return 'shared_outage', cause
+        if isinstance(cause, OSError) and cause.errno in (errno.ESTALE, errno.EHOSTDOWN, errno.EHOSTUNREACH,
+                                                        errno.ENETDOWN, errno.ENETUNREACH, errno.ETIMEDOUT):
+            return 'shared_outage', WorkWait('Shared storage or network unavailable', reason='resource_wait')
+        if exception_details(cause)['reason'] in SHARED_REASONS:
+            return 'shared_outage', cause
+        cause = cause.__cause__
+    return 'local_fault', exc
+
+
 MAPPED = {'network_budget_wait': 'provider_wait', 'network_authority_unavailable': 'missing_dependency',
           'storage_wait': 'storage_busy'}
 
@@ -40,16 +78,8 @@ def task_view(item: Item, *, source_guard: str = '') -> Task:
                 generation=item.attempts, attempts=item.attempts, status='active', source_guard=source_guard)
 
 
-@dataclass(frozen=True)
-class WorkBlock:
-    """A blocked claim with no catalogue changes or external effects to commit."""
-
-    reason: str
-    diagnostic: dict[str, Any]
-
-
 class WorkActor:
-    def __init__(self, store: Any, work: WorkItems, queue: str, execute: Callable[[Task, datetime], str | StepResult | WorkBlock], *,
+    def __init__(self, store: Any, work: WorkItems, queue: str, execute: Callable[[Task, datetime], str | StepResult], *,
                  ready: Callable[[Task, datetime], str] = lambda task, stamp: '',
                  gate: Callable[[datetime], str] = lambda stamp: '',
                  clock: Callable[[], datetime] | None = None,
@@ -60,6 +90,7 @@ class WorkActor:
         self.store, self.work, self.queue = store, work, queue
         self.execute, self.ready, self.gate, self.clock = execute, ready, gate, clock
         self.worker = queue
+        self._pending_wait: tuple[Item, str, dict[str, Any]] | None = None
 
     # -- reporting (same event codes as StageActor, so logs and health stay comparable) --
     def report(self, code: str, reason: str = 'none', *, item: Item | None = None, **fields: object) -> None:
@@ -70,7 +101,7 @@ class WorkActor:
             if item.item.startswith('source-') and opaque(item.item[7:]):
                 refs.append({'kind': 'source', 'id': item.item[7:]})
             extra = {'refs': refs, 'request_id': hashlib.sha256(item.item.encode()).hexdigest(), 'attempt': item.attempts}
-        emit(service='collector' if self.queue == 'collection' else 'library', stage=STAGE_OF[self.queue], queue=self.queue,
+        emit(service='collector' if self.queue == 'collection' else 'library', stage=WORK_STAGES[self.queue], queue=self.queue,
              code=code, reason=reason, **extra, **fields)
 
     def _now(self, now: datetime) -> datetime:
@@ -96,12 +127,20 @@ class WorkActor:
             with context(queue=self.queue):
                 outcome = self._step(now=now, gate_result=gate_result)
         except Exception as exc:
-            details = exception_details(exc)
+            kind, cause = failure(exc)
+            details = exception_details(cause)
+            if kind == 'shared_outage':
+                self.report('waiting', **{**details, **work_diagnostic(details, deferred=True)},
+                            next_attempt=(self._now(now) + shared_delay(details['reason'])).astimezone(timezone.utc).isoformat())
+                return 'defer'
             self.report('failed', **{**details, **work_diagnostic(details)})
             raise
         return outcome
 
     def _step(self, *, now: datetime, gate_result: str | None) -> str:
+        if self._pending_wait is not None:
+            pending_item, pending_reason, pending_details = self._pending_wait
+            return self._wait(pending_item, pending_reason, pending_details, stamp=self._now(now))
         closed = self.gate(now) if gate_result is None else gate_result
         if closed:
             self.report('waiting', **work_diagnostic({'reason': MAPPED.get(closed, closed)}, deferred=True),
@@ -137,10 +176,26 @@ class WorkActor:
                     self.report('completed', item=item, outcome='done')
                     return 'done'
                 return 'idle'
-            if reason != 'inputs_changed' and item.attempts > 1 and self.receipt is not None:
-                settled = self._reconcile(item, task, now=self._now(now))
-                if settled != 'absent':
-                    return settled
+            if reason != 'inputs_changed' and self.receipt is not None:
+                readback = item.attempts > 1
+                if not readback and item.stage == 'copies' and reason and reason != 'nas_unavailable':
+                    from library.operational_state import CopyOperations
+
+                    readback = CopyOperations(self.store._database, 'admission').has_nonterminal(item.item)
+                if not readback and item.stage == 'routing':
+                    # A refunded outage can follow a native effect. Read it
+                    # back as on an ordinary retry before another action.
+                    with self.store._database.connection() as db:
+                        row = db.execute("SELECT wait_reason,last_error FROM work_items WHERE stage=%s AND item=%s",
+                                         (item.stage, item.item)).fetchone()
+                    if row is not None:
+                        wait_reason, last_error = row
+                        readback = (wait_reason in SHARED_REASONS | {'operation_timeout', 'resource_wait'}
+                                    or (wait_reason == 'deferred' and last_error.partition(' ')[0] in SHARED_REASONS))
+                if readback:
+                    settled = self._reconcile(item, task, now=self._now(now))
+                    if settled != 'absent':
+                        return settled
             if reason != 'inputs_changed' and item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
                 raise LibraryError('Attempts exhausted after claim expiry')
             if reason is None:
@@ -167,21 +222,38 @@ class WorkActor:
                         outcome='defer', stack=diagnostic['stack'], **details)
             return 'defer'
         except Exception as exc:
-            details = exception_details(exc)
-            if item.stage == 'copies':
-                if isinstance(exc, LibraryError) and exc.args == ('processing_lock_busy',):
-                    details['reason'] = 'processing_lock_busy'
-                reason = details['reason']
-                if reason in ('processing_lock_busy', 'storage_busy'):
-                    stamp = self._now(now)
-                    self.work.wait(item, reason, stamp + timedelta(seconds=30), now=stamp,
-                                   error=diagnostic_text(work_diagnostic(details, deferred=True)))
-                    self._report_result(item, 'defer', details)
-                    return 'defer'
-            # Persist the same filtered cause that reaches stderr, never raw exception text.
-            self.work.retry(item, diagnostic_text(work_diagnostic(details)), retry_delay(item.attempts), now=self._now(now))
+            kind, cause = failure(exc)
+            details = exception_details(cause)
+            stamp = self._now(now)
+            reason = cause.hold if isinstance(cause, WorkHeld) else details['reason']
+            fields = work_diagnostic(details, deferred=kind in ('held', 'shared_outage'))
+            error = diagnostic_text(fields)
+            if kind == 'shared_outage':
+                return self._wait(item, reason, fields, stamp=stamp)
+            if kind == 'held':
+                if not self.work.block(item, reason, now=stamp, error=error):
+                    return 'idle'
+                self._report_result(item, 'blocked', details)
+                return 'blocked'
+            with context(**{key: value for key, value in details.items() if key != 'reason'}):
+                if kind == 'refused':
+                    return 'failed' if self.work.fail(item, error, now=stamp, failure_class='refused') else 'idle'
+                if not self.work.retry(item, error, retry_delay(item.attempts), now=stamp):
+                    return 'idle'
             self._report_result(item, 'retry', details)
             return 'retry'
+
+    def _wait(self, item: Item, reason: str, details: dict[str, Any], *, stamp: datetime) -> str:
+        # The queue can be on the unavailable database. Retry only the fenced
+        # refund when storage recovers. Never repeat the business action here.
+        self._pending_wait = (item, reason, details)
+        due = stamp + shared_delay(reason)
+        written = self.work.wait(item, reason, due, now=stamp, error=diagnostic_text(details))
+        self._pending_wait = None
+        if not written:
+            return 'idle'
+        self.report('waiting', item=item, next_attempt=due.astimezone(timezone.utc).isoformat(), **details)
+        return 'defer'
 
     def _acting(self, item: Item, task: Task | None = None) -> Any:
         """Before every external effect and every commit: this process must still hold the claim."""
@@ -226,14 +298,14 @@ class WorkActor:
 
     def _reconcile(self, item: Item, task: Task, *, now: datetime) -> str:
         assert self.receipt is not None
-        found = self.receipt(task)
-        step = found if isinstance(found, StepResult) else StepResult(found[0])
-        outcome = step.outcome
-        if outcome == 'absent':
-            return 'absent'
-        if outcome != 'done':
-            raise LibraryError('External readback did not resolve the effect')
         with self._acting(item):
+            found = self.receipt(task)
+            step = found if isinstance(found, StepResult) else StepResult(found[0])
+            outcome = step.outcome
+            if outcome == 'absent':
+                return 'absent'
+            if outcome != 'done':
+                raise LibraryError('External readback did not resolve the effect')
             self._commit(item, step, 'done', now)
         self.report('recovered', item=item, outcome=outcome)
         return 'done'
@@ -244,15 +316,21 @@ class WorkActor:
         with context(refs=[{'kind': 'task', 'id': task.key}],
                      request_id=hashlib.sha256(item.item.encode()).hexdigest(), attempt=item.attempts), self._acting(item, task):
             result = self.execute(task, now)
-            if isinstance(result, WorkBlock):
-                if not self.work.block(item, result.reason, now=now):
-                    return 'idle'
-                outcome, diagnostic = 'blocked', result.diagnostic
-            else:
-                step = result if isinstance(result, StepResult) else StepResult(result)
-                outcome, diagnostic = step.outcome, step.diagnostic
-                if outcome not in ('done', 'retry', 'defer'):
-                    raise LibraryError('Unknown business step outcome')
+            step = result if isinstance(result, StepResult) else StepResult(result)
+            outcome, diagnostic = step.outcome, step.diagnostic
+            if outcome not in ('done', 'retry', 'defer'):
+                raise LibraryError('Unknown business step outcome')
+            reason = diagnostic.get('reason')
+            if outcome == 'retry' and reason in SHARED_REASONS:
+                asset = (step.prepared.change.upserts.get('assets', {}).get(item.item, {})
+                         if step.prepared is not None and item.stage == 'metadata' else {})
+                # DependencyRecovery needs a failed item and its persisted dependency evidence.
+                if not asset.get('stage_metadata', {}).get('failed_dependencies'):
+                    outcome = 'defer'
+                    step = replace(step, outcome=outcome, due_at=now + shared_delay(reason))
+            fields = work_diagnostic(diagnostic) if outcome == 'retry' else {}
+            fields.pop('reason', None)
+            with context(**fields):
                 self._commit(item, step, outcome, now)
         if outcome == 'done' and self.after_done is not None:
             self.after_done(step)
@@ -282,5 +360,6 @@ class WorkActor:
                            if key in ('stack', 'cause_type')})
         if outcome != 'blocked':
             fields['outcome'] = outcome
-        self.report('failed' if fields.get('task_state') == 'failed' else 'completed' if outcome == 'done' else 'waiting',
-                    reason, item=item, **fields)
+        if fields.get('task_state') != 'failed':
+            self.report('completed' if outcome == 'done' else 'blocked' if outcome == 'blocked' else 'waiting',
+                        reason, item=item, **fields)

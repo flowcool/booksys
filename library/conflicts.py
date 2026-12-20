@@ -10,6 +10,23 @@ if TYPE_CHECKING:
     from library.store import Store, Change
 
 
+def destination_owners(store: Store, db: DeadlineConnection, kind: str,
+                       target: str) -> list[tuple[str, dict[str, Any], str | None]]:
+    """Read the few owners of one destination by primary key.
+
+    An OR of two subqueries on a.id made PostgreSQL join every asset for each check.
+    """
+    owner = 'asset' if kind == 'assets' else 'origin'
+    owners = f'SELECT {owner} FROM {owner}_destinations WHERE target=%s'
+    params: tuple[str, ...] = (target,)
+    if kind == 'assets':
+        owners += """ UNION SELECT ad.asset FROM copy_operations op JOIN asset_admission ad
+            ON (ad.namespace,ad.asset,ad.operation)=(op.namespace,op.asset,op.id)
+            WHERE op.namespace='admission' AND op.target=%s"""
+        params += (target,)
+    return store._rows(db, kind, f'WHERE a.id=ANY(ARRAY({owners})) ORDER BY a.id', params)
+
+
 def snapshot(store: Store, db: DeadlineConnection, action: str, refs: dict[str, list[str]],
              claims: dict[str, list[str]], *, media: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
     loaded: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
@@ -50,16 +67,7 @@ def snapshot(store: Store, db: DeadlineConnection, action: str, refs: dict[str, 
             value = key.removeprefix('destination:')
             memberships[key] = []
             for kind in TABLES:
-                owner = 'asset' if kind == 'assets' else 'origin'
-                destination = f"a.id IN (SELECT d.{owner} FROM {owner}_destinations d WHERE d.target=%s)"
-                params: tuple[str, ...] = (value,)
-                if kind == 'assets':
-                    destination += """ OR a.id IN (
-                        SELECT ad.asset FROM copy_operations op JOIN asset_admission ad
-                        ON (ad.namespace,ad.asset,ad.operation)=(op.namespace,op.asset,op.id)
-                        WHERE op.namespace='admission' AND op.target=%s)"""
-                    params = (value, value)
-                for ident, record, cover in store._rows(db, kind, 'WHERE ' + destination + ' ORDER BY a.id', params):
+                for ident, record, cover in destination_owners(store, db, kind, value):
                     envelope = {'record': record, **({'cover': cover} if cover is not None else {})}
                     memberships[key].append([kind, ident, encode(envelope)])
     token = {'schema': 1, 'authority': store.authority, 'media': False, 'action': action, 'refs': refs, 'claims': claims,

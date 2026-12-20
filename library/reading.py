@@ -13,6 +13,7 @@ import shutil
 import stat
 from typing import Any, Literal, TypedDict, cast
 
+from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
 from library import content_screen
@@ -201,7 +202,7 @@ def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
                          or re.search(r'(?<!\S)#\s*[0-9]+(?=\s|$)', label))
     ordinals = {str(int(value)) for value in markers if value}
     if not markers or numbered or len(ordinals) > 1:
-        raise LibraryError('Reading publication requires a confirmed integral marker without a numbered contradiction')
+        raise WorkHeld('Reading publication requires a confirmed integral marker without a numbered contradiction', reason='identity_unknown')
     return next(iter(ordinals), '')
 
 
@@ -225,7 +226,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     state = store.working_set('publish', {'assets': [asset_id]}, media=False)
     asset = state['assets'].get(asset_id)
     if asset is None:
-        raise LibraryError('Asset is not eligible for reading publication')
+        raise WorkRefused('Asset is not eligible for reading publication')
     if content_screen.blocked(state, asset_id):
         raise content_screen.ScreenedPublication()
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
@@ -234,7 +235,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if prior is not None:
         return prior
     if not eligible_asset(asset):
-        raise LibraryError('Asset is not eligible for reading publication')
+        raise WorkRefused('Asset is not eligible for reading publication')
     admission = asset.get('admission', {})
     selection = asset.get('reader_selection') or {}
     if operation and admission.get('operation') != operation:
@@ -243,9 +244,9 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
     status = 'periodical' if book.family == 'Periodical' else 'classified'
     if admission.get('status') != status or selection.get('duplicate_of'):
-        raise LibraryError('Reading publication requires a classified issue without a conflict')
+        raise WorkHeld('Reading publication requires a classified issue without a conflict', reason='identity_unknown')
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
-        raise LibraryError('Current metadata does not match the committed admission')
+        raise WorkHeld('Current metadata does not match the committed admission', reason='identity_unknown')
     if book.naming().kind == 'one-shot':
         albums = set(accepted_bedetheque_albums(asset['work_result']))
         if albums:
@@ -253,7 +254,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
             for url in albums:
                 page = cache.get(url)
                 if page and page.get('status') == 'ok' and parse_album_special(page.get('body', '')):
-                    raise LibraryError('Special edition is not a reading one-shot')
+                    raise WorkRefused('Special edition is not a reading one-shot')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
     source = admission_path(library, admission['target']) / 'book.cbz'
     artifact = admission['manifest'].get('book.cbz', '')
@@ -283,7 +284,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     status = work.get('status')
     conflicts = work.get('field_conflicts', {})
     if (status not in (*COMIC_STATUSES, 'periodical') or set(conflicts) & IDENTITY_CONFLICTS):
-        raise LibraryError('Reading publication requires an identified issue without a conflict')
+        raise WorkHeld('Reading publication requires an identified issue without a conflict', reason='identity_unknown')
     fields = work['work']
     if status == 'identified':
         fields = {**fields, **asset.get('overrides', {})}
@@ -314,7 +315,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     elif family not in COMIC_FAMILIES:
         raise ReadingFamilyUnconfirmed(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
     elif 'month' in proof:
-        raise LibraryError(UNCONFIRMED_FAMILY_OR_QUALIFIERS)
+        raise WorkHeld(UNCONFIRMED_FAMILY_OR_QUALIFIERS, reason='identity_unknown')
     adult = is_adult_asset(catalog, asset)
     if adult_periodical and not adult:
         raise LibraryError('Adult periodical requires a qualified adult source')
@@ -338,17 +339,17 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     catalogue_one_shot = allow_catalogue_one_shots and bool(albums and catalogue_title.strip())
     if proof.get('standalone') or standalone or catalogue_one_shot:
         if not catalogue_one_shot and (not standalone_fields or (status != 'identified' and not standalone)):
-            raise LibraryError('Standalone proof contradicts the accepted work')
+            raise WorkHeld('Standalone proof contradicts the accepted work', reason='identity_unknown')
         if (any(special_album_url(url) for url in albums)
                 or any(row.get('source') == 'bedetheque' and row.get('special_edition') is True
                        for row in work.get('concordant_candidates', []))):
-            raise LibraryError('Special edition is not a reading one-shot')
+            raise WorkRefused('Special edition is not a reading one-shot')
         if catalogue_one_shot:
             title = catalogue_title
         return Candidate(asset_id, '', Path(), family, series, '', title,
                          name=ReadingName(family, title=title, kind='one-shot', adult=adult))
     if not normalized(series, 'series'):
-        raise LibraryError(UNCONFIRMED_SERIES)
+        raise WorkHeld(UNCONFIRMED_SERIES, reason='identity_unknown')
     if status != 'identified':
         title = ''
     issue = ''
@@ -356,13 +357,13 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if (integral is not True or not allow_integrals or status != 'identified'
                 or (asset.get('reader_selection') or {}).get('review')
                 or set(proof) - {'reference', 'year'}):
-            raise LibraryError('Reading publication requires a confirmed integral')
+            raise WorkHeld('Reading publication requires a confirmed integral', reason='identity_unknown')
         origins = catalog.backend().get_many('origins', asset['origins'], media=False)
         issue = integral_ordinal(origins, asset_id)
         name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
     else:
         if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
-            raise LibraryError(UNCONFIRMED_NUMBER)
+            raise WorkHeld(UNCONFIRMED_NUMBER, reason='identity_unknown')
         issue = normalized(raw_number, 'number')
         if status == 'periodical':
             name = ReadingName(family, series, issue=issue, month=proof.get('month', ''), kind='periodical')
@@ -370,9 +371,9 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
             primary: Literal['issue', 'volume'] = 'issue' if family == 'Comics' else 'volume'
             tokens = {field: normalized(proof[field], 'number') for field in ('volume', 'issue', 'chapter') if field in proof}
             if primary in tokens and tokens[primary] != issue:
-                raise LibraryError('Reading qualifier contradicts the accepted number')
+                raise WorkHeld('Reading qualifier contradicts the accepted number', reason='identity_unknown')
             if any(value == issue for field, value in tokens.items() if field != primary):
-                raise LibraryError('Reading qualifier repeats the accepted number')
+                raise WorkHeld('Reading qualifier repeats the accepted number', reason='identity_unknown')
             tokens[primary] = issue
             name = ReadingName(family, series, title, year=proof.get('year'), **tokens)
     name = replace(name, adult=adult)
@@ -390,7 +391,7 @@ def require_reading_mount(root: Path, expected_source: str) -> None:
             mounts.append((name, row[separator + 1], row[separator + 2], row[5]))
     if (len(mounts) != 1 or mounts[0][:3] != (root, 'nfs', expected_source)
             or 'rw' not in mounts[0][3].split(',')):
-        raise LibraryError('Reading root is not the expected writable NFS mount')
+        raise WorkWait('Reading root is not the expected writable NFS mount', reason='nas_unavailable')
 
 
 class ReadingPublisher:
@@ -497,19 +498,19 @@ class ReadingPublisher:
                     for key, (_, alias) in locations.items())
                     or any(legacy.startswith(legacy_series) and not key.startswith(legacy_series)
                            for key, legacy in legacy_keys.items())):
-                raise LibraryError('Reading series run needs a qualified start year')
+                raise WorkHeld('Reading series run needs a qualified start year', reason='identity_unknown', hold='conflict_wait')
         target = target_path(book.naming().target())
         effective = {key: locations.get(key, (record['target'], '')) for key, record in records.items()}
         folders = {target_path(path).parent for key, (path, alias) in effective.items()
                    if key in locations and (alias or key).startswith(book.series_key + ':')
                    and target_path(path).parts[0] == target.parts[0]}
         if len(folders) > 1:
-            raise LibraryError('Relocated series has conflicting folders')
+            raise WorkHeld('Relocated series has conflicting folders', reason='conflict_wait')
         folder = next(iter(folders), target.parent)
         if folder.name != ONE_SHOTS and any(
                 path_key(str(target_path(path).parent)) == path_key(str(folder))
                 for key, (path, alias) in effective.items() if not (alias or key).startswith(book.series_key + ':')):
-            raise LibraryError('Reading series folder conflicts with a different series')
+            raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
         filename = target.name
         if folder != target.parent:
             filename = folder.name + filename.removeprefix(target.parent.name)
@@ -517,7 +518,7 @@ class ReadingPublisher:
         reserved_paths = {record['target'] for record in records.values()}
         reserved_paths.update(path for path, _ in effective.values())
         if any(path_key(reserved) == path_key(relative) for reserved in reserved_paths):
-            raise LibraryError('Reading target conflicts with a prior publication')
+            raise WorkHeld('Reading target conflicts with a prior publication', reason='conflict_wait')
         return relative
 
     def locations(self, records: dict[str, Record] | None = None, *,
@@ -550,7 +551,7 @@ class ReadingPublisher:
                 return reservation_status(prior)
             relative = self.choose_target(book, records, locations, legacy_keys)
             if expected_target is not None and relative != expected_target:
-                raise LibraryError('Reading target differs from the approved path')
+                raise WorkHeld('Reading target differs from the approved path', reason='conflict_wait')
             relative_path = target_path(relative)
             if book.integral and expected_target is None:
                 series = target_series(relative_path)
@@ -558,9 +559,13 @@ class ReadingPublisher:
                 if any(key.endswith(integral_suffix)
                        and target_series(Path(locations.get(key, (record['target'], ''))[0])) == series
                        for key, record in records.items()):
-                    raise LibraryError('Reading publication contains multiple integrals for a series')
+                    raise WorkHeld('Reading publication contains multiple integrals for a series', reason='conflict_wait',
+                                   hold='reading_integral_conflict')
             target = self.root / relative_path
-            ReadingRelocation(self).collision(target)
+            try:
+                ReadingRelocation(self).collision(target)
+            except LibraryError as exc:
+                raise WorkHeld(str(exc), reason='conflict_wait') from exc
             for parent in (target.parent.parent, target.parent):
                 if parent.exists() or parent.is_symlink():
                     self.directory(parent)
@@ -610,7 +615,7 @@ class ReadingPublisher:
                 self.directory(target.parent.parent, create=True)
                 self.directory(target.parent, create=True)
                 if target.exists() or target.is_symlink():
-                    raise LibraryError('Unmanaged reading target already exists')
+                    raise WorkHeld('Unmanaged reading target already exists', reason='conflict_wait')
                 with book.exposure():
                     if keys is not None:
                         atomic_yaml(self.names, {'schema': 1, 'keys': keys}, max_bytes=MAX_NAME_KEYS_BYTES)
@@ -625,7 +630,7 @@ class ReadingPublisher:
                     try:
                         os.link(temporary, target)
                     except FileExistsError as exc:
-                        raise LibraryError('Unmanaged reading target already exists') from exc
+                        raise WorkHeld('Unmanaged reading target already exists', reason='conflict_wait') from exc
                     sync_dir(target.parent)
                     # Adding a hard link changes ctime. The installed name must keep the
                     # verified device, inode, size and mtime.

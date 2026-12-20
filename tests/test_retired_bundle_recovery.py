@@ -25,7 +25,6 @@ class RetiredBundleRecoveryTests(unittest.TestCase):
 
     def test_discovery_recovers_retired_bundle_when_pyload_reuses_its_pid(self) -> None:
         from datetime import datetime, timezone
-        from types import SimpleNamespace
         from library.admission import projection
         from library.intake import intake_revision
         from library.operational_state import CollectorState, NativeHistory, RuntimeObservation
@@ -153,9 +152,6 @@ class RetiredBundleRecoveryTests(unittest.TestCase):
                     runtime.native.discover_intake(runtime.tasks, now=at)
                     self.assertIsNone(work.claim('intake', 'replay-option-removed', now=at))
 
-                    with patch('library.stage_runtime.time',
-                               SimpleNamespace(monotonic=lambda: runtime._done_at + 301)):
-                        runtime.discover_business(now=at)
                     copies = runtime.actor('copies')
                     self.addCleanup(copies.work.close)
                     desired = projection(catalog.working_set('admit', {'assets': [key]}), key)

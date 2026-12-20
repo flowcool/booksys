@@ -26,7 +26,50 @@ class BusinessStages:
         self.catalog, self.reception, self.library = catalog, reception, library
         self.providers, self.capacity, self.isolated = providers, capacity, isolated
 
-    def discover(self, tasks: StageTasks, *, now: datetime, after: str = '', limit: int = 100, keys: list[str] | None = None) -> int:
+    def discovery_fingerprint(self) -> str:
+        from library.file_evidence import configured_model, configured_provider
+        from library.file_pages import BARCODE_METHOD
+        from library.mangaupdates import STATE_FILE
+        from library.names import METHOD as NAME_METHOD
+        from library.periodicals import PERIODICAL_TITLES
+        from library.series_evidence import METHOD as SERIES_METHOD
+        from library.readers import READER_POLICY
+        from library.work_stages import work_stages
+
+        path = self.catalog.directory / STATE_FILE
+        try:
+            stamp = path.stat()
+        except FileNotFoundError:
+            reference_version: tuple[int, ...] = ()
+        else:
+            reference_version = (stamp.st_ino, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
+        if getattr(self, '_reference_version', None) != reference_version:
+            self._reference_digest = digest(read_references(self.catalog.directory))
+            self._reference_version = reference_version
+        provider = configured_provider()
+        methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
+        return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
+                       content_screen.METHOD, sorted(work_stages()), provider, configured_model(provider),
+                       self._reference_digest])
+
+    @staticmethod
+    def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
+        from library.evidence_stage import current_barcode
+
+        prior = asset.get('stage_metadata') or {}
+        dates = []
+        if prior.get('next_at'):
+            dates.append(datetime.fromisoformat(prior['next_at']).timestamp())
+        if not prior:
+            legacy = asset.get('automation') or {}
+            if legacy.get('method') == METHOD:
+                dates.append(legacy.get('next_attempt', 0))
+        if scanned := current_barcode(asset, key).get('scanned_at'):
+            dates.append(datetime.fromisoformat(scanned).timestamp() + 300)
+        return min((date for date in dates if date > now.timestamp()), default=None)
+
+    def discover(self, tasks: StageTasks, *, now: datetime, after: str = '', limit: int = 100, keys: list[str] | None = None,
+                 deadlines: dict[str, float] | None = None) -> int:
         count = 0
         backend = self.catalog.backend()
         if backend is None:
@@ -37,7 +80,12 @@ class BusinessStages:
         for key in keys:
             # Discovery needs the decision closure. The executing stage prepares its own write snapshot.
             state = backend.discovery_set(key)
-            if key not in state['assets']:
+            asset = state['assets'].get(key)
+            if deadlines is not None:
+                deadlines.pop(key, None)
+                if asset and (deadline := self._next_discovery(asset, key, now)) is not None:
+                    deadlines[key] = deadline
+            if asset is None:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
                 references = read_references(self.catalog.directory)
@@ -52,7 +100,7 @@ class BusinessStages:
                     proof = DependencyRecovery(self.catalog.directory/'dependency-readiness.yaml',
                                                database=backend._database).proof(failures)
                     with backend._database.connection(write=True) as db:
-                        current = db.execute('SELECT w.state,w.input_rev,m.evaluation FROM work_items w '
+                        current = db.execute('SELECT w.state,w.input_rev,m.evaluation,w.next_at FROM work_items w '
                                              'LEFT JOIN asset_metadata m ON m.asset=w.item '
                                              'WHERE w.stage=%s AND w.item=%s FOR UPDATE OF w',
                                              ('metadata', key)).fetchone()
@@ -62,8 +110,15 @@ class BusinessStages:
                         # Keep that revision even if readiness becomes unavailable.
                         if current and current[1].startswith('recovery:'):
                             obligation = replace(obligation, input_revision=current[1])
-                        if current and current[0] == 'failed' and proof and proof != prior.get('recovery_proof'):
-                            obligation = replace(obligation, input_revision='recovery:' + proof)
+                        if current and proof and proof != prior.get('recovery_proof'):
+                            if current[0] == 'failed':
+                                obligation = replace(obligation, input_revision='recovery:' + proof)
+                            elif (deadlines is not None and current[0] in ('ready', 'claimed', 'waiting')
+                                  and not current[1].startswith('recovery:')):
+                                # The proof can arrive before an in-flight attempt fails.
+                                revisit = max(now.timestamp() + 60, current[3].timestamp())
+                                deadlines[key] = min(deadlines.get(key, revisit), revisit)
+                                continue
                         tasks._check(db)
                         tasks._discover(db, obligation, now=now)
                         count += 1

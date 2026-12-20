@@ -272,9 +272,10 @@ class QueueSnapshotCacheTests(unittest.TestCase):
             first, at = observation.queue()
             self.assertEqual((first, at), (packages, 100.0))
             first[0]['links'].clear()  # a caller mutation must not reach the cache
+            observation.publish(packages, at=150.0, remaining=None, overshoot=None)
             with patch('library.operational_state.decode', side_effect=AssertionError('decoded again')):
-                second, _ = observation.queue()
-            self.assertEqual(second, packages)
+                second, at = observation.queue()
+            self.assertEqual((second, at), (packages, 150.0))
             observation.publish(packages[:1], at=200.0, remaining=None, overshoot=None)
             third, at = observation.queue()
             self.assertEqual((len(third), at), (1, 200.0))

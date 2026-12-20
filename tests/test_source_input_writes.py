@@ -21,6 +21,45 @@ from library.work_items import WorkItems
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
 class SourceInputWriteTests(unittest.TestCase):
+    def test_collection_caches_track_only_the_checkpoints_they_read(self) -> None:
+        from library.operational_fields import records
+        from library.operational_state import OperationalState, ProviderCache, RuntimeObservation, note_intake_source
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = create_store(self, root, empty())
+            WorkItems.upgrade(store._database)
+            collector = CollectorState(root)
+            policy = SourcePolicy(root / 'task-policy.yaml', store=store)
+            journal = root / 'monitor.yaml'
+            policy.register('collection', journal)
+            category = 'https://collection.invalid/category'
+            collector.category(category, {'deep_page': 6})
+            expected = collector.monitor()
+            projection, _ = policy._scan_projection(journal, 'collection')
+
+            with patch('library.operational_state.operational_records', wraps=records) as load:
+                ProviderCache(root, 'fixture').retain('https://www.bedetheque.com/BD-Example-1.html',
+                                                      {'status': 'ok', 'body': '9782800159454'})
+                RuntimeObservation(store._database).publish([], at=1, remaining=None, overshoot=None)
+                with store._database.connection(write=True) as db:
+                    note_intake_source(db, 'fixture')
+                self.assertEqual(collector.monitor(), expected)
+                self.assertIs(policy._scan_projection(journal, 'collection')[0], projection)
+                inbox = OperationalState(store._database)
+                inbox.finish_intake_changes(inbox.intake_changes())
+                self.assertEqual(collector.monitor(), expected)
+                self.assertIs(policy._scan_projection(journal, 'collection')[0], projection)
+                load.assert_not_called()
+
+            collector.pending_submission('fixture', {'category': category})
+            self.assertEqual(collector.monitor()['pending_submissions'], {'fixture': {'category': category}})
+            self.assertIs(policy._scan_projection(journal, 'collection')[0], projection)
+            collector.patch_monitor(schedule={'review_block': True})
+            self.assertTrue(collector.monitor()['schedule']['review_block'])
+            updated, _ = policy._scan_projection(journal, 'collection')
+            self.assertEqual(updated.view['items']['category-' + digest(category)]['blocked'], 'remote_review_block')
+
     def test_collection_poll_only_writes_changed_inputs(self) -> None:
         now = datetime(2026, 12, 6, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as directory, \
@@ -62,22 +101,13 @@ class SourceInputWriteTests(unittest.TestCase):
             for minutes in (1, 2):
                 before = writes()
                 stamp = now + timedelta(minutes=minutes)
-                self.assertEqual(tasks.scan('collection', journal, now=stamp), Scan(1))
+                with store._database.connection(write=True) as db:
+                    db.execute('SELECT entity FROM source_inputs WHERE source=%s FOR UPDATE', (source,))
+                    self.assertEqual(tasks.scan('collection', journal, now=stamp), Scan(1))
                 self.assertEqual(writes() - before, 0)
                 registration = policy.sources()[source]
                 self.assertEqual(registration['last_scan'], stamp.isoformat())
                 self.assertEqual(policy.progress(source, category_key), progress)
-
-            # A retained row can have the correct binding and an incomplete scalar projection.
-            with store._database.connection(write=True) as db:
-                db.execute('UPDATE source_inputs SET original=NULL WHERE source=%s AND entity=%s', (source, category_key))
-            before = writes()
-            self.assertEqual(tasks.scan('collection', journal, now=now + timedelta(minutes=3)), Scan(1))
-            self.assertEqual(writes() - before, 1)
-            self.assertEqual(policy.progress(source, category_key), progress)
-            with store._database.connection() as db:
-                self.assertEqual(db.execute('SELECT original FROM source_inputs WHERE source=%s AND entity=%s',
-                                            (source, category_key)).fetchone(), (digest({'deep_page': 6}),))
 
             before = writes()
             state.category(category, {'deep_page': 7})

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from library.primitives import LibraryError
-from library.reading import Candidate, ReadingPublisher
+from library.reading import Candidate, ReadingPublisher, Record
 
 
 class ReadingPublicationTests(unittest.TestCase):
@@ -732,7 +732,7 @@ class ContinuousReadingTests(unittest.TestCase):
         state = catalog.working_set('admit', {'assets': [asset_id]})
         state['assets'][asset_id]['overrides'] = {'family': None}
         catalog.save(state, expected=state['revision'])
-        self.assertEqual(continuous.actor.step(now=now), 'defer')
+        self.assertEqual(continuous.actor.step(now=now), 'blocked')
         continuous.discover(now)
         self.assertEqual(continuous.work.counts('reading'), {'reading': {'blocked': 1}})
         self.assertFalse(publisher.records())
@@ -748,6 +748,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
     def test_publishes_catalogue_one_shots_and_integrals(self) -> None:
         from collections.abc import Callable
+        from contextlib import nullcontext
         from datetime import datetime, timedelta, timezone
         from typing import cast
         from unittest.mock import patch
@@ -755,6 +756,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
+        from library.content_screen import ScreenedPublication
         from library.operational_state import ProviderCache
         from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
@@ -764,6 +766,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('screened', {}, '', ''),
             ('upgrade', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
@@ -815,7 +818,7 @@ class ContinuousReadingTests(unittest.TestCase):
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
                          'ordinary_albums': 1}
-                if case in ('one-shot', 'backfill', 'different-series'):
+                if case in ('one-shot', 'backfill', 'different-series', 'screened'):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
@@ -840,18 +843,33 @@ class ContinuousReadingTests(unittest.TestCase):
                     assert claimed is not None
                     self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
 
-                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
+                screening = (patch.object(publisher, 'publish', side_effect=ScreenedPublication)
+                             if case == 'screened' else nullcontext())
+                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}), screening:
                     continuous.discover(now)
                     outcome = continuous.actor.step(now=now)
-                if target:
+                if case == 'screened':
+                    self.assertEqual(outcome, 'done')
+                    self.assertEqual(continuous.work.events('reading', asset_id)[0][2:],
+                                     ('done', f'unknown {ScreenedPublication()}'))
+                    self.assertFalse(publisher.records())
+                elif target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
                     if case in ('adult-series', 'adult-one-shot'):
                         with ZipFile(reading / target) as archive:
                             self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
-                    self.assertEqual(outcome, 'retry')
-                    self.assertIn(error, continuous.work.events('reading', asset_id)[0][3])
+                    refused = case.startswith('special-')
+                    self.assertEqual(outcome, 'failed' if refused else 'blocked')
+                    event = continuous.work.events('reading', asset_id)[0]
+                    self.assertIn(error, event[3])
+                    if refused:
+                        self.assertTrue(event[3].startswith('class=refused '))
+                    with catalog.backend()._database.connection() as db:
+                        self.assertEqual(db.execute(
+                            "SELECT attempts FROM work_items WHERE stage='reading' AND item=%s", (asset_id,)
+                        ).fetchone(), (int(refused),))
                     self.assertNotIn(asset_id, {record['asset'] for record in publisher.records().values()})
 
     def test_alternate_copy_failures_wait_and_reopen_when_selection_clears(self) -> None:
@@ -966,7 +984,9 @@ class ContinuousReadingTests(unittest.TestCase):
         service.after = first
         self.assertEqual(service.step(), 'blocked')
         self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1, 'ready': 1}})
-        self.assertEqual(work.events('reading', first)[0][2:], ('blocked', 'reading_alternate_copy_selection'))
+        event = work.events('reading', first)[0]
+        self.assertEqual(event[2], 'blocked')
+        self.assertIn('Reading issue has an unresolved alternate copy', event[3])
         self.assertEqual(service.step(), 'done')
         self.assertEqual({record['asset'] for record in publisher.records().values()}, {second})
         self.assertEqual(service.step(), 'idle')
@@ -1076,7 +1096,8 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.primitives import LibraryLockBusy
-        from library.reading_continuous import POLL_SECONDS, ReadingContinuous
+        from library.reading_continuous import OUTSIDE_CUTOFF, ReadingContinuous
+        from library.work_actor import SHARED_DELAY
         from test_library_publish import setup_library
 
         directory = TemporaryDirectory()
@@ -1103,13 +1124,14 @@ class ContinuousReadingTests(unittest.TestCase):
             # A previously queued job from before the backfill method was marked separately.
             normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
             self.assertEqual(normal.step(), 'done')
+            self.assertEqual(normal.work.events('reading', asset_id)[0][2:], ('done', f'unknown {OUTSIDE_CUTOFF}'))
             self.assertFalse(list(reading.rglob('*.cbz')))
 
             normal.backfill = True
             with patch.object(publisher, 'publish', side_effect=LibraryLockBusy('fixture')):
                 self.assertEqual(normal.step(), 'defer')
             self.assertEqual(normal.step(), 'idle')
-            clock.now.return_value = now + timedelta(seconds=POLL_SECONDS)
+            clock.now.return_value = now + SHARED_DELAY
             self.assertEqual(normal.step(), 'done')
         self.assertEqual(len(list(reading.rglob('*.cbz'))), 1)
 
@@ -1294,8 +1316,40 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
         self.assertEqual(original.read_bytes(), original_bytes)
 
+    def test_publish_waits_when_the_nas_is_unavailable(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from errno import EACCES, EIO, ENOENT, ESTALE
+        from unittest.mock import patch
+
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, _, _, asset_id = setup_library(base, self)
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        now = datetime.now(timezone.utc)
+        continuous = ReadingContinuous(catalog, base / 'library', publisher, now)
+        self.addCleanup(continuous.close)
+        continuous.work.add('reading', asset_id, input_rev='r', method=continuous.method, now=now)
+
+        for minutes, error, outcome, attempts, reason in (
+                (0, EIO, 'defer', 0, 'nas_unavailable'),
+                (1, ESTALE, 'defer', 0, 'nas_unavailable'),
+                (2, EACCES, 'defer', 0, 'nas_unavailable'),
+                (3, ENOENT, 'retry', 1, 'retry')):
+            with patch.object(publisher, 'locations', side_effect=OSError(error, 'fixture')):
+                self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=minutes), gate_result=''), outcome)
+            with catalog.backend()._database.connection() as db:
+                self.assertEqual(db.execute(
+                    "SELECT state,attempts,wait_reason FROM work_items WHERE stage='reading'"
+                ).fetchone(), ('waiting', attempts, reason))
+
     def test_external_only_admission_stays_outside_and_unmanaged_copy_is_visible(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
@@ -1325,7 +1379,9 @@ class ContinuousReadingTests(unittest.TestCase):
             AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
         archived = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(archived.close)
-        archived.step()
+        self.assertEqual(archived.step(), 'done')
+        self.assertEqual(archived.work.events('reading', asset_id)[0][2:],
+                         ('done', 'unknown Admission is outside continuous reading scope'))
         self.assertEqual(list(reading.iterdir()), [])
 
         state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
@@ -1336,17 +1392,45 @@ class ContinuousReadingTests(unittest.TestCase):
         target = reading / 'comics/Archived series/Archived series #007 - Other title.cbz'
         target.parent.mkdir(parents=True, mode=0o755)
         target.parent.parent.chmod(0o755)
-        target.write_bytes(b'local collection')
+        alias = target.with_name(target.name.lower())
+        alias.write_bytes(b'local collection')
 
         native = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(native.close)
         native.step()
         work = WorkItems(catalog.backend()._database)
         self.addCleanup(work.close)
-        self.assertEqual(work.counts('reading'), {'reading': {'waiting': 1}})
+        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1}})
         events = work.events('reading', asset_id)
-        self.assertIn('Unmanaged reading target already exists', events[0][3])
-        self.assertEqual(target.read_bytes(), b'local collection')
+        self.assertIn('Relocation would create a case or Unicode collision', events[0][3])
+        retained = alias.rename(reading / 'retained.cbz')
+        now = datetime.now(timezone.utc)
+        recheck = native.target_available
+
+        def revised_during_check(asset: str, operation: str, records: dict[str, Record]) -> bool:
+            with catalog.backend()._database.connection() as db:
+                self.assertIsNone(db.execute("""
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE state='idle in transaction' AND query LIKE '%WITH page AS MATERIALIZED%'
+                    """).fetchone())
+            work.add('reading', asset, input_rev='revised', method=native.method, now=now,
+                     blocked='conflict_wait')
+            return recheck(asset, operation, records)
+
+        native.after = ''
+        with patch.object(native, 'target_available', side_effect=revised_during_check) as probe:
+            native.discover(now)
+        probe.assert_called_once()
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute(
+                "SELECT input_rev,state FROM work_items WHERE stage='reading'"
+            ).fetchone(), ('revised', 'blocked'))
+
+        native.after = ''
+        native.discover(now + timedelta(seconds=1))
+        self.assertEqual(native.actor.step(now=now + timedelta(seconds=1)), 'done')
+        self.assertTrue(target.is_file())
+        self.assertEqual(retained.read_bytes(), b'local collection')
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),

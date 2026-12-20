@@ -41,16 +41,15 @@ class BusinessDiscoveryTests(unittest.TestCase):
         catalog = create_catalog(self, self.root/'state', state)
         store = catalog.backend()
         runtime = self.runtime()
-        runtime._done_at = -300
-
-        def page(runtime, after, expected):
-            self.assertEqual([key for key, _ in store.scan('assets', after=after)], expected)
-            with patch.object(runtime.business, 'discover', return_value=0) as discover, \
-                 patch.object(type(store), 'restore', side_effect=AssertionError('page decoded a payload')):
+        def page(runtime, expected):
+            with patch.object(runtime.business, 'discover', return_value=0) as discover:
                 self.assertEqual(runtime.discover_business(now=self.now), 0)
-            discover.assert_called_once_with(runtime.tasks, now=self.now, keys=expected)
+                if expected:
+                    self.assertEqual(discover.call_args.kwargs['keys'], expected)
+                else:
+                    discover.assert_not_called()
 
-        page(runtime, '', [asset_key(index) for index in range(2, 201, 2)])
+        page(runtime, [asset_key(index) for index in range(2, 201, 2)])
         updated = catalog.read()
         del updated['assets'][asset_key(200)]  # The cursor row itself can disappear.
         del updated['assets'][asset_key(202)]
@@ -58,20 +57,81 @@ class BusinessDiscoveryTests(unittest.TestCase):
         updated['assets'].update({asset_key(index): asset(index) for index in (1, 203)})
         catalog.save(updated, expected=updated['revision'])
 
-        resumed = self.runtime()
-        page(resumed, asset_key(200), [asset_key(203), asset_key(204)])
-        # After the full pass, incremental discovery catches inserts behind the cursor.
-        with patch.object(resumed.business, 'discover', return_value=0) as discover:
-            resumed.discover_business(now=self.now)
-        self.assertIn(asset_key(1), discover.call_args.kwargs['keys'])
+        page(self.runtime(), [asset_key(index) for index in (1, 203, 204)])
+        page(self.runtime(), [])
+
+        # Readers must neither wait on the writer nor advance across its uncommitted revision.
+        with store._database.connection(write=True) as db:
+            db.execute('SELECT singleton FROM meta WHERE singleton=1 FOR UPDATE')
+            db.execute('UPDATE assets SET revision=(SELECT global_revision+1 FROM meta) WHERE id=%s', (asset_key(1),))
+            db.execute('UPDATE meta SET global_revision=global_revision+1')
+            page(self.runtime(), [])
+        page(self.runtime(), [asset_key(1)])
+        page(self.runtime(), [])
+
+        with patch.dict(METHODS, evidence='synthetic-new-method'):
+            page(self.runtime(), [asset_key(1), *[asset_key(index) for index in range(2, 200, 2)]])
 
         # The same authority check still runs on a resumed page.
-        from library.operational_state import OperationalState
-        OperationalState(store._database).save_discovery(asset_key(200))
         with store._database.connection(write=True) as db:
             db.execute("UPDATE meta SET authority_id='other'")
         with self.assertRaisesRegex(LibraryError, 'Catalogue authority or schema mismatch'):
-            resumed.discover_business(now=self.now)
+            self.runtime().discover_business(now=self.now)
+
+    def test_due_metadata_survives_restart_without_a_new_revision(self):
+        state = empty()
+        key, oid = asset_key(1), 'synthetic-origin'
+        state['origins'][oid] = {'pid': 1, 'fid': 1, 'source': 'https://example.invalid/source',
+                                 'path': 'album.cbz', 'sha256': key, 'availability': 'validated'}
+        record = {**asset(1), 'origins': [oid], 'pages': 3, 'status': 'validated'}
+        due = self.now + timedelta(hours=1)
+        record['stage_metadata'] = {'evidence': evidence_version(record), 'method': METHODS['metadata'],
+                                    'outcome': 'retry', 'evaluation': 'synthetic', 'next_at': due.isoformat()}
+        state['assets'][key] = record
+        create_catalog(self, self.root/'state', state)
+        for stamp, expected in ((self.now, False), (due - timedelta(seconds=1), False), (due, True)):
+            runtime = self.runtime()
+            with patch.object(runtime.tasks, 'discover') as discover:
+                runtime.discover_business(now=stamp)
+            self.assertEqual(any(call.args[0].stage == 'metadata' for call in discover.call_args_list), expected)
+
+    def test_recovery_proof_waits_for_the_attempt_to_fail(self):
+        from library.dependency_recovery import DependencyRecovery
+        from library.stage_tasks import StageTasks
+        from library.work_items import WorkItems
+
+        state = empty()
+        key, oid = asset_key(1), 'synthetic-origin'
+        state['origins'][oid] = {'pid': 1, 'fid': 1, 'source': 'https://example.invalid/source',
+                                 'path': 'album.cbz', 'sha256': key, 'availability': 'validated'}
+        record = {**asset(1), 'origins': [oid], 'pages': 3, 'status': 'validated'}
+        record['stage_metadata'] = {
+            'evidence': evidence_version(record), 'method': METHODS['metadata'],
+            'outcome': 'retry', 'evaluation': 'synthetic-evaluation',
+            'failed_dependencies': {'example.invalid': self.now.timestamp()},
+        }
+        state['assets'][key] = record
+        catalog = create_catalog(self, self.root/'state', state)
+        store = catalog.backend()
+        StageTasks.upgrade(store)
+        work = WorkItems(store._database, max_attempts={'metadata': 1})
+        self.addCleanup(work.close)
+        readiness = DependencyRecovery(self.root/'readiness.yaml', database=store._database)
+        readiness.observe('example.invalid', available=False, at=self.now.timestamp())
+        with patch.dict(os.environ, BOOKSYS_WORK_STAGES='evidence,metadata,copies'):
+            runtime = self.runtime()
+            runtime.discover_business(now=self.now)
+            attempt = work.claim('metadata', 'worker', now=self.now)
+            self.assertIsNotNone(attempt)
+            recovered = self.now + timedelta(seconds=1)
+            readiness.observe('example.invalid', available=True, at=recovered.timestamp())
+            runtime.discover_business(now=recovered)
+            self.assertTrue(work.retry(attempt, 'Synthetic error', timedelta(seconds=1), now=recovered))
+            self.assertEqual(work.counts('metadata'), {'metadata': {'failed': 1}})
+            self.runtime().discover_business(now=recovered + timedelta(seconds=60))
+            reopened = work.claim('metadata', 'worker', now=recovered + timedelta(seconds=60))
+            self.assertIsNotNone(reopened)
+            self.assertTrue(reopened.input_rev.startswith('recovery:'))
 
     def test_discovery_emits_full_closure_decisions_without_preparing_writes(self):
         state = empty()

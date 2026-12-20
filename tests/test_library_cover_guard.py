@@ -2,6 +2,7 @@
 import io
 import copy
 import hashlib
+import os
 from pathlib import Path
 import random
 import tempfile
@@ -177,6 +178,31 @@ class CoverGuardTests(unittest.TestCase):
                     changed = {**request, 'member': {**member, 'sha256': 'a'*64}}
                     self.assertEqual(decode.run('first_page', source, changed)['status'], 'pending')
 
+    def test_proven_cover_matches_fallback_and_checks_member_and_source(self):
+        from library.reader_inputs import fingerprint
+        from library.reader_worker import inspect_archive
+
+        png = encoded(texture())
+        with tempfile.TemporaryDirectory() as directory, patch.object(decode, 'WORK_ROOT', directory):
+            root = Path(directory)
+            source = root / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('10.png', encoded(texture()))
+                archive.writestr('2.png', png)
+            request = {'asset_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+                       'member': inspect_archive(source, '.cbz')['page_manifest'][0], 'reader_policy': 'single-comic-3'}
+            target = root / 'selected'
+            target.mkdir()
+            proven = {**request, 'source_identity': fingerprint(source)}
+            self.assertEqual(decode.run('first_page', source, proven, target),
+                             decode.run('first_page', source, request))
+            self.assertEqual((target / 'first-page.img').read_bytes(), png)
+            bad_member = {**request['member'], 'sha256': '0' * 64}
+            self.assertNotEqual(decode.run('first_page', source, {**proven, 'member': bad_member})['status'],
+                                'extracted')
+            os.utime(source, ns=(0, 0))
+            self.assertEqual(decode.run('first_page', source, proven)['status'], 'pending')
+
     def fixture(self, *, title=None, embedded=None, series='Series', number='2'):
         from library.asset_evidence import bind_evidence
         from library.work_identity import evaluate_work
@@ -239,6 +265,7 @@ class CoverGuardTests(unittest.TestCase):
 
     def test_pdf_without_manifest_confirms_the_first_page(self) -> None:
         from types import SimpleNamespace
+        from library.reader_inputs import fingerprint
         from library.readers import inspect_file
         from library.work_enrichment import save_work_result
 
@@ -260,7 +287,8 @@ class CoverGuardTests(unittest.TestCase):
                     retry = copy.deepcopy(result)
                     providers = SimpleNamespace(get_binary=lambda url: {
                         'status': 'ok', 'body': encoded(reference)})
-                    save_work_result(asset, result, providers, lambda: source)
+                    cover_source = (source, fingerprint(source)) if outcome == 'identified' else source
+                    save_work_result(asset, result, providers, lambda: cover_source)
                     self.assertEqual(result['status'], outcome, result)
                     receipt = result['evidence']['cover_confirmation']
                     self.assertEqual(receipt['member']['name'], '000001.jpg')

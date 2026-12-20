@@ -14,6 +14,7 @@ import uuid
 import yaml
 
 from booksys_core.errors import ResultInputsChanged
+from library.work_items import WorkWait
 from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
 from library import content_screen
@@ -413,8 +414,9 @@ def settle_pending_classified(store: Catalog, root: Path, operations: CopyOperat
         op = remaining[0]
         failure = failures.get(op['id'])
         reason = str(failure) if failure is not None else 'Publication readback is still pending'
-        raise ResultInputsChanged(
-            f"Classified admission journal {op['id']} ({op['phase']}): {reason}") from failure
+        raise WorkWait(
+            f"Classified admission journal {op['id']} ({op['phase']}): {reason}",
+            reason='copy_readback_pending') from failure
     return True
 
 

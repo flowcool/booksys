@@ -249,6 +249,116 @@ class WorkActorTests(unittest.TestCase):
                 else:
                     self.assertEqual((outcome, state, attempts), ('retry', 'failed', 1))
 
+    def test_wrapped_storage_outage_keeps_age_and_refunds_after_database_recovers(self) -> None:
+        from psycopg.errors import DiskFull
+
+        def execute(task, now):
+            try:
+                raise DiskFull('shared resources exhausted')
+            except DiskFull as exc:
+                raise RuntimeError('Intake save failed') from exc
+
+        self.work.add('intake', 'asset', input_rev='r', method='m', now=T0)
+        run = Mock(side_effect=execute)
+        actor = self.actor(run, clock=None)
+        with patch.object(self.work, 'wait', side_effect=DiskFull):
+            self.assertEqual(actor.step(now=T0), 'defer')
+        self.assertEqual(self.state('intake', 'asset'), 'claimed')
+        for hours in (1, 2, 3, 4):
+            self.assertEqual(actor.step(now=T0 + timedelta(hours=hours)), 'defer')
+        self.assertEqual(run.call_count, 4)
+        with self.store._database.connection() as db:
+            state, attempts, ready, due, error = db.execute(
+                "SELECT state,attempts,ready_at,next_at,last_error FROM work_items WHERE stage='intake'"
+            ).fetchone()
+        self.assertEqual((state, attempts, ready, due), ('waiting', 0, T0, T0 + timedelta(hours=4, minutes=1)))
+        self.assertIn('PostgreSQL storage or shared memory exhausted', error)
+        run.side_effect = None
+        run.return_value = 'done'
+        self.assertEqual(actor.step(now=due), 'done')
+
+    def test_statement_deadlines_spend_attempts_and_lock_waits_do_not(self) -> None:
+        from psycopg import Connection, errors
+
+        def execute(task, now):
+            with self.store._database.connection(write=True, seconds=1) as db:
+                if task.attempts == 1 and now == T0:
+                    db.execute('SELECT singleton FROM meta FOR UPDATE')
+                elif task.attempts == 1:
+                    db.execute("SET LOCAL statement_timeout = '10ms'")
+                    db.execute('SELECT pg_sleep(0.1)')
+                elif task.attempts == 2:
+                    db.deadline = 0
+                    db.execute('SELECT 1')
+                else:
+                    with patch.object(Connection, 'wait', side_effect=errors._WaitTimeout):
+                        db.execute('SELECT 1')
+            self.fail('The operation should have timed out')
+
+        self.work.add('intake', 'asset', input_rev='r', method='m', now=T0)
+        actor = self.actor(execute, clock=None)
+        with self.store._database.connection(write=True) as db:
+            db.execute('SELECT singleton FROM meta FOR UPDATE')
+            self.assertEqual(actor.step(now=T0), 'defer')
+        with self.store._database.connection() as db:
+            self.assertEqual(db.execute(
+                "SELECT state,attempts,wait_reason FROM work_items WHERE stage='intake'"
+            ).fetchone(), ('waiting', 0, 'storage_busy'))
+        for minutes in (1, 6, 21):
+            self.assertEqual(actor.step(now=T0 + timedelta(minutes=minutes)), 'retry')
+        with self.store._database.connection() as db:
+            state, attempts, error = db.execute(
+                "SELECT state,attempts,last_error FROM work_items WHERE stage='intake'"
+            ).fetchone()
+        self.assertEqual((state, attempts), ('failed', 3))
+        self.assertTrue(error.startswith('operation_timeout '))
+
+    def test_provider_outage_waits_even_at_the_attempt_limit(self) -> None:
+        from urllib.error import URLError
+
+        from library.stage_model import StepResult
+
+        self.work.max_attempts['metadata'] = 1
+        self.work.add('metadata', 'asset', input_rev='r', method='m', now=T0)
+        execute = Mock(side_effect=[StepResult('retry', diagnostic={'reason': 'provider_unavailable'}),
+                                    URLError(TimeoutError())])
+        run = self.actor(execute, queue='metadata', clock=None)
+        for minutes in (0, 15):
+            self.assertEqual(run.step(now=T0 + timedelta(minutes=minutes)), 'defer')
+            with self.store._database.connection() as db:
+                self.assertEqual(db.execute(
+                    "SELECT state,attempts,next_at FROM work_items WHERE stage='metadata'"
+                ).fetchone(), ('waiting', 0, T0 + timedelta(minutes=minutes + 15)))
+
+    def test_refunded_routing_outage_reads_back_before_another_effect(self) -> None:
+        from library.stage_model import StepResult
+
+        self.work.add('routing', 'asset', input_rev='r', method='m', now=T0)
+        run = Mock(return_value=StepResult('retry', diagnostic={'reason': 'provider_unavailable'}))
+        receipt = Mock(return_value=('done', 'existing receipt'))
+        actor = self.actor(run, queue='routing', clock=None, receipt=receipt)
+        self.assertEqual(actor.step(now=T0), 'defer')
+        receipt.assert_not_called()
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=15)), 'done')
+        receipt.assert_called_once()
+        run.assert_called_once()
+
+    def test_native_refusal_keeps_three_attempts_and_reads_back(self) -> None:
+        from booksys_core.errors import NativeRefusal
+
+        self.work.max_attempts['routing'] = 3
+        self.work.add('routing', 'asset', input_rev='r', method='m', now=T0)
+        run = Mock(side_effect=NativeRefusal('pyLoad rejected get_package_data'))
+        receipt = Mock(return_value=('absent', 'no effect'))
+        actor = self.actor(run, queue='routing', clock=None, receipt=receipt)
+        for minutes, state in ((0, 'waiting'), (5, 'waiting'), (20, 'failed')):
+            self.assertEqual(actor.step(now=T0 + timedelta(minutes=minutes)), 'retry')
+            self.assertEqual(self.state('routing', 'asset'), state)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(receipt.call_count, 2)
+        self.assertIn('class=local_fault attempts exhausted: submission_refused',
+                      self.work.events('routing', 'asset')[0][3])
+
     def test_nested_failure_keeps_request_and_attempt_when_refs_change(self):
         from unittest.mock import patch
         from booksys_core.diagnostics import event, emit
@@ -289,6 +399,8 @@ class WorkActorTests(unittest.TestCase):
         failed = [value for value in events if value['code'] == 'failed']
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]['task_state'], 'failed')
+        self.assertEqual(failed[0]['failure_class'], 'local_fault')
+        self.assertTrue(self.work.events('evidence', 'asset')[0][3].startswith('class=local_fault '))
         self.assertEqual(failed[0]['reason'], 'inputs_changed')
         self.assertEqual(failed[0]['exception_type'], 'ResultInputsChanged')
         self.assertEqual(failed[0]['message'], 'Evidence result conflicts with current input {[private field]}')

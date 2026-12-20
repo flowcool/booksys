@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 import os
 from pathlib import Path
 from time import monotonic
@@ -22,11 +23,12 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              configured, reservation, reservation_status,
                              select_candidate)
 from library.reading_journal import JournalCache
+from library.reading_relocation import ReadingRelocation
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
-from library.work_actor import WorkActor, WorkBlock
-from library.work_items import Item, WorkItems
+from library.work_actor import WorkActor
+from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -241,12 +243,8 @@ class ReadingContinuous:
         admission = state['assets'].get(task.entity, {}).get('admission', {})
         if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
             return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
-        try:
-            result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
-                                         action='retire-and-reclaim', published_sha=reading['sha256'])
-        except LibraryLockBusy:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'processing_lock_busy'})
+        result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
+                                     action='retire-and-reclaim', published_sha=reading['sha256'])
         if result['status'] not in ('reclaimed', 'restored'):
             raise LibraryError('Unexpected reading retirement result')
         return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
@@ -260,6 +258,7 @@ class ReadingContinuous:
         # Reopen v4 terminal failures only when the alternate-copy decision was missing.
         records = self.publisher.records() if records is None else records
         reserved_assets = {record['asset'] for record in records.values()}
+        rechecks = []
         with self.store._database.connection(write=True) as db:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
@@ -298,10 +297,14 @@ class ReadingContinuous:
                                           AND w.last_error NOT LIKE %(family_error)s
                                           AND NOT (one_shot.unnumbered AND w.last_error LIKE ANY(%(one_shot_errors)s))))
                              OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
+                             OR (w.state='blocked' AND w.wait_reason='conflict_wait')
+                             OR (w.state='blocked' AND w.wait_reason='identity_unknown'
+                                 AND i.asset=ANY(%(priority)s::text[]))
                              OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s, %(selection_wait)s)
                                  AND hold.reason<>w.wait_reason))
                     THEN o.id
-                    END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason, w.state, w.wait_reason
+                    END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason,
+                    w.state, w.wait_reason, w.input_rev, w.method, w.state_at
                 FROM inputs i
                 LEFT JOIN page ON page.asset=i.asset
                 LEFT JOIN asset_admission p ON p.asset=i.asset
@@ -349,7 +352,7 @@ class ReadingContinuous:
                     ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
-                      'priority': priority or [], 'full': full,
+                      'priority': (priority or [])[:PAGE], 'full': full,
                       'screen_reason': REASON,
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
@@ -363,16 +366,50 @@ class ReadingContinuous:
                       # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
                       'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
-            for asset, _, operation, method, replay, reason, state, wait_reason in rows:
+            for asset, _, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
+                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
+                    rechecks.append((asset, operation, method, revision, prior_method, state_at))
+                    continue
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
                 if operation and (not reserved or state in ('ready', 'waiting')
-                                  or (state == 'blocked' and wait_reason == METADATA_WAIT)):
+                                  or (state == 'blocked' and wait_reason in (METADATA_WAIT, 'conflict_wait'))):
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
+
+        # Page, recent admissions and priority inputs each contribute at most PAGE rows.
+        cleared = [row for row in rechecks if self.target_available(row[0], row[1], records)]
+        if cleared:
+            with self.store._database.connection(write=True) as db:
+                for asset, operation, method, revision, prior_method, state_at in cleared:
+                    current = db.execute("""
+                        SELECT 1 FROM work_items
+                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason='conflict_wait'
+                          AND input_rev=%s AND method=%s AND state_at=%s
+                          AND EXISTS (SELECT 1 FROM asset_admission WHERE asset=%s AND operation=%s)
+                        FOR UPDATE
+                        """, (asset, revision, prior_method, state_at, asset, operation)).fetchone()
+                    if current is not None:
+                        self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now)
         if full:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
+
+    def target_available(self, asset: str, operation: str, records: dict[str, Record]) -> bool:
+        """Check a held destination without claiming work or changing a file."""
+        try:
+            locations = self.publisher.locations(records, cache=self.journal_cache)
+            legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
+            book = select_candidate(self.catalog, self.library, asset, records,
+                                    operation=operation, require_selection=True, allow_integrals=True,
+                                    allow_catalogue_one_shots=True, locations=locations, legacy_keys=legacy_keys)
+            if not isinstance(book, Candidate):
+                return True
+            target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
+            ReadingRelocation(self.publisher).collision(target)
+            return not (target.exists() or target.is_symlink())
+        except (LibraryError, OSError):
+            return False
 
     def gate(self, now: datetime) -> str:
         try:
@@ -409,7 +446,7 @@ class ReadingContinuous:
     def publication_gate(self, now: datetime) -> str:
         return self.publication_view(now)[0]
 
-    def publish(self, task: Task, now: datetime) -> StepResult | WorkBlock:
+    def publish(self, task: Task, now: datetime) -> StepResult:
         try:
             records = self.publisher.records(cache=self.journal_cache)
             locations = self.publisher.locations(records, cache=self.journal_cache)
@@ -441,21 +478,19 @@ class ReadingContinuous:
                                         legacy_keys=self.publisher.legacy_keys(records, cache=self.journal_cache))
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
-        except (ReadingPeriodicalConflict, ScreenedPublication) as exc:
+        except ScreenedPublication as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
-        except ReadingSelectionPending:
-            return WorkBlock(SELECTION_WAIT, {'reason': 'operator_decision_pending',
-                                             'message': UNRESOLVED_ALTERNATE_COPY})
+        except ReadingPeriodicalConflict as exc:
+            raise WorkHeld(str(exc), reason='conflict_wait') from exc
+        except ReadingSelectionPending as exc:
+            raise WorkHeld(str(exc), hold=SELECTION_WAIT) from exc
         except ReadingFamilyUnconfirmed as exc:
-            # Metadata can change after discovery. Return the claim without spending its attempt.
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'identity_unknown', 'message': str(exc)})
-        except LibraryLockBusy:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'processing_lock_busy'})
-        except OSError:
-            return StepResult('defer', due_at=now + timedelta(seconds=POLL_SECONDS),
-                              diagnostic={'reason': 'nas_unavailable'})
+            raise WorkHeld(str(exc), reason='identity_unknown', hold=FAMILY_WAIT) from exc
+        except OSError as exc:
+            # A failing NFS mount also reports denied access or a read-only tree.
+            if exc.errno not in (errno.EIO, errno.ESTALE, errno.EACCES, errno.EROFS):
+                raise
+            raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
     def step(self) -> str:
