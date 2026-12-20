@@ -28,6 +28,12 @@ class NameTests(unittest.TestCase):
         self.assertEqual(parse_name('Série Jaune (Elvifrance) (1983) #100 - Jeux de miroir'),
                          {'series': 'Série Jaune (Elvifrance)', 'number': '100', 'title': 'Jeux de miroir'})
 
+    def test_psikopat_second_series_uses_the_final_issue_number(self) -> None:
+        for label in ('ZzPsikopat - Serie 2 - 292.cbz', 'Psikopat - Série 2 - 292.cbz',
+                      'Psikopat - Serie 2 - Tome 292.cbz'):
+            with self.subTest(label=label):
+                self.assertEqual(parse_name(label), {'series': 'Psikopat', 'number': '292'})
+
     def test_source_prefix_does_not_create_a_false_series_conflict(self):
         from library.asset_evidence import bind_evidence
         from library.work_identity import evaluate_work
