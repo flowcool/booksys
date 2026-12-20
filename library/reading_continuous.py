@@ -487,7 +487,8 @@ class ReadingContinuous:
         except ReadingFamilyUnconfirmed as exc:
             raise WorkHeld(str(exc), reason='identity_unknown', hold=FAMILY_WAIT) from exc
         except OSError as exc:
-            if exc.errno not in (errno.EIO, errno.ESTALE):
+            # A failing NFS mount also reports denied access or a read-only tree.
+            if exc.errno not in (errno.EIO, errno.ESTALE, errno.EACCES, errno.EROFS):
                 raise
             raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
