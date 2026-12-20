@@ -35,7 +35,7 @@ REF_KINDS = ('source', 'package', 'file', 'origin', 'asset', 'decision', 'operat
 ERRORS = frozenset(('TimeoutError', 'OSError', 'ValueError', 'TypeError', 'KeyError', 'LibraryError',
                    'CollectionError', 'Deferred', 'BrowserOutcome', 'NativeRefusal', 'HTTPError', 'URLError', 'OperationalError', 'IntegrityError', 'RuntimeError', 'FileNotFoundError', 'Exception', 'ReaderUnavailable', 'PermissionError', 'NotADirectoryError', 'IsADirectoryError', 'BrokenPipeError', 'ConnectionError', 'ConnectionResetError', 'ConnectionRefusedError', 'ImportError', 'ModuleNotFoundError', 'MemoryError', 'TimeoutExpired',
                    'BudgetWait', 'LibraryLockBusy', 'ResultInputsChanged', 'TelegramSourceUnavailable',
-                   'StorageUnavailable', 'WorkRefused', 'WorkHeld', 'WorkWait',
+                   'StorageUnavailable', 'StatementDeadline', 'WorkRefused', 'WorkHeld', 'WorkWait',
                    'CodecError', 'LockNotAvailable', 'QueryCanceled', 'DeadlockDetected', 'DiskFull', 'InterfaceError'))
 FIELDS = frozenset(('schema', 'event_id', 'at', 'service', 'stage', 'code', 'level', 'reason', 'cycle_id',
     'request_id', 'operation_id', 'refs', 'title', 'duration_ms', 'wait_ms', 'attempt', 'repeat_count',

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 import os
 from pathlib import Path
 from time import monotonic
@@ -27,7 +28,7 @@ from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
 from library.work_actor import WorkActor
-from library.work_items import Item, WorkHeld, WorkItems
+from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -257,6 +258,7 @@ class ReadingContinuous:
         # Reopen v4 terminal failures only when the alternate-copy decision was missing.
         records = self.publisher.records() if records is None else records
         reserved_assets = {record['asset'] for record in records.values()}
+        rechecks = []
         with self.store._database.connection(write=True) as db:
             rows = db.execute("""
                 WITH page AS MATERIALIZED (
@@ -301,7 +303,8 @@ class ReadingContinuous:
                              OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s, %(selection_wait)s)
                                  AND hold.reason<>w.wait_reason))
                     THEN o.id
-                    END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason, w.state, w.wait_reason
+                    END AS operation, %(method)s || policy.suffix, replay.cutoff, hold.reason,
+                    w.state, w.wait_reason, w.input_rev, w.method, w.state_at
                 FROM inputs i
                 LEFT JOIN page ON page.asset=i.asset
                 LEFT JOIN asset_admission p ON p.asset=i.asset
@@ -349,7 +352,7 @@ class ReadingContinuous:
                     ELSE FALSE END AS cutoff) replay
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
-                      'priority': priority or [], 'full': full,
+                      'priority': (priority or [])[:PAGE], 'full': full,
                       'screen_reason': REASON,
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
@@ -363,16 +366,31 @@ class ReadingContinuous:
                       # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
                       'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
-            for asset, _, operation, method, replay, reason, state, wait_reason in rows:
+            for asset, _, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
-                # Upgrade queued work with an existing receipt so it can settle from the journal.
-                if (operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason
-                        and not self.target_available(asset, operation, records)):
+                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
+                    rechecks.append((asset, operation, method, revision, prior_method, state_at))
                     continue
+                # Upgrade queued work with an existing receipt so it can settle from the journal.
                 if operation and (not reserved or state in ('ready', 'waiting')
                                   or (state == 'blocked' and wait_reason in (METADATA_WAIT, 'conflict_wait'))):
                     self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now,
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
+
+        # Page, recent admissions and priority inputs each contribute at most PAGE rows.
+        cleared = [row for row in rechecks if self.target_available(row[0], row[1], records)]
+        if cleared:
+            with self.store._database.connection(write=True) as db:
+                for asset, operation, method, revision, prior_method, state_at in cleared:
+                    current = db.execute("""
+                        SELECT 1 FROM work_items
+                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason='conflict_wait'
+                          AND input_rev=%s AND method=%s AND state_at=%s
+                          AND EXISTS (SELECT 1 FROM asset_admission WHERE asset=%s AND operation=%s)
+                        FOR UPDATE
+                        """, (asset, revision, prior_method, state_at, asset, operation)).fetchone()
+                    if current is not None:
+                        self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now)
         if full:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
@@ -468,6 +486,10 @@ class ReadingContinuous:
             raise WorkHeld(str(exc), hold=SELECTION_WAIT) from exc
         except ReadingFamilyUnconfirmed as exc:
             raise WorkHeld(str(exc), reason='identity_unknown', hold=FAMILY_WAIT) from exc
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.ESTALE):
+                raise
+            raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
     def step(self) -> str:

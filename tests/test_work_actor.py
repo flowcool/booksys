@@ -277,6 +277,42 @@ class WorkActorTests(unittest.TestCase):
         run.return_value = 'done'
         self.assertEqual(actor.step(now=due), 'done')
 
+    def test_statement_deadlines_spend_attempts_and_lock_waits_do_not(self) -> None:
+        from psycopg import Connection, errors
+
+        def execute(task, now):
+            with self.store._database.connection(write=True, seconds=1) as db:
+                if task.attempts == 1 and now == T0:
+                    db.execute('SELECT singleton FROM meta FOR UPDATE')
+                elif task.attempts == 1:
+                    db.execute("SET LOCAL statement_timeout = '10ms'")
+                    db.execute('SELECT pg_sleep(0.1)')
+                elif task.attempts == 2:
+                    db.deadline = 0
+                    db.execute('SELECT 1')
+                else:
+                    with patch.object(Connection, 'wait', side_effect=errors._WaitTimeout):
+                        db.execute('SELECT 1')
+            self.fail('The operation should have timed out')
+
+        self.work.add('intake', 'asset', input_rev='r', method='m', now=T0)
+        actor = self.actor(execute, clock=None)
+        with self.store._database.connection(write=True) as db:
+            db.execute('SELECT singleton FROM meta FOR UPDATE')
+            self.assertEqual(actor.step(now=T0), 'defer')
+        with self.store._database.connection() as db:
+            self.assertEqual(db.execute(
+                "SELECT state,attempts,wait_reason FROM work_items WHERE stage='intake'"
+            ).fetchone(), ('waiting', 0, 'storage_busy'))
+        for minutes in (1, 6, 21):
+            self.assertEqual(actor.step(now=T0 + timedelta(minutes=minutes)), 'retry')
+        with self.store._database.connection() as db:
+            state, attempts, error = db.execute(
+                "SELECT state,attempts,last_error FROM work_items WHERE stage='intake'"
+            ).fetchone()
+        self.assertEqual((state, attempts), ('failed', 3))
+        self.assertTrue(error.startswith('operation_timeout '))
+
     def test_provider_outage_waits_even_at_the_attempt_limit(self) -> None:
         from urllib.error import URLError
 

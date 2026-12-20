@@ -11,7 +11,7 @@ from dataclasses import replace
 
 from booksys_core.diagnostics import WORK_STAGES, context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
 from library.locking import commit_guard, effect_guard, mutation_guard
-from library.postgres import CommitUnknown, storage_unavailable
+from library.postgres import CommitUnknown, StorageUnavailable, database_failure
 from library.primitives import LibraryError
 from booksys_core.network_admission import before_native_write
 from booksys_core.scheduler import Deferred
@@ -53,8 +53,8 @@ def failure(exc: BaseException) -> tuple[str, BaseException]:
             return 'refused', cause
         if isinstance(cause, WorkHeld):
             return 'held', cause
-        if unavailable := storage_unavailable(cause):
-            return 'shared_outage', unavailable
+        if error := database_failure(cause):
+            return ('shared_outage' if isinstance(error, StorageUnavailable) else 'local_fault'), error
         if isinstance(cause, WorkWait):
             return 'shared_outage', cause
         if isinstance(cause, OSError) and cause.errno in (errno.ESTALE, errno.EHOSTDOWN, errno.EHOSTUNREACH,

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from library.primitives import LibraryError
-from library.reading import Candidate, ReadingPublisher
+from library.reading import Candidate, ReadingPublisher, Record
 
 
 class ReadingPublicationTests(unittest.TestCase):
@@ -1316,8 +1316,39 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
         self.assertEqual(original.read_bytes(), original_bytes)
 
+    def test_publish_waits_when_the_nas_returns_io_or_stale_handle_errors(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from errno import EACCES, EIO, ESTALE
+        from unittest.mock import patch
+
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        catalog, _, _, asset_id = setup_library(base, self)
+        reading = base / 'reading'
+        reading.mkdir(mode=0o755)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        now = datetime.now(timezone.utc)
+        continuous = ReadingContinuous(catalog, base / 'library', publisher, now)
+        self.addCleanup(continuous.close)
+        continuous.work.add('reading', asset_id, input_rev='r', method=continuous.method, now=now)
+
+        for minutes, error, outcome, attempts, reason in (
+                (0, EIO, 'defer', 0, 'nas_unavailable'),
+                (1, ESTALE, 'defer', 0, 'nas_unavailable'),
+                (2, EACCES, 'retry', 1, 'retry')):
+            with patch.object(publisher, 'locations', side_effect=OSError(error, 'fixture')):
+                self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=minutes), gate_result=''), outcome)
+            with catalog.backend()._database.connection() as db:
+                self.assertEqual(db.execute(
+                    "SELECT state,attempts,wait_reason FROM work_items WHERE stage='reading'"
+                ).fetchone(), ('waiting', attempts, reason))
+
     def test_external_only_admission_stays_outside_and_unmanaged_copy_is_visible(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from unittest.mock import patch
 
         from library.admission import AdmissionPublisher
@@ -1373,9 +1404,30 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertIn('Relocation would create a case or Unicode collision', events[0][3])
         retained = alias.rename(reading / 'retained.cbz')
         now = datetime.now(timezone.utc)
+        recheck = native.target_available
+
+        def revised_during_check(asset: str, operation: str, records: dict[str, Record]) -> bool:
+            with catalog.backend()._database.connection() as db:
+                self.assertIsNone(db.execute("""
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE state='idle in transaction' AND query LIKE '%WITH page AS MATERIALIZED%'
+                    """).fetchone())
+            work.add('reading', asset, input_rev='revised', method=native.method, now=now,
+                     blocked='conflict_wait')
+            return recheck(asset, operation, records)
+
         native.after = ''
-        native.discover(now)
-        self.assertEqual(native.actor.step(now=now), 'done')
+        with patch.object(native, 'target_available', side_effect=revised_during_check) as probe:
+            native.discover(now)
+        probe.assert_called_once()
+        with catalog.backend()._database.connection() as db:
+            self.assertEqual(db.execute(
+                "SELECT input_rev,state FROM work_items WHERE stage='reading'"
+            ).fetchone(), ('revised', 'blocked'))
+
+        native.after = ''
+        native.discover(now + timedelta(seconds=1))
+        self.assertEqual(native.actor.step(now=now + timedelta(seconds=1)), 'done')
         self.assertTrue(target.is_file())
         self.assertEqual(retained.read_bytes(), b'local collection')
 
