@@ -6,6 +6,7 @@ import re
 from typing import Any
 from unicodedata import normalize
 
+from library.asset_evidence import STANDALONE_TITLE_METHOD
 from library.candidate_concordance import decide
 from library.file_evidence import catalogue_text, qualified_opening_readings
 from library.work_identity import asset_assertions, informative, normalized
@@ -80,10 +81,50 @@ def _label_pairs(stem: str) -> tuple[list[tuple[str, str]], bool]:
     return pairs, False
 
 
+def _printed_creators(fields: dict[str, Any]) -> list[str]:
+    raw_authors = fields.get('authors')
+    if not isinstance(raw_authors, list):
+        return []
+    return [name for value in raw_authors[:8]
+            if (name := catalogue_text(value)) and _possible_creator(name)]
+
+
+def _repeated_label_queries(labels: dict[str, list[str]], asset: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+    """Split a repeated filename and heading only when a page confirms both parts."""
+    titles: set[str] = set()
+    creators: set[str] = set()
+    queries: dict[str, dict[str, list[str]]] = {}
+    for page in qualified_opening_readings(asset):
+        fields = page['fields']
+        if fields.get('volume_number'):
+            return {}
+        # A reader can place a standalone title in the series field. Both fields can expose a conflict.
+        page_titles = {normalized(title, 'title') for field in ('title', 'series')
+                       if informative(title := catalogue_text(fields.get(field)))}
+        printed = _printed_creators(fields)
+        names = {normalized(name) for name in printed}
+        titles.update(page_titles)
+        creators.update(names)
+        for label_title, authors in labels.items():
+            if normalized(label_title, 'title') not in page_titles:
+                continue
+            agreeing = [author for author in authors if normalized(author) in names]
+            if agreeing:
+                queries[label_title] = {'label': agreeing, 'printed': printed}
+    return queries if len(titles) == len(creators) == 1 else {}
+
+
 def title_queries(evidence: dict[str, Any], asset: dict[str, Any]) -> tuple[dict[str, dict[str, list[str]]], bool]:
     """Return title hypotheses with source credits and the label's creator marker."""
+    assertions = asset_assertions(evidence)
     if (evidence.get('web') or evidence.get('identity_conflicts')
-            or any(item['field'] in ('title', 'number') for item in asset_assertions(evidence))):
+            or any(item['field'] == 'number' for item in assertions)):
+        return {}, False
+    title_claims = {normalized(item['value'], 'title') for item in assertions if item['field'] == 'title'}
+    repeated = (title_claims == {normalized(evidence.get('title'), 'title')}
+                and any(entry.get('method') == STANDALONE_TITLE_METHOD
+                        for entry in evidence.get('provenance', {}).get('title', [])))
+    if title_claims and not repeated:
         return {}, False
     stems = [_stem(label) for label in evidence['labels']]
     for stem in stems:
@@ -102,6 +143,8 @@ def title_queries(evidence: dict[str, Any], asset: dict[str, Any]) -> tuple[dict
         if labels:
             break
     marked_creator = marked_creator and bool(labels)
+    if repeated:
+        return _repeated_label_queries(labels, asset), False
 
     queries: dict[str, dict[str, list[str]]] = {}
     display: dict[str, str] = {}
@@ -120,10 +163,7 @@ def title_queries(evidence: dict[str, Any], asset: dict[str, Any]) -> tuple[dict
         title = catalogue_text(fields.get('title'))
         if not informative(title):
             continue
-        raw_authors = fields.get('authors')
-        names = ([name for value in raw_authors[:8]
-                  if (name := catalogue_text(value)) and _possible_creator(name)]
-                 if isinstance(raw_authors, list) else [])
+        names = _printed_creators(fields)
         if names or marked_creator:
             add(title, 'printed', names)
     for title, names in label_pairs[1:]:
