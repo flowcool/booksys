@@ -36,7 +36,8 @@ def _parse_primary(value: str) -> dict[str, Any]:
     name = ' '.join(name.split())
     name = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', name)
     # Psikopat's second series uses the final number as its issue number.
-    name = re.sub(r'^(Psikopat) [-–] Série 2 ([-–] \d{1,3})$', r'\1 \2', name, flags=re.I)
+    name = re.sub(r'^(Psikopat) [-–] S[ée]rie 2 ([-–] )(?:Tome )?(\d{1,3})$',
+                  r'\1 \2\3', name, flags=re.I)
     if (not name or len(name) > 500 or re.search(
             r'\b(?:tomes|volumes|best\s+of|pages?|pack|collection)\b|\d\s*[-–]\s*\d|\+', name, re.I)):
         return {}

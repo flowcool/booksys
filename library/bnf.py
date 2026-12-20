@@ -70,8 +70,11 @@ def parse_bnf(body: str, code: str, url: str, retrieved_at: str) -> dict[str, An
     author = ', '.join(dict.fromkeys(writers))
     number = one('461', 'v')
     series_ref = one('461', '0')
+    # A numbered parent link names the series. The display collection can be unrelated.
+    links = [field for field in record.findall(MARC + 'datafield') if field.get('tag') == '461']
+    linked_series = one('461', 't') if number and series_ref and len(links) == 1 else ''
     return {'source': 'bnf', 'upstream': 'bnf', 'url': url, 'retrieved_at': retrieved_at,
-            'isbn': code, 'title': one('200', 'a'), 'series': one('225', 'a'),
+            'isbn': code, 'title': one('200', 'a'), 'series': linked_series or one('225', 'a'),
             'author': author, 'author_forms': author_forms, 'contributors': contributors,
             'responsibility': {'primary': responsibility, 'secondary': values('200', 'g')},
             'number': number, 'unnumbered': not number and not series_ref,

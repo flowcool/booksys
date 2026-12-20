@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
 from library.admission import projection, publication_comicinfo
+from library.bnf import parse_bnf
 from library.codec import decode, encode
 from library.file_evidence import printed_evidence
 from library.series_evidence import apply, decide
@@ -186,6 +187,21 @@ class SeriesEvidenceTests(unittest.TestCase):
         google, = parse_google({'items': [{'id': 'id1', 'volumeInfo': {'title': 'Asterix Tome 19',
             'language': 'fr', 'industryIdentifiers': [{'type': 'ISBN_13', 'identifier': ISBN}]}}]}, 'date', exact=ISBN)
         self.assertEqual((google['series'], google['edition_number'], google['isbns']), ('Asterix', '19', [ISBN]))
+
+    def test_exact_bnf_edition_uses_the_linked_series_over_the_collection(self) -> None:
+        response = '''<searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/">
+<numberOfRecords>1</numberOfRecords><records><record><recordData>
+<record xmlns="info:lc/xmlns/marcxchange-v2" id="ark:/12148/cb000001" format="UNIMARC" type="Bibliographic">
+<datafield tag="073"><subfield code="a">9780000000002</subfield></datafield>
+<datafield tag="200"><subfield code="a">Les patrouilles du ciel</subfield><subfield code="h">24</subfield>
+<subfield code="b">Texte imprimé</subfield></datafield>
+<datafield tag="225"><subfield code="a">Collection Illustrés du soir</subfield></datafield>
+<datafield tag="461"><subfield code="0">000002</subfield><subfield code="t">Les patrouilles du ciel</subfield>
+<subfield code="v">24</subfield></datafield>
+</record></recordData></record></records></searchRetrieveResponse>'''
+        edition = parse_bnf(response, '9780000000002', 'https://catalogue.bnf.fr/api/SRU', 'date')
+        self.assertEqual((edition['series'], edition['number'], edition['work_ref']),
+                         ('Les patrouilles du ciel', '24', 'series:000002:volume:24'))
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')

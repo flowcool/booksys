@@ -10,6 +10,9 @@ from library.bdnex_protocol import bedetheque_album_id
 from library.primitives import LibraryError
 
 
+STANDALONE_TITLE_METHOD = 'standalone-file-and-capture-agreement-1'
+
+
 def file_years(evidence: dict[str, Any]) -> set[str]:
     years = {str(claim['value']) for claim in evidence.get('provenance', {}).get('year', [])
              if claim.get('scope') == 'asset'}
@@ -133,6 +136,6 @@ def bind_evidence(state: dict[str, Any], asset_id: str, *, include_capture: bool
                     and normalized(filename, 'title') == normalized(standalone(hint), 'title')):
                 result['title'] = filename
                 result['provenance']['title'] = [{'value': filename, 'source': 'origin:' + oid,
-                    'scope': 'asset', 'method': 'standalone-file-and-capture-agreement-1'},
+                    'scope': 'asset', 'method': STANDALONE_TITLE_METHOD},
                     {'value': standalone(hint), 'source': origin['source'], 'scope': 'asset'}]
     return result

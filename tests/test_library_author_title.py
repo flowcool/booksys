@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from library import decode
 from library.file_evidence import printed_evidence
-from library.metadata import prepare_enrichment
+from library.metadata import Providers as MetadataProviders, prepare_enrichment
 from library.readers import READER_POLICY
 
 from test_library_cover_guard import encoded, texture
@@ -29,6 +29,9 @@ ROW = {'source': 'bedetheque', 'edition_ref': '123', 'url': URL,
 
 
 class Providers:
+    discover = MetadataProviders.discover
+    resolve_discovery = MetadataProviders.resolve_discovery
+
     def __init__(self, cover: bytes, *, credit: str, candidates: list[dict[str, Any]],
                  page_title: str, original_candidates: list[dict[str, Any]] | None):
         self.bdnex = SimpleNamespace(match=self.match)
@@ -50,6 +53,8 @@ class Providers:
     def get(self, url: str) -> dict[str, Any]:
         if url.endswith('/robots.txt'):
             return {'status': 'ok', 'body': 'User-agent: *\nAllow: /'}
+        if url.startswith('https://openlibrary.org/search.json?'):
+            return {'status': 'ok', 'body': '{"docs": []}', 'retrieved_at': '2026-12-01T10:00:00+00:00'}
         self.pages.append(url)
         body = (f'<link rel="canonical" href="{URL}"><h1><a href="{SERIES_URL}">{self.page_title}</a></h1>'
                 f'<meta itemprop="name" content="{self.page_title}">'
@@ -77,7 +82,9 @@ class AuthorTitleTests(unittest.TestCase):
                  candidates: list[dict[str, Any]] | None = None, page_title: str = TITLE,
                  embedded: dict[str, str] | None = None,
                  original_candidates: list[dict[str, Any]] | None = None,
-                 printed: dict[str, Any] | None = None) -> tuple[dict[str, Any], Providers]:
+                 printed: dict[str, Any] | None = None,
+                 other_printed: dict[str, Any] | None = None,
+                 captured_title: str | None = None) -> tuple[dict[str, Any], Providers]:
         with TemporaryDirectory() as directory:
             reception = Path(directory)
             archive = reception / (label + '.cbz')
@@ -86,17 +93,23 @@ class AuthorTitleTests(unittest.TestCase):
             key = sha256(archive.read_bytes()).hexdigest()
             member = {'name': '001.png', 'size': len(self.original),
                       'sha256': sha256(self.original).hexdigest()}
-            state = {'assets': {key: {'sha256': key, 'origins': ['o'], 'format': 'cbz',
+            state: dict[str, Any] = {'assets': {key: {'sha256': key, 'origins': ['o'], 'format': 'cbz',
                                      'page_manifest': [member], 'reader_policy': READER_POLICY,
                                      'embedded': embedded or {}}},
                      'origins': {'o': {'sha256': key, 'path': archive.name, 'source': 'fixture',
                                        'availability': 'validated'}}}
+            if captured_title:
+                state['assets'][key]['captured_hints'] = {'fixture': {'title': captured_title}}
             if printed is not None:
-                state['assets'][key]['printed'] = printed_evidence(key, {}, [{
+                readings: list[dict[str, Any]] = [{
                     'page': 1, 'fields': {'title': TITLE, 'authors': ['René Léger'], 'series': None,
                                           'publisher': None, 'volume_number': None, 'isbn_visible': [],
                                           'confidence': .95, 'page_role': 'cover', **printed},
-                }])
+                }]
+                if other_printed is not None:
+                    readings.append({'page': 2, 'fields': {**readings[0]['fields'], 'title': None,
+                        'series': None, 'authors': [], 'page_role': 'title_page', **other_printed}})
+                state['assets'][key]['printed'] = printed_evidence(key, {}, readings)
             snapshot = SimpleNamespace(result_set=lambda *args, media=True: deepcopy(state))
             providers = Providers(self.original if cover is None else cover, credit=credit,
                                   candidates=[ROW] if candidates is None else candidates,
@@ -165,6 +178,35 @@ class AuthorTitleTests(unittest.TestCase):
                 self.assertIn((TITLE + '.cbz', False), providers.queries)
                 self.assertLessEqual(sum(not retry for _, retry in providers.queries), 2)
                 self.assertEqual(providers.pages, [URL, COVER_URL])
+
+    def test_collection_issue_suffix_leaves_an_exact_album_title_query(self) -> None:
+        label = f'René Léger - {TITLE} - Selen13@BD_fr'
+        result, providers = self.identify(label)
+        self.assertEqual(result['status'], 'identified', result.get('reason'))
+        self.assertIn((TITLE + '.cbz', False), providers.queries)
+        self.assertEqual(result['evidence']['author_title']['label_authors'], ['René Léger'])
+        self.assertEqual(result['evidence']['cover_confirmation']['threshold'], 40)
+
+    def test_opening_title_and_creator_disambiguate_a_repeated_label(self) -> None:
+        label = f'{TITLE} - René Léger'
+        cases = ((['René Léger'], None, 'identified'),
+                 (['René Dubois'], None, 'no_match'),
+                 (['René Léger'], {'title': 'Un autre album'}, 'no_match'),
+                 (['René Léger'], {'authors': ['René Dubois']}, 'no_match'),
+                 (['René Léger'], {'volume_number': 0}, 'no_match'),
+                 (['René Léger'], {'volume_number': '0'}, 'no_match'))
+        for authors, other_page, status in cases:
+            with self.subTest(authors=authors, other_page=other_page):
+                result, providers = self.identify(
+                    label, captured_title=label + ' (2026)', original_candidates=[ROW],
+                    printed={'title': None, 'series': TITLE, 'authors': authors}, other_printed=other_page)
+                self.assertEqual(result['status'], status, result.get('reason'))
+                if status == 'identified':
+                    self.assertIn((TITLE + '.cbz', False), providers.queries)
+                    self.assertEqual(result['evidence']['author_title']['label_authors'], ['René Léger'])
+                    self.assertEqual(result['evidence']['cover_confirmation']['threshold'], 40)
+                else:
+                    self.assertNotIn((TITLE + '.cbz', False), providers.queries)
 
     def test_a_passing_cover_with_conflicting_creators_stays_in_review(self) -> None:
         result, _ = self.identify(f'{TITLE} (René Léger)', credit='René Dubois')
