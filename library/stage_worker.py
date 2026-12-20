@@ -208,7 +208,32 @@ def main() -> None:
                 if reading_pass_seconds <= 0:
                     raise LibraryError('BOOKSYS_READING_PASS_SECONDS must be a positive integer')
             reading_at = retirement_at = retirement_discovery_at = 0.0
+
+            def retirement_slot() -> bool:
+                nonlocal retirement_at, retirement_discovery_at
+                if stop.is_set() or not isinstance(reading, ReadingContinuous):
+                    return False
+                tick = time.monotonic()
+                claim = tick >= retirement_at
+                discover = tick >= retirement_discovery_at
+                if not (claim or discover):
+                    return False
+                outcome = ''
+                try:
+                    with deadline(RETIRE_SECONDS):
+                        outcome = reading.retire_step(discover=discover, claim=claim)
+                except (LibraryError, OSError) as exc:
+                    emit(service=service, stage='diagnostics', queue='copies', code='waiting',
+                         **exception_details(exc))
+                finished = time.monotonic()
+                if discover:
+                    retirement_discovery_at = finished + POLL_SECONDS
+                if claim:
+                    retirement_at = finished if outcome == 'done' else finished + POLL_SECONDS
+                return True
+
             while not stop.is_set():
+                retirement_ran = False
                 if reading_enabled and time.monotonic() >= reading_at:
                     reading_until = time.monotonic() + reading_pass_seconds
                     try:
@@ -220,6 +245,7 @@ def main() -> None:
                             if result not in ('done', 'retry', 'blocked'):
                                 reading_at = time.monotonic() + POLL_SECONDS
                                 break
+                            retirement_ran = retirement_slot() or retirement_ran
                     except (LibraryError, OSError) as exc:
                         emit(service=service, stage='diagnostics', queue='copies', code='waiting',
                              **exception_details(exc))
@@ -247,24 +273,11 @@ def main() -> None:
                         if outcome == 'idle':
                             next_check[actor.queue] = time.monotonic()+15     # Recheck an empty stage after fifteen seconds.
                             break
+                        retirement_ran = retirement_slot() or retirement_ran
                         if stop.is_set() or time.monotonic() >= actor_until:
                             break
-                tick = time.monotonic()
-                claim = tick >= retirement_at
-                discover = tick >= retirement_discovery_at
-                if isinstance(reading, ReadingContinuous) and (claim or discover):
-                    outcome = ''
-                    try:
-                        with deadline(RETIRE_SECONDS):
-                            outcome = reading.retire_step(discover=discover, claim=claim)
-                    except (LibraryError, OSError) as exc:
-                        emit(service=service, stage='diagnostics', queue='copies', code='waiting',
-                             **exception_details(exc))
-                    finished = time.monotonic()
-                    if discover:
-                        retirement_discovery_at = finished + POLL_SECONDS
-                    if claim:
-                        retirement_at = finished if outcome == 'done' else finished + POLL_SECONDS
+                if not retirement_ran:
+                    retirement_slot()
                 stop.wait(1)
             if isinstance(reading, ReadingContinuous):
                 reading.close()
