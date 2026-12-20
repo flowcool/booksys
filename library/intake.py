@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from library.catalog import Catalog
 from library.multipart_model import is_multipart
 from library.origins import TelegramSourceUnavailable, archive_source_stamp, external_source_path, is_archive_origin
-from library.store import PreparedResult
+from library.store import Change, PreparedResult
 from library.primitives import LibraryError, WorkingState, digest, now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS, same_file_identity
 from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, inspect_file, fingerprint, sha256, READER_POLICY
@@ -150,20 +150,26 @@ def external_origins(root: Path) -> Iterator[tuple[str, dict[str, Any]]]:
                 'availability': 'pending'}
 
 
+def _affected_assets(state: dict[str, Any], change: Change) -> set[str]:
+    origins = change.upserts.get('origins', {})
+    return set(change.upserts.get('assets', {})) | {
+        key for key, asset in state['assets'].items()
+        if any(oid in origins or state['origins'][oid].get('parent_origin') in origins
+               for oid in asset['origins'])
+    }
+
+
 def _prepare_intake(store: Catalog, state: dict[str, Any], at: datetime | None,
-                    successors: list[Obligation] | None) -> PreparedResult:
+                    successors: list[Obligation] | None, *, saved: set[str] | None = None) -> PreparedResult:
     prepared = store.prepare(state)
     if successors is not None and at is not None:
         from library.business_stages import BusinessStages
         from library.mangaupdates import read_references
         from library.work_stages import work_stages
 
-        origins = prepared.change.upserts.get('origins', {})
-        keys = set(prepared.change.upserts.get('assets', {}))
-        for key, asset in state['assets'].items():
-            if any(oid in origins or state['origins'][oid].get('parent_origin') in origins
-                   for oid in asset['origins']):
-                keys.add(key)
+        keys = _affected_assets(state, prepared.change)
+        if saved:
+            keys.update(saved.intersection(state['assets']))
         stages = work_stages()
         references = None
         for key in sorted(keys):
@@ -331,11 +337,16 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                     state[kind][ident] = copy.deepcopy(record)
                     state.original[kind][ident] = record
 
+    saved: set[str] = set()
+
     def save() -> None:
-        if prepared is not None:
-            return  # The actor commits all intake changes with the claim and successors.
         try:
-            store.save(state, expected=state['revision'])
+            if successors is None:
+                store.save(state, expected=state['revision'])
+            else:
+                checkpoint = store.prepare(state)
+                saved.update(_affected_assets(state, checkpoint.change))
+                backend.commit(checkpoint.change, expected_revision=checkpoint.revision, conflict=checkpoint.conflict)
             fresh = store.result_set('retire', {'origins': list(state['origins'])}, media=False)
         except (LibraryError, OSError) as exc:
             from booksys_core.diagnostics import emit, exception_details
@@ -523,7 +534,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
         if package.get('retirement') and package.get('retirement_source') == origin['source']:
             origin['retirement'] = package['retirement']
     if prepared is not None:
-        prepared.append(_prepare_intake(store, state, at, successors))
+        prepared.append(_prepare_intake(store, state, at, successors, saved=saved))
         return state
     store.save(state, expected=state['revision'])
     if backend is None:

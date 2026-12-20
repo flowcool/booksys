@@ -273,6 +273,10 @@ class IntakeReuseTests(unittest.TestCase):
             from library.stage_model import Change, PreparedResult
             catalog.prepare.side_effect = lambda state: PreparedResult(
                 Change(upserts={'origins': state['origins']}), state.conflict, state['revision'])
+            def commit(change: Change, **kwargs: Any) -> None:
+                for kind, entries in change.upserts.items():
+                    records[kind].update(entries)
+            catalog.backend.return_value.commit.side_effect = commit
             stages = NativeStages(catalog, reception, root / 'library', root / 'collector',
                                   browser=None, client=None, snapshots=root / 'snapshots')
             queue = [{'pid': 1, 'name': 'tracked', 'folder': '.', 'links': [
@@ -295,8 +299,7 @@ class IntakeReuseTests(unittest.TestCase):
                     clock.return_value = AT.timestamp() + seconds
                     result = stages.execute(task, now=datetime.fromtimestamp(clock.return_value, timezone.utc))
                     assert result.prepared is not None
-                    for kind, entries in result.prepared.change.upserts.items():
-                        records[kind].update(entries)
+                    commit(result.prepared.change)
                     self.assertEqual(result.outcome, outcome)
                     self.assertEqual(decoder.call_count, expected_calls)
                     self.assertEqual(result.due_at.timestamp() if result.due_at else None,
@@ -438,9 +441,8 @@ class IntakeQueueTests(unittest.TestCase):
             retired = {'phase': 'retired', 'source': SOURCE, 'submission': entry, 'packages': {'1': package},
                        'origins': {}, 'files': {}, 'routing': {}, 'unrelated': {}}
             retired['evidence_digest'] = evidence_digest(retired)
-            NativeHistory(root, database=database).retire(SOURCE, retired)
-            observed = {**package, 'retirement': 'retired', 'retirement_source': SOURCE}
-            RuntimeObservation(database).publish([observed], at=AT.timestamp(), remaining=None, overshoot=None)
+            observation = RuntimeObservation(database)
+            observation.publish([package], at=AT.timestamp(), remaining=None, overshoot=None)
             native = NativeStages(catalog, root, root, root, client=None, browser=None, snapshots=root)
             actor = WorkActor(store, work, 'intake', lambda task, stamp: native.execute(task, now=stamp))
             inspect = {'sha256': key, 'status': 'validated', 'format': 'cbz', 'size': path.stat().st_size, 'pages': 3}
@@ -452,18 +454,23 @@ class IntakeQueueTests(unittest.TestCase):
                 return original(self, db, obligation, **kwargs)
 
             with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), \
-                    patch('library.intake.inspect_file', return_value=inspect):
+                    patch('library.intake.inspect_file', return_value=inspect) as decode:
                 native.discover_intake(tasks, now=AT)
                 with patch.object(StageTasks, '_discover', reject_copies):
                     self.assertEqual(actor.step(now=AT), 'retry')
-                self.assertIsNone(catalog.get('assets', key))
+                self.assertIsNotNone(catalog.get('assets', key))
                 self.assertEqual(work.counts('evidence'), {})
                 self.assertEqual(work.counts('metadata'), {})
                 self.assertEqual(actor.step(now=AT + timedelta(hours=1)), 'done')
-                self.assertIsNotNone(catalog.get('assets', key))
+                decode.assert_called_once()
                 for stage in ('evidence', 'metadata', 'copies'):
                     self.assertEqual(work.counts(stage), {stage: {'ready': 1}})
 
+                NativeHistory(root, database=database).retire(SOURCE, retired)
+                observed = {**package, 'retirement': 'retired', 'retirement_source': SOURCE}
+                observation.publish([observed], at=AT.timestamp() + 3600, remaining=None, overshoot=None)
+                native.discover_intake(tasks, now=AT + timedelta(hours=1))
+                self.assertEqual(actor.step(now=AT + timedelta(hours=1)), 'done')
                 path.write_bytes(b'a revised synthetic archive')
                 self.assertEqual(native.discover_intake(tasks, now=AT + timedelta(hours=2)), 0)
                 self.assertEqual(work.counts('intake'), {'intake': {'done': 1}})
@@ -554,11 +561,13 @@ class IntakeQueueTests(unittest.TestCase):
             stages = NativeStages(catalog, reception, root / 'library', root / 'collector',
                                   browser=None, client=None, snapshots=root / 'snapshots')
             actor = WorkActor(backend, work, 'intake', lambda task, now: stages.execute(task, now=now))
-            original_save = catalog.save
-            def save_and_discover(state: dict[str, Any], *, expected: int) -> None:
-                original_save(state, expected=expected)
-                stages.discover_intake(tasks, now=AT)
-            with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), patch.object(catalog, 'save', side_effect=save_and_discover):
+            original_commit = backend.commit
+            def save_and_discover(change: Any, **kwargs: Any) -> int:
+                revision = original_commit(change, **kwargs)
+                if kwargs.get('work_claim') is None:
+                    stages.discover_intake(tasks, now=AT)
+                return revision
+            with patch('library.intake.EXTERNAL_ROOT', root / 'absent'), patch.object(backend, 'commit', side_effect=save_and_discover):
                 stages.discover_intake(tasks, now=AT)
                 self.assertEqual(actor.step(now=AT), 'done')
                 for _ in range(2):
