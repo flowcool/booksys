@@ -246,6 +246,33 @@ class ProviderTests(unittest.TestCase):
                     self.assertEqual(result['reason_code'], 'periodical_issue_uncertain')
                     cache.bedetheque_album_urls.assert_not_called()
 
+    def test_album_marker_tracks_changed_isbn_entries(self) -> None:
+        first = 'https://www.bedetheque.com/BD-Example-1.html'
+        second = 'https://www.bedetheque.com/album/index/i/2'
+        record = {'status': 'ok', 'body': '9782800159454'}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = create_store(self, root, empty())
+            one, two = ProviderCache(root, 'fixture'), ProviderCache(root, 'fixture')
+
+            def marker() -> str | None:
+                with store._database.connection() as db:
+                    row = db.execute("SELECT payload FROM collection_checkpoints WHERE kind='provider-album-cache'").fetchone()
+                return row[0] if row else None
+
+            one.retain(first, {'status': 'ok', 'body': 'No ISBN'})
+            self.assertIsNone(marker())
+            one.retain(first, record)
+            initial = marker()
+            self.assertIsNotNone(initial)
+            two.retain(first, {**record, 'body': '<input value="978-2-8001-5945-4">'})
+            self.assertEqual(marker(), initial)
+            two.retain(second, record)
+            second_album = marker()
+            self.assertNotEqual(second_album, initial)
+            two.retain(first, {**record, 'body': '9782800140964'})
+            self.assertNotEqual(marker(), second_album)
+
     def test_cached_isbn_scans_once_for_two_lookups(self) -> None:
         first = 'https://www.bedetheque.com/BD-Example-1.html'
         second = 'https://www.bedetheque.com/BD-Example-2.html'

@@ -225,8 +225,10 @@ class CollectorState:
             if pending:
                 result['pending_submissions'] = pending
             return result
-        from library.versioned import cached
-        value: dict[str, Any] = cached(self._database, 'monitor', ('collection_categories', 'collection_submissions', 'collection_checkpoints', 'submission_links'), load)
+        from library.versioned import cached_in
+        with self._database.connection() as db:
+            value: dict[str, Any] = cached_in(self._database, db, 'monitor', self.NATIVE_VIEW_TABLES, load,
+                                              checkpoints=self.checkpoint_token(db, pending=True))
         return value
 
     def queued_submissions(self, *, pids: list[int] | None = None, sources: list[str] | None = None,
@@ -264,6 +266,15 @@ class CollectorState:
         with self._database.connection(write=True) as db:
             guards(db, {'submission:' + source})
             self._checkpoint(db, 'submission-pending:' + source, record)
+
+    @staticmethod
+    def checkpoint_token(db: DeadlineConnection, *, pending: bool = False) -> tuple[str, ...]:
+        # Include the typed fields checked by the loader, in the same snapshot as the view.
+        where = "WHERE kind='schedule'"
+        if pending:
+            where += " OR kind LIKE 'submission-pending:%'"
+        return tuple(row for row, in db.execute(
+            'SELECT to_jsonb(c)::text FROM collection_checkpoints c ' + where + ' ORDER BY kind'))
 
     @staticmethod
     def _checkpoints(db: DeadlineConnection) -> dict[str,Any]:
@@ -306,8 +317,7 @@ class CollectorState:
             row=db.execute(f'SELECT payload FROM {tables[kind]} WHERE {column}=%s',(identity,)).fetchone()
             return OperationalCompletion(kind,identity,expected[0] if expected is not None else (row[0] if row else None),value)
 
-    NATIVE_VIEW_TABLES = ('collection_categories', 'collection_submissions', 'collection_checkpoints',
-                          'submission_links')
+    NATIVE_VIEW_TABLES = ('collection_categories', 'collection_submissions', 'submission_links')
 
     @classmethod
     def native_view_in(cls, db: DeadlineConnection, queue: str, kind: str) -> dict[str, Any]:
@@ -490,7 +500,11 @@ _ISBN_PATTERN = re.compile(_ISBN_SQL_PATTERN.replace('[[:space:]', r'[\s'))
 
 
 _ALBUM_PREFIXES = ('https://www.bedetheque.com/BD-%', 'https://www.bedetheque.com/album/index/i/%')
-_ALBUM_URLS_SQL = 'SELECT url FROM provider_cache WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)'
+_ALBUM_URLS_SQL = "SELECT url FROM provider_cache WHERE namespace = %s AND status='ok' AND (url LIKE %s OR url LIKE %s)"
+
+
+def _album_codes(body: str) -> set[str]:
+    return {code for match in _ISBN_PATTERN.finditer(body) if (code := equivalent_isbn(match.group(1)))}
 
 
 class ProviderCache:
@@ -517,7 +531,7 @@ class ProviderCache:
                         rows = db.execute('''
                             SELECT url, matches[1] FROM provider_cache
                             CROSS JOIN LATERAL regexp_matches((payload::json->>'body') COLLATE "C", %s, 'g') AS matches
-                            WHERE namespace = %s AND (url LIKE %s OR url LIKE %s)
+                            WHERE namespace = %s AND status='ok' AND (url LIKE %s OR url LIKE %s)
                         ''', (pattern, self.namespace, *_ALBUM_PREFIXES))
                         for url, raw in rows:
                             if code := equivalent_isbn(raw):
@@ -549,13 +563,12 @@ class ProviderCache:
             return
         for url, status, body in pages:
             if status == 'ok' and body:
-                self._add_page(url, body)
+                self._add_page(url, _album_codes(body))
 
-    def _add_page(self, url: str, body: str) -> None:
+    def _add_page(self, url: str, codes: set[str]) -> None:
         self._album_urls.add(url)
-        for match in _ISBN_PATTERN.finditer(body):
-            if code := equivalent_isbn(match.group(1)):
-                self._album_isbns.setdefault(code, set()).add(url)
+        for code in codes:
+            self._album_isbns.setdefault(code, set()).add(url)
 
     def get(self, url: str) -> dict[str,Any] | None:
         with self._database.connection() as db:
@@ -565,17 +578,25 @@ class ProviderCache:
 
     def retain(self, url: str, value: dict[str,Any]) -> None:
         album = url.startswith(tuple(prefix[:-1] for prefix in _ALBUM_PREFIXES))
+        body = value.get('body')
+        album_body = body if album and value.get('status') == 'ok' and isinstance(body, str) else ''
+        codes = _album_codes(album_body)
         with self._database.connection(write=True) as db:
-            db.execute('INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload',(self.namespace,url,encode(value)))
+            # RETURNING reads the exact row replaced by the upsert, including after a concurrent insert.
+            row = db.execute(
+                "INSERT INTO provider_cache(namespace,url,payload) VALUES (%s,%s,%s) "
+                "ON CONFLICT(namespace,url) DO UPDATE SET payload=excluded.payload "
+                "RETURNING CASE WHEN %s AND old.status='ok' THEN old.payload::json->>'body' END",
+                (self.namespace, url, encode(value), album)).fetchone()
             sync(db,'provider_cache',(self.namespace,url),value)
-            if album:
+            previous = (row[0] or '') if row else ''
+            if album and previous != album_body and _album_codes(previous) != codes:
                 db.execute("INSERT INTO collection_checkpoints(kind,payload) VALUES ('provider-album-cache',to_json(gen_random_uuid())::text) "
                            "ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload")
-        body = value.get('body')
-        if album and value.get('status') == 'ok' and isinstance(body, str):
+        if album_body:
             with self._album_isbns_lock:
                 if self._album_isbns_expires != float('-inf'):  # never built: the first lookup builds it
-                    self._add_page(url, body)
+                    self._add_page(url, codes)
 
 
 @dataclass(frozen=True)
