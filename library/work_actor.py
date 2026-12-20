@@ -29,10 +29,16 @@ WAIT_BACKOFF = {
     'routing_prerequisites': 3600,
 }
 SHARED_DELAY = timedelta(seconds=60)
-SHARED_REASONS = frozenset((
+PROVIDER_DELAY = timedelta(minutes=15)
+PROVIDER_REASONS = frozenset(('provider_unavailable', 'provider_timeout',
+                              'provider_http_failure', 'remote_rate_limited'))
+SHARED_REASONS = PROVIDER_REASONS | {
     'storage_busy', 'disk_full', 'processing_lock_busy', 'nas_unavailable', 'copy_readback_pending',
-    'provider_unavailable', 'provider_timeout', 'provider_http_failure', 'remote_rate_limited',
-))
+}
+
+
+def shared_delay(reason: str) -> timedelta:
+    return PROVIDER_DELAY if reason in PROVIDER_REASONS else SHARED_DELAY
 
 
 def failure(exc: BaseException) -> tuple[str, BaseException]:
@@ -125,7 +131,7 @@ class WorkActor:
             details = exception_details(cause)
             if kind == 'shared_outage':
                 self.report('waiting', **{**details, **work_diagnostic(details, deferred=True)},
-                            next_attempt=(self._now(now) + SHARED_DELAY).astimezone(timezone.utc).isoformat())
+                            next_attempt=(self._now(now) + shared_delay(details['reason'])).astimezone(timezone.utc).isoformat())
                 return 'defer'
             self.report('failed', **{**details, **work_diagnostic(details)})
             raise
@@ -241,7 +247,7 @@ class WorkActor:
         # The queue can be on the unavailable database. Retry only the fenced
         # refund when storage recovers. Never repeat the business action here.
         self._pending_wait = (item, reason, details)
-        due = stamp + SHARED_DELAY
+        due = stamp + shared_delay(reason)
         written = self.work.wait(item, reason, due, now=stamp, error=diagnostic_text(details))
         self._pending_wait = None
         if not written:
@@ -314,9 +320,14 @@ class WorkActor:
             outcome, diagnostic = step.outcome, step.diagnostic
             if outcome not in ('done', 'retry', 'defer'):
                 raise LibraryError('Unknown business step outcome')
-            if outcome == 'retry' and diagnostic.get('reason') in SHARED_REASONS:
-                outcome = 'defer'
-                step = replace(step, outcome=outcome, due_at=now + SHARED_DELAY)
+            reason = diagnostic.get('reason')
+            if outcome == 'retry' and reason in SHARED_REASONS:
+                asset = (step.prepared.change.upserts.get('assets', {}).get(item.item, {})
+                         if step.prepared is not None and item.stage == 'metadata' else {})
+                # DependencyRecovery needs a failed item and its persisted dependency evidence.
+                if not asset.get('stage_metadata', {}).get('failed_dependencies'):
+                    outcome = 'defer'
+                    step = replace(step, outcome=outcome, due_at=now + shared_delay(reason))
             fields = work_diagnostic(diagnostic) if outcome == 'retry' else {}
             fields.pop('reason', None)
             with context(**fields):

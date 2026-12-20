@@ -278,17 +278,21 @@ class WorkActorTests(unittest.TestCase):
         self.assertEqual(actor.step(now=due), 'done')
 
     def test_provider_outage_waits_even_at_the_attempt_limit(self) -> None:
+        from urllib.error import URLError
+
         from library.stage_model import StepResult
 
         self.work.max_attempts['metadata'] = 1
         self.work.add('metadata', 'asset', input_rev='r', method='m', now=T0)
-        run = self.actor(lambda task, now: StepResult('retry', diagnostic={'reason': 'provider_unavailable'}),
-                         queue='metadata', clock=None)
-        self.assertEqual(run.step(now=T0), 'defer')
-        with self.store._database.connection() as db:
-            self.assertEqual(db.execute(
-                "SELECT state,attempts,next_at FROM work_items WHERE stage='metadata'"
-            ).fetchone(), ('waiting', 0, T0 + timedelta(minutes=1)))
+        execute = Mock(side_effect=[StepResult('retry', diagnostic={'reason': 'provider_unavailable'}),
+                                    URLError(TimeoutError())])
+        run = self.actor(execute, queue='metadata', clock=None)
+        for minutes in (0, 15):
+            self.assertEqual(run.step(now=T0 + timedelta(minutes=minutes)), 'defer')
+            with self.store._database.connection() as db:
+                self.assertEqual(db.execute(
+                    "SELECT state,attempts,next_at FROM work_items WHERE stage='metadata'"
+                ).fetchone(), ('waiting', 0, T0 + timedelta(minutes=minutes + 15)))
 
     def test_refunded_routing_outage_reads_back_before_another_effect(self) -> None:
         from library.stage_model import StepResult
@@ -299,7 +303,7 @@ class WorkActorTests(unittest.TestCase):
         actor = self.actor(run, queue='routing', clock=None, receipt=receipt)
         self.assertEqual(actor.step(now=T0), 'defer')
         receipt.assert_not_called()
-        self.assertEqual(actor.step(now=T0 + timedelta(minutes=1)), 'done')
+        self.assertEqual(actor.step(now=T0 + timedelta(minutes=15)), 'done')
         receipt.assert_called_once()
         run.assert_called_once()
 
