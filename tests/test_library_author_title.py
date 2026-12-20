@@ -86,7 +86,7 @@ class AuthorTitleTests(unittest.TestCase):
             key = sha256(archive.read_bytes()).hexdigest()
             member = {'name': '001.png', 'size': len(self.original),
                       'sha256': sha256(self.original).hexdigest()}
-            state = {'assets': {key: {'sha256': key, 'origins': ['o'], 'format': 'cbz',
+            state: dict[str, Any] = {'assets': {key: {'sha256': key, 'origins': ['o'], 'format': 'cbz',
                                      'page_manifest': [member], 'reader_policy': READER_POLICY,
                                      'embedded': embedded or {}}},
                      'origins': {'o': {'sha256': key, 'path': archive.name, 'source': 'fixture',
@@ -165,6 +165,14 @@ class AuthorTitleTests(unittest.TestCase):
                 self.assertIn((TITLE + '.cbz', False), providers.queries)
                 self.assertLessEqual(sum(not retry for _, retry in providers.queries), 2)
                 self.assertEqual(providers.pages, [URL, COVER_URL])
+
+    def test_collection_issue_suffix_leaves_an_exact_album_title_query(self) -> None:
+        label = f'René Léger - {TITLE} - Selen13@BD_fr'
+        result, providers = self.identify(label)
+        self.assertEqual(result['status'], 'identified', result.get('reason'))
+        self.assertIn((TITLE + '.cbz', False), providers.queries)
+        self.assertEqual(result['evidence']['author_title']['label_authors'], ['René Léger'])
+        self.assertEqual(result['evidence']['cover_confirmation']['threshold'], 40)
 
     def test_a_passing_cover_with_conflicting_creators_stays_in_review(self) -> None:
         result, _ = self.identify(f'{TITLE} (René Léger)', credit='René Dubois')

@@ -51,9 +51,13 @@ def _label_pairs(stem: str) -> tuple[list[tuple[str, str]], bool]:
     if hints:
         return [(hints[0], candidate) for candidate in dict.fromkeys((title, parts[-1]))], True
     if len(parts) > 1:
-        return [(author, candidate) for author, candidate in
-                ((parts[0], ' - '.join(parts[1:])), (parts[-1], ' - '.join(parts[:-1])))
-                if _possible_creator(author)], False
+        pairs = [(author, candidate) for author, candidate in
+                 ((parts[0], ' - '.join(parts[1:])), (parts[-1], ' - '.join(parts[:-1])))
+                 if _possible_creator(author)]
+        # A Selen release can append its magazine issue after the album title.
+        if len(parts) == 3 and pairs and re.fullmatch(r'Selen\s*\d{1,3}', parts[-1], re.I):
+            pairs.append((parts[0], parts[1]))
+        return pairs, False
 
     # Keep underscores until the potential name boundary has been found.
     segments = re.sub(r'\[[^]]*\]|\([^()]*\)', '', stem).strip('_ ').split('_')
