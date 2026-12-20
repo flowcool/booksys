@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS work_items(
 CREATE INDEX IF NOT EXISTS work_ready ON work_items(stage, ready_at, item) WHERE state IN ('ready','waiting');
 CREATE INDEX IF NOT EXISTS work_claim ON work_items(stage, claimed_at) WHERE state = 'claimed';
 CREATE INDEX IF NOT EXISTS work_source ON work_items(source) WHERE source <> '';
+CREATE INDEX IF NOT EXISTS work_active ON work_items(stage, next_at, ready_at, item)
+    WHERE state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain');
+CREATE INDEX IF NOT EXISTS work_recent_copies ON work_items(completed_at DESC, item) WHERE stage='copies';
 CREATE TABLE IF NOT EXISTS work_events(
   id        bigserial PRIMARY KEY,
   stage     text COLLATE "C" NOT NULL,

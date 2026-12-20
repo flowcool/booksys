@@ -94,6 +94,7 @@ def schema(db: DeadlineConnection) -> None:
 
 def asset_schema(db: DeadlineConnection) -> None:
     asset_records.schema(db)
+    db.execute('CREATE INDEX assets_revision ON assets(revision,id)')
     db.execute("""
         CREATE TABLE asset_origin(
             source TEXT COLLATE "C" NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
@@ -146,6 +147,10 @@ class Store:
             operational_schema(db)
             from library.operational_fields import schema as fields_schema
             fields_schema(db)
+            db.execute("""
+                CREATE INDEX origins_external_reopen ON origins(id)
+                WHERE availability IN ('pending','rejected') AND parent_origin IS NULL AND source_ref LIKE 'external:%'
+                """)
             install_reader_identity(db)
             for operation in operations:
                 copy_records.insert(db, 'admission', operation)
@@ -364,7 +369,7 @@ class Store:
             return {'revision': revision, 'items': items, 'cursor': next_cursor}
 
     def changed_ids(self, kind: str, since_revision: int) -> list[str]:
-        """Ids written after a catalogue revision: a commit at revision R stamps its rows R+1. Index free, ids only."""
+        """Ids written after a catalogue revision: a commit at revision R stamps its rows R+1."""
         self._kind(kind)
         with self._database.connection() as db:
             self.verify(db)
