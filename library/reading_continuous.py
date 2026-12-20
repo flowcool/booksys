@@ -27,7 +27,7 @@ from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
 from library.work_actor import WorkActor
-from library.work_items import Item, WorkHeld, WorkItems, WorkRefused
+from library.work_items import Item, WorkHeld, WorkItems
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -451,9 +451,9 @@ class ReadingContinuous:
                 # The next discovery page will queue the newer committed admission.
                 return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
             if not row[0]:
-                raise WorkRefused(OUTSIDE_CUTOFF)
+                return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
             if not row[1]:
-                raise WorkRefused('Admission is outside continuous reading scope')
+                return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
@@ -461,7 +461,7 @@ class ReadingContinuous:
             status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
                       else reservation_status(selected))
         except ScreenedPublication as exc:
-            raise WorkRefused(str(exc)) from exc
+            return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:
             raise WorkHeld(str(exc), reason='conflict_wait') from exc
         except ReadingSelectionPending as exc:

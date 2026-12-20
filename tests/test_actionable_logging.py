@@ -17,8 +17,7 @@ class ActionableLoggingTests(unittest.TestCase):
         from library.business_stages import BusinessStages
         from library.work_actor import WorkActor
         from library.work_items import WorkItems
-        from library.primitives import empty
-        from postgres_fixture import create_store
+        from test_library_publish import setup_library
         cases = [
             ({'exception_type': 'TimeoutError'}, 'provider_timeout', 'retry'),
             ({'http_status': 429}, 'remote_rate_limited', 'retry'),
@@ -29,11 +28,12 @@ class ActionableLoggingTests(unittest.TestCase):
                 for failure, reason, outcome in cases for limit in (1, 3)]:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                store = create_store(self, root/'state', empty())
+                catalog, reception, _, asset_id = setup_library(root, self)
+                store = catalog.backend()
                 WorkItems.upgrade(store._database)
                 work = WorkItems(store._database, max_attempts={'metadata': limit})
                 self.addCleanup(work.close)
-                work.add('metadata', 'asset', input_rev='revision', method='method', now=AT)
+                work.add('metadata', asset_id, input_rev='revision', method='method', now=AT)
                 from library.metadata import Providers
                 def fetch(url):
                     if failure.get('exception_type') == 'TimeoutError':
@@ -41,11 +41,10 @@ class ActionableLoggingTests(unittest.TestCase):
                     return failure.get('http_status', 200), ''
                 providers = Providers(root/'state/cache', fetch=fetch, interval=0,
                                       budget=0 if outcome == 'defer' else 100)
-                catalog = SimpleNamespace(prepare=lambda state: None)
-                stages = BusinessStages(catalog, root, root, providers)
+                stages = BusinessStages(catalog, reception, root/'library', providers)
                 def enrich(*args, **kwargs):
                     providers.get('https://www.bedetheque.com/synthetic')
-                    return {'assets': {'asset': {}}}
+                    return catalog.working_set('identify', {'assets': [asset_id]})
                 events = []
                 with patch('library.metadata.prepare_enrichment', side_effect=enrich), \
                      patch('library.business_stages.evidence_version', return_value='evidence'), \
@@ -60,6 +59,9 @@ class ActionableLoggingTests(unittest.TestCase):
                 self.assertEqual(row[0], expected_state)
                 self.assertIn(reason, row[2] or row[1])
                 self.assertEqual(row[4], 0 if outcome == 'defer' else 1)
+                if outcome == 'retry':
+                    metadata = catalog.get('assets', asset_id)['stage_metadata']
+                    self.assertIn('www.bedetheque.com', metadata['failed_dependencies'])
                 event = events[-1]
                 self.assertEqual(event['reason'], reason)
                 self.assertEqual(event['dependency'], 'www.bedetheque.com')

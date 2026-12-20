@@ -748,6 +748,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
     def test_publishes_catalogue_one_shots_and_integrals(self) -> None:
         from collections.abc import Callable
+        from contextlib import nullcontext
         from datetime import datetime, timedelta, timezone
         from typing import cast
         from unittest.mock import patch
@@ -755,6 +756,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.catalog import Catalog
+        from library.content_screen import ScreenedPublication
         from library.operational_state import ProviderCache
         from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
@@ -764,6 +766,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         cases: tuple[tuple[str, dict[str, str | bool], str, str], ...] = (
             ('one-shot', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('screened', {}, '', ''),
             ('upgrade', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
@@ -815,7 +818,7 @@ class ContinuousReadingTests(unittest.TestCase):
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
                          'ordinary_albums': 1}
-                if case in ('one-shot', 'backfill', 'different-series'):
+                if case in ('one-shot', 'backfill', 'different-series', 'screened'):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
                 cutoff = datetime.now(timezone.utc)
@@ -840,10 +843,17 @@ class ContinuousReadingTests(unittest.TestCase):
                     assert claimed is not None
                     self.assertTrue(continuous.work.fail(claimed, 'Reading issue number is missing or ambiguous', now=now))
 
-                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}):
+                screening = (patch.object(publisher, 'publish', side_effect=ScreenedPublication)
+                             if case == 'screened' else nullcontext())
+                with patch.dict(os.environ, {'BOOKSYS_READING_NAME_PROOFS': ''}), screening:
                     continuous.discover(now)
                     outcome = continuous.actor.step(now=now)
-                if target:
+                if case == 'screened':
+                    self.assertEqual(outcome, 'done')
+                    self.assertEqual(continuous.work.events('reading', asset_id)[0][2:],
+                                     ('done', f'unknown {ScreenedPublication()}'))
+                    self.assertFalse(publisher.records())
+                elif target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
                     if case in ('adult-series', 'adult-one-shot'):
@@ -1086,7 +1096,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         from library.admission import AdmissionPublisher
         from library.primitives import LibraryLockBusy
-        from library.reading_continuous import ReadingContinuous
+        from library.reading_continuous import OUTSIDE_CUTOFF, ReadingContinuous
         from library.work_actor import SHARED_DELAY
         from test_library_publish import setup_library
 
@@ -1113,7 +1123,8 @@ class ContinuousReadingTests(unittest.TestCase):
             self.assertEqual(normal.step(), 'idle')
             # A previously queued job from before the backfill method was marked separately.
             normal.work.add('reading', asset_id, input_rev=operation, method=normal.method, now=now)
-            self.assertEqual(normal.step(), 'failed')
+            self.assertEqual(normal.step(), 'done')
+            self.assertEqual(normal.work.events('reading', asset_id)[0][2:], ('done', f'unknown {OUTSIDE_CUTOFF}'))
             self.assertFalse(list(reading.rglob('*.cbz')))
 
             normal.backfill = True
@@ -1336,7 +1347,9 @@ class ContinuousReadingTests(unittest.TestCase):
             AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)
         archived = ReadingContinuous(catalog, library, publisher, cutoff)
         self.addCleanup(archived.close)
-        archived.step()
+        self.assertEqual(archived.step(), 'done')
+        self.assertEqual(archived.work.events('reading', asset_id)[0][2:],
+                         ('done', 'unknown Admission is outside continuous reading scope'))
         self.assertEqual(list(reading.iterdir()), [])
 
         state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})
