@@ -263,7 +263,7 @@ class SourcePolicy:
             projection: _SourceProjection = cached_in(
                 database, db, 'source-projection:' + ident + ':' + kind + ':' + METHODS.get(queue, ''),
                 CollectorState.NATIVE_VIEW_TABLES,
-                load, detached=False)
+                load, detached=False, checkpoints=CollectorState.checkpoint_token(db))
             return projection, registration
 
     @staticmethod
