@@ -96,7 +96,7 @@ def _repeated_label_queries(labels: dict[str, list[str]], asset: dict[str, Any])
     queries: dict[str, dict[str, list[str]]] = {}
     for page in qualified_opening_readings(asset):
         fields = page['fields']
-        if fields.get('volume_number'):
+        if fields.get('volume_number') not in (None, ''):
             return {}
         # A reader can place a standalone title in the series field. Both fields can expose a conflict.
         page_titles = {normalized(title, 'title') for field in ('title', 'series')

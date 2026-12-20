@@ -192,7 +192,9 @@ class AuthorTitleTests(unittest.TestCase):
         cases = ((['René Léger'], None, 'identified'),
                  (['René Dubois'], None, 'no_match'),
                  (['René Léger'], {'title': 'Un autre album'}, 'no_match'),
-                 (['René Léger'], {'authors': ['René Dubois']}, 'no_match'))
+                 (['René Léger'], {'authors': ['René Dubois']}, 'no_match'),
+                 (['René Léger'], {'volume_number': 0}, 'no_match'),
+                 (['René Léger'], {'volume_number': '0'}, 'no_match'))
         for authors, other_page, status in cases:
             with self.subTest(authors=authors, other_page=other_page):
                 result, providers = self.identify(
