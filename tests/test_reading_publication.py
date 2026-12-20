@@ -1316,9 +1316,9 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual(work.counts('reading'), {'reading': {'done': 1}})
         self.assertEqual(original.read_bytes(), original_bytes)
 
-    def test_publish_waits_when_the_nas_returns_io_or_stale_handle_errors(self) -> None:
+    def test_publish_waits_when_the_nas_is_unavailable(self) -> None:
         from datetime import datetime, timedelta, timezone
-        from errno import EACCES, EIO, ESTALE
+        from errno import EACCES, EIO, ENOENT, ESTALE
         from unittest.mock import patch
 
         from library.reading_continuous import ReadingContinuous
@@ -1339,7 +1339,8 @@ class ContinuousReadingTests(unittest.TestCase):
         for minutes, error, outcome, attempts, reason in (
                 (0, EIO, 'defer', 0, 'nas_unavailable'),
                 (1, ESTALE, 'defer', 0, 'nas_unavailable'),
-                (2, EACCES, 'retry', 1, 'retry')):
+                (2, EACCES, 'defer', 0, 'nas_unavailable'),
+                (3, ENOENT, 'retry', 1, 'retry')):
             with patch.object(publisher, 'locations', side_effect=OSError(error, 'fixture')):
                 self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=minutes), gate_result=''), outcome)
             with catalog.backend()._database.connection() as db:
