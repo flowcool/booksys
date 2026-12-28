@@ -86,6 +86,10 @@ def _may_infer(asset: dict[str, Any], result: dict[str, Any], origins: dict[str,
     asset = {**asset, 'work_result': result}
     records = catalogue_records(asset, (result.get('series_proof') or {}).get('records') or [])
     records.append(classification)
+    if result['status'] == 'series_identified':
+        families = {row.get('family') for row in records if row.get('family') in ('BD', 'Manga', 'Comics')}
+        if len(families) > 1:
+            return False
     return not has_adult_evidence(asset, origins, records, assertion_fields(asset))
 
 
@@ -104,6 +108,8 @@ def with_telegram_family(asset: dict[str, Any], origins: dict[str, dict[str, Any
     if not assertions:
         return result
     family = assertions[0]['value']
+    if family == 'Comics' and result['status'] == 'series_identified':
+        return result
     classification = result.get('classification') or {}
     return {**result, 'work': {**result['work'], 'family': family}, 'classification': {
         **classification, 'family': family, 'provenance': [*(classification.get('provenance') or []), *assertions]}}

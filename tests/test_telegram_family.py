@@ -11,6 +11,7 @@ from library.business_stages import BusinessStages
 from library.metadata import Providers, prepare_enrichment
 from library.primitives import telegram_origin_id
 from library.stage_model import METHODS, Task
+from library.telegram_family import with_telegram_family
 
 
 KEY = 'a' * 64
@@ -116,6 +117,30 @@ class TelegramFamilyTests(unittest.TestCase):
         self.assertIsNone(self.enrich(retained(receipt('N_art_BD_FR', 1715660604, 23)))['work'].get('family'))
         self.assertIsNone(self.enrich(retained())['work'].get('family'))
         self.assertEqual(self.enrich(retained(other))['work']['family'], 'Comics')
+
+    def test_comics_channel_requires_album_identification(self):
+        for status, expected in (('identified', 'Comics'), ('series_identified', 'Unknown family')):
+            with self.subTest(status=status):
+                state = retained(receipt('N_art_Comics', 1886294090, 29))
+                result = state['assets'][KEY]['work_result']
+                result.update(status=status)
+                result['work']['family'] = 'Unknown family'
+
+                resolved = with_telegram_family(state['assets'][KEY], state['origins'], KEY)
+                self.assertEqual(resolved['work']['family'], expected)
+
+    def test_series_family_stays_unknown_when_catalogue_candidates_disagree(self):
+        for field in ('candidates', 'concordant_candidates', 'series_proof'):
+            with self.subTest(field=field):
+                state = retained(receipt('BD_FrBe', 1477882596, 30))
+                result = state['assets'][KEY]['work_result']
+                result.update(status='series_identified')
+                result['work']['family'] = 'Unknown family'
+                records = [{'family': 'BD'}, {'family': 'Manga'}]
+                result[field] = {'records': records} if field == 'series_proof' else records
+
+                resolved = with_telegram_family(state['assets'][KEY], state['origins'], KEY)
+                self.assertEqual(resolved['work']['family'], 'Unknown family')
 
     def test_metadata_keeps_the_family_unknown_with_adult_evidence_or_conflict(self):
         source = receipt('N_art_Mangas', 2203574051, 24)
