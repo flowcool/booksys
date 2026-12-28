@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   preflight:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       revision: ${{ steps.release.outputs.revision }}
@@ -39,7 +39,7 @@ jobs:
           PY
   images:
     needs: preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:
       contents: read
@@ -137,7 +137,7 @@ jobs:
 
   tags:
     needs: [preflight, images]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -181,7 +181,7 @@ jobs:
 
   notes:
     needs: [preflight, tags]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: write

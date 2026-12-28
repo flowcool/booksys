@@ -1,0 +1,4 @@
+# GitHub supports this hosted image. The pinned actionlint label table predates it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
