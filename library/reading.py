@@ -217,6 +217,7 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
 def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: dict[str, Record], *,
                      operation: str = '', require_selection: bool = False,
                      allow_integrals: bool = False, allow_catalogue_one_shots: bool = False,
+                     allow_scan_review: bool = False,
                      locations: dict[str, tuple[str, str]] | None = None,
                      legacy_keys: dict[str, str] | None = None) -> Candidate | Record:
     prior = reservation(records, asset_id)
@@ -240,7 +241,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     selection = asset.get('reader_selection') or {}
     if operation and admission.get('operation') != operation:
         raise LibraryError('Reading admission changed after discovery')
-    if require_selection and selection.get('review'):
+    review = selection.get('review')
+    if require_selection and review and not (allow_scan_review and review == 'pages_differ'):
         raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
     status = 'periodical' if book.family == 'Periodical' else 'classified'
     if admission.get('status') != status or selection.get('duplicate_of'):

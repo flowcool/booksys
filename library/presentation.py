@@ -45,6 +45,8 @@ def reader_publication(asset: dict[str, Any]) -> tuple[str, str]:
                    'holding': 'À identifier'}.get(admission.get('status'), 'pending')
     if selection.get('duplicate_of'):
         return 'duplicate', 'Pages identiques. Copie de référence : ' + selection['duplicate_of']
+    if selection.get('retained_for'):
+        return 'retained', 'Autre scan conservé. Copie publiée : ' + selection['retained_for']
     review = {'work_unconfirmed': 'Identité commune à confirmer.',
               'distinct_edition': 'Édition à conserver séparément.',
               'pages_unavailable': 'Comparaison des pages indisponible.',

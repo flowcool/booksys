@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING, Any
+from zipfile import ZipFile
 
+from library.primitives import LibraryError
+from library.reader_inputs import FileIdentity, fingerprint, verify_source_identity
 from library.work_identity import IDENTITY_FIELDS, accepted_work, creator_names, informative, normalized
 
 if TYPE_CHECKING:
@@ -60,6 +65,10 @@ def keeps_edition(incoming: dict[str, Any], default: dict[str, Any]) -> bool:
     return incoming['edition'] is None or incoming['edition'] == default['edition']
 
 
+def same_scan_work(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return work_comparison(left, right)[1] and (keeps_edition(left, right) or keeps_edition(right, left))
+
+
 def work_leads(work: dict[str, Any]) -> set[tuple[str, ...]]:
     if not work:
         return set()
@@ -87,6 +96,21 @@ def output_pages(asset: str, record: dict[str, Any]) -> tuple[str, ...]:
             return ()
         digests.append(page['sha256'])
     return tuple(digests)
+
+
+def scan_resolution(path: Path, checksum: str, retained: FileIdentity | None, names: list[str]) -> float:
+    """Return the median pixel area of the verified CBZ pages."""
+    from PIL import Image
+
+    before = verify_source_identity(path, checksum, retained)
+    pixels = []
+    with ZipFile(path) as archive:
+        for name in names:
+            with archive.open(name) as page, Image.open(page) as image:
+                pixels.append(image.width * image.height)
+    if fingerprint(path) != before:
+        raise LibraryError('Scan changed during comparison')
+    return median(pixels)
 
 
 def copies_signature(asset: dict[str, Any]) -> str | None:
