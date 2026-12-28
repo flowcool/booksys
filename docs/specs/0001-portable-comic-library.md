@@ -93,9 +93,9 @@ admission stays in the catalogue history.
 
 ## Bundle limits
 
-Bundle source sets and total expanded contents each have a 10 GB ceiling
-(10,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
+Bundle source sets and total expanded contents each have a 20 GB ceiling
+(20,000,000,000 bytes). Keep 1 GiB per child, 64 complete comics, 64 volumes
 and 256 entries, plus the existing CPU, memory, time and integrity checks.
-Policy comic-bundle-3 permits ordinary reinspection after earlier policy
-rejection. Retained comic-bundle-2 manifests remain readable under strict
-manifest and provenance verification. No schema conversion is required.
+Policy comic-bundle-4 permits ordinary reinspection after earlier size
+rejections. Retained comic-bundle-2 and comic-bundle-3 manifests remain
+readable with the existing integrity and provenance checks.
