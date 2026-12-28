@@ -1015,9 +1015,12 @@ class ContinuousReadingTests(unittest.TestCase):
         from test_library_publish import setup_library
         from test_library_readers import image_bytes
 
-        for case in ('separate published runs', 'separate private runs', 'excluded peer',
-                     'unknown family', 'adult conflict'):
-            with self.subTest(case=case), TemporaryDirectory() as folder:
+        cases = [('separate published runs', 0), ('separate private runs', 0),
+                 ('cross-family unknown year', 0), ('relocated run', 0)]
+        cases += [(reason, index) for reason in ('excluded peer', 'unknown family', 'adult conflict')
+                  for index in (0, 1)]
+        for case, index in cases:
+            with self.subTest(case=case, index=index), TemporaryDirectory() as folder:
                 base = Path(folder)
                 catalog, reception, _, first = setup_library(base, self)
                 public = base / 'reading'
@@ -1043,6 +1046,35 @@ class ContinuousReadingTests(unittest.TestCase):
                 catalog.save(state, expected=state['revision'])
                 admission = AdmissionPublisher(catalog, reception, library, isolated=True)
 
+                if case == 'relocated run':
+                    from library.reading import describe_asset
+
+                    admission.publish_asset(first)
+                    self.assertEqual(service.step(), 'done')
+                    old_key, = publisher.records()
+                    with patch('library.reading.qualified_names', return_value={first: {'year': 1990}}):
+                        old_book = describe_asset(catalog, first, catalog.get('assets', first),
+                                                  allow_integrals=True)
+                    with patch.object(publisher, 'locations', return_value={
+                            old_key: (publisher.records()[old_key]['target'], old_book.issue_key)}), \
+                            patch('library.reading.qualified_names', return_value={second: {'year': 2016}}):
+                        admission.publish_asset(second)
+                        self.assertEqual(service.step(), 'done')
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
+                    continue
+
+                if case == 'cross-family unknown year':
+                    with patch('library.reading.qualified_names', return_value={first: {'year': 1990}}):
+                        state = catalog.working_set('admit', {'assets': [second]})
+                        state['assets'][second]['work_result']['work']['family'] = 'BD'
+                        catalog.save(state, expected=state['revision'])
+                        admission.publish_asset(first)
+                        self.assertEqual(service.step(), 'done')
+                        admission.publish_asset(second)
+                        self.assertEqual(service.step(), 'done')
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first})
+                    continue
+
                 if case.startswith('separate'):
                     proofs = {first: {'year': 1990}, second: {'year': 2016}}
                     with patch('library.reading.qualified_names', return_value=proofs):
@@ -1063,17 +1095,12 @@ class ContinuousReadingTests(unittest.TestCase):
 
                 for key in (first, second):
                     admission.publish_asset(key)
-                state = catalog.working_set('admit', {'assets': [second]})
-                # A fresh admission can clear the historical scan review.
-                state['assets'][second].pop('reader_selection', None)
-                catalog.save(state, expected=state['revision'])
-
-                if case == 'excluded peer':
-                    self.assertEqual(service.step(), 'blocked')
-                    self.assertEqual(service.step(), 'blocked')
-                    self.assertFalse(publisher.records())
-                state = catalog.working_set('admit', {'assets': [second]})
-                peer = state['assets'][second]
+                self.assertEqual(service.step(), 'blocked')
+                self.assertEqual(service.step(), 'blocked')
+                self.assertFalse(publisher.records())
+                changed, expected = (first, second) if index == 0 else (second, first)
+                state = catalog.working_set('admit', {'assets': [changed]})
+                peer = state['assets'][changed]
                 if case == 'excluded peer':
                     peer['disposition'] = 'exclude'
                 elif case == 'unknown family':
@@ -1083,7 +1110,7 @@ class ContinuousReadingTests(unittest.TestCase):
                 catalog.save(state, expected=state['revision'])
                 for _ in range(3):
                     service.step()
-                self.assertEqual({row['asset'] for row in publisher.records().values()}, {first})
+                self.assertEqual({row['asset'] for row in publisher.records().values()}, {expected})
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone

@@ -510,48 +510,58 @@ class ReadingContinuous:
         review = (asset.get('reader_selection') or {}).get('review') == 'pages_differ'
         work = identity(asset)
         scans = [(book, asset)]
-        matching_peers = distinct_issues = 0
+        unresolved_peer = False
         # A revised admission may have lost its previous review. Compare current works.
         if work:
             for peer, summary in self.store.classified_works():
                 other = identity(summary)
                 if peer == book.asset or not same_scan_work(work, other):
                     continue
-                matching_peers += 1
                 published = next(((key, record) for key, record in records.items() if record['asset'] == peer), None)
                 if published is not None:
                     key, prior = published
                     _, alias = locations.get(key, (prior['target'], ''))
                     equivalent = [replace(book, family=family) for family in COMIC_FAMILIES]
-                    if any(variant.issue_key == (alias or key) for variant in equivalent):
+                    effective = alias or key
+                    if any(named_reservation({key: prior}, variant,
+                                             {key: locations[key]} if key in locations else {},
+                                             {key: legacy_keys[key]} if key in legacy_keys else {}) is not None
+                           for variant in equivalent):
                         return prior
-                    # A different qualified issue is not a scan of this issue.
-                    if (book.issue_key != book.legacy_issue_key
-                            and any(variant.legacy_issue_key == legacy_keys.get(key) for variant in equivalent)):
-                        distinct_issues += 1
+                    # A legacy receipt can only be distinguished when its relocation or
+                    # qualified name identifies the old run independently.
+                    distinct = any(variant.issue_key != variant.legacy_issue_key
+                                   and (key == variant.legacy_issue_key or
+                                        legacy_keys.get(key) == variant.legacy_issue_key)
+                                   and effective != variant.legacy_issue_key
+                                   for variant in equivalent)
+                    unresolved_peer |= not distinct
                     continue
                 candidate_asset = self.store.get('assets', peer, media=False) or {}
                 peer_operation = candidate_asset.get('admission', {}).get('operation')
                 if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
+                    unresolved_peer = True
                     continue
                 try:
                     other_book = select_candidate(self.catalog, self.library, peer, {}, operation=peer_operation,
                                                   require_selection=True, allow_scan_review=True,
                                                   allow_catalogue_one_shots=True)
-                except (ReadingSelectionPending, ScreenedPublication, WorkHeld, WorkRefused,
-                        ReadingFamilyUnconfirmed, ReadingAdultConflict):
+                except (ScreenedPublication, WorkRefused, ReadingFamilyUnconfirmed, ReadingAdultConflict):
+                    continue
+                except (ReadingSelectionPending, WorkHeld):
+                    unresolved_peer = True
                     continue
                 if isinstance(other_book, Candidate):
                     comparable = replace(other_book, family=book.family)
                     if comparable.issue_key == book.issue_key:
                         scans.append((other_book, candidate_asset))
-                    elif (comparable.legacy_issue_key == book.legacy_issue_key
-                          and comparable.naming().year and book.naming().year
-                          and comparable.naming().year != book.naming().year):
-                        distinct_issues += 1
+                    elif not (comparable.legacy_issue_key == book.legacy_issue_key
+                              and comparable.naming().year and book.naming().year
+                              and comparable.naming().year != book.naming().year):
+                        unresolved_peer = True
         if len(scans) == 1:
-            # Release an old scan review only if every matching peer has proof of a different issue.
-            if review and (not matching_peers or distinct_issues != matching_peers):
+            # Reconsider the stale review against current, eligible admissions.
+            if review and unresolved_peer:
                 raise WorkHeld(UNRESOLVED_ALTERNATE_COPY, hold=SCAN_WAIT)
             return None
         page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
