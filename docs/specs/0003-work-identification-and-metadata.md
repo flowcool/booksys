@@ -208,8 +208,21 @@ The running implementation is not evidence that this accepted change is delivere
     ISBN and no stored Bedetheque album reference due immediately.
 20. Series origin (Florent, 2026-12-05). If an accepted Bedetheque album has no family assertion,
     read `Origine de la série` on its linked series page. Map Franco-Belge to BD, Manga to Manga,
-    and Comics to Comics. Leave the family unknown for Autre or a missing value.
+    and Comics to Comics. Autre and a missing value give no catalogue family.
     Record the series URL as the source. Keep the accepted identity when adding the family later.
+    Use the accepted catalogue family first. If it is unknown, use a qualified
+    Telegram channel. Otherwise leave the family unknown.
+    For Telegram, require every linked origin to be a validated standalone
+    receipt bound to this asset. All receipts must give the same family. Map
+    `BD_FrBe` and `N_art_BD_FRBE` to BD, `N_art_Comics` to Comics, and
+    `BD_Mangas` and `N_art_Mangas` to Manga. Keep `N_art_BD_FR` unqualified.
+    Infer Comics only after album identification. Leave the family unknown
+    when catalogue candidates for a series-only decision disagree on family
+    or contradict the proposed channel family.
+    Keep the family unknown when there is known adult evidence or an identity,
+    family or adult conflict. Retain the receipt identifiers and channels as
+    family provenance. Recheck held files through normal discovery. Apply the
+    same rule to later arrivals and origin changes.
 21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved,
     ask the selected provider for one hint from up to three labels. Store the
     hint, provider, model, input digest and usage. Use `label-hint-mistral-v1`

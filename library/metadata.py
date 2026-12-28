@@ -428,15 +428,26 @@ def _search_bookys_heading(state: dict[str, Any], asset_id: str, client: BDneXCl
 
 
 def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
-           references: list[tuple[str, str]], *, reception: Path | None = None) -> dict[str, Any]:
+           references: list[tuple[str, str]], *, reception: Path | None = None,
+           family_only: bool = False) -> dict[str, Any]:
     from library import content_screen
+    from library.telegram_family import with_telegram_family, without_telegram_family
 
     state = store.result_set('identify', {'assets': [asset_id]}, media=False)
     if content_screen.apply(state, asset_id):
         return state
-    before = dict(state['assets'][asset_id])
+    asset = state['assets'][asset_id]
+    before = dict(asset)
     try:
-        _enrich_asset(store, state, asset_id, providers, references, reception=reception)
+        if not family_only:
+            recorded = asset.get('work_result') or {}
+            result = without_telegram_family(recorded)
+            if result is not recorded:
+                asset['work_result'] = result
+            _enrich_asset(store, state, asset_id, providers, references, reception=reception)
+        updated = with_telegram_family(asset, state['origins'], asset_id)
+        if updated != (asset.get('work_result') or {}):
+            asset['work_result'] = updated
     except content_screen.ScreenedContent:
         # Keep the retained record. Do not retain the text that triggered the decision.
         if isinstance(state, WorkingState):
