@@ -377,7 +377,7 @@ class AdmissionRecovery(Publisher):
         previous = op.get('previous')
         recover_stale = (op['phase'] == 'published' and bool(op.get('conflict'))
                          and (status == 'classified' or (status == 'periodical' and bool(previous))
-                              or (status == 'holding' and 'previous' in op and previous is None)))
+                              or (status == 'holding' and 'previous' in op)))
         if target.exists():
             self.commit(op, recover_stale=recover_stale, verified_cbz=verified_cbz)
         elif recover_stale:

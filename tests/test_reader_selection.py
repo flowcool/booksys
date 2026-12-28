@@ -276,6 +276,37 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(publisher.recovery / (stranded['id'] + '-unadmitted')), stranded['manifest'])
         self.assertEqual(manifest(publisher.recovery / fresh['id']), previous['manifest'])
 
+    def test_stale_holding_replacement_restores_classified_copy_before_retry(self):
+        store, reception, key, publisher = self.copies()
+        self.identify(store, key, {'title': 'Original work'})
+        self.assertEqual(publisher.publish_asset(key)['status'], 'classified')
+        previous = store.get('assets', key)['admission']
+
+        state = store.working_set('admit', {'assets': [key]})
+        state['assets'][key]['work_result'] = {'status': 'review', 'work': {}}
+        store.save(state, expected=state['revision'])
+        with patch.object(store, 'prepare', side_effect=RuntimeError('catalogue write interrupted')):
+            with self.assertRaisesRegex(RuntimeError, 'catalogue write interrupted'):
+                publisher.publish_asset(key)
+        stranded, = [op for op in publisher.operations.for_asset(key, publisher.operation_applies)
+                     if op['phase'] == 'published']
+        self.assertEqual(stranded['status'], 'holding')
+        self.assertEqual(stranded['previous'], previous)
+        self.assertFalse((publisher.root / previous['target']).exists())
+        self.assertEqual(manifest(publisher.recovery / stranded['id']), previous['manifest'])
+
+        self.identify(store, key, {'title': 'Current work'})
+        worker = AdmissionPublisher(store, reception, publisher.root, isolated=True, local_recovery=True)
+        worker.reconcile(asset=key)
+        self.assert_published_rollback(publisher, previous, stranded)
+
+        fresh = worker.publish_asset(key)
+        self.assertEqual(fresh['phase'], 'committed')
+        self.assertNotEqual(fresh['id'], stranded['id'])
+        self.assertEqual(store.get('assets', key)['admission']['operation'], fresh['id'])
+        self.assertEqual(manifest(publisher.root / fresh['target']), fresh['manifest'])
+        self.assertEqual(manifest(publisher.recovery / fresh['id']), previous['manifest'])
+
     def test_published_rollback_restores_previous_holding_copy(self):
         store, _, key, publisher = self.copies()
         previous, stranded = self.strand_after_previous_move(publisher, key)
