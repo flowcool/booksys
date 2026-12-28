@@ -11,7 +11,7 @@ dependencies = [
     "pikepdf==10.18.4",
     "pillow==13.0.0",
     "psycopg[c]==3.3.8",
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.5",
     "rarfile==4.5",
     "supervisor==4.3.0",
     "zxing-cpp==3.0.0",
