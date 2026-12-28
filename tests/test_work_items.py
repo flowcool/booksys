@@ -65,6 +65,21 @@ class WorkItemsTests(unittest.TestCase):
         self.assertIsNotNone(recovered_copy)
         self.assertEqual(recovered_copy.attempts, 2)
 
+    def test_finished_batch_members_run_before_new_evidence(self) -> None:
+        work = self.make()
+        work.add('evidence', 'new', input_rev='r', method='m', source='new', now=T0)
+        work.add('evidence', 'member', input_rev='r', method='m', source='backfill', now=T0 + timedelta(seconds=1))
+        with work._tx() as db:
+            db.execute("UPDATE work_items SET state='waiting', last_error='batch_pending Waiting' WHERE item='member'")
+        later = T0 + timedelta(minutes=1)
+        first = work.claim('evidence', 'A', now=later, batch_phase='finished', batch_members=['member'])
+        assert first is not None
+        self.assertEqual(first.item, 'member')
+        # Outside a finished batch, new work keeps its priority.
+        second = work.claim('evidence', 'A', now=later, batch_phase='collecting', batch_members=[])
+        assert second is not None
+        self.assertEqual(second.item, 'new')
+
     def test_oldest_first_and_wait_keeps_age(self) -> None:
         work = self.make()
         for index, name in enumerate(('c', 'a', 'b')):

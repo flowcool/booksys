@@ -234,6 +234,9 @@ class WorkItems:
         expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
                     f" OR ({expired})")
+        if stage == 'evidence' and batch_phase == 'finished':
+            # Drain the saved results first. New work cannot join a finished batch and would defer at once, forever.
+            priority = 'CASE WHEN item=ANY(%(members)s) THEN 0 ELSE 1 END, ' + priority
         if stage == 'evidence' and batch_phase:
             # Held backfill stays unclaimed. A saved result is fresh proof for a terminal member.
             if batch_phase == 'finished':
