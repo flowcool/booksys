@@ -15,12 +15,13 @@ from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.postgres import DeadlineConnection
 from library.primitives import LibraryError, LibraryLockBusy
+from library.reader_selection import identity, output_pages, scan_resolution, work_comparison
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
                              Candidate, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
-                             configured, reservation, reservation_status,
+                             configured, named_reservation, reservation, reservation_status,
                              select_candidate)
 from library.reading_journal import JournalCache
 from library.reading_relocation import ReadingRelocation
@@ -28,12 +29,13 @@ from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
 from library.work_actor import WorkActor
-from library.work_items import Item, WorkHeld, WorkItems, WorkWait
+from library.work_items import Item, WorkHeld, WorkItems, WorkRefused, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
 PREVIOUS_METHOD = 'reading-copy-v4'
 SELECTION_WAIT = 'reading_alternate_copy_selection'
+SCAN_WAIT = 'reading_scan_choice'
 FAMILY_WAIT = 'reading_family_unconfirmed'
 METADATA_WAIT = 'reading_metadata_pending'
 OUTSIDE_CUTOFF = 'Admission precedes the continuous reading cutoff'
@@ -268,7 +270,7 @@ class ReadingContinuous:
                         UNION
                         (SELECT item AS asset FROM work_items
                          WHERE %(full)s AND stage='reading' AND item > %(after)s
-                           AND ((state='blocked' AND wait_reason=%(selection_wait)s)
+                           AND ((state='blocked' AND wait_reason IN (%(selection_wait)s, %(scan_wait)s))
                                 OR (state='failed' AND last_error LIKE %(selection_error)s))
                          ORDER BY item LIMIT %(page)s)
                     ) AS pending ORDER BY asset LIMIT %(page)s
@@ -297,7 +299,7 @@ class ReadingContinuous:
                                           AND w.last_error NOT LIKE %(family_error)s
                                           AND NOT (one_shot.unnumbered AND w.last_error LIKE ANY(%(one_shot_errors)s))))
                              OR (hold.reason<>'' AND w.state IN ('ready','waiting'))
-                             OR (w.state='blocked' AND w.wait_reason='conflict_wait')
+                             OR (w.state='blocked' AND w.wait_reason IN ('conflict_wait', %(scan_wait)s))
                              OR (w.state='blocked' AND w.wait_reason='identity_unknown'
                                  AND i.asset=ANY(%(priority)s::text[]))
                              OR (w.state='blocked' AND w.wait_reason IN (%(family_wait)s, %(metadata_wait)s, %(selection_wait)s)
@@ -335,14 +337,16 @@ class ReadingContinuous:
                                           THEN metadata.overrides->>'family'
                                           ELSE metadata.result #>> '{work,family}' END)=ANY(%(families)s), FALSE),
                     FALSE) AS missing) family
+                CROSS JOIN LATERAL (SELECT CASE WHEN p.asset IS NOT NULL AND scope.historical THEN ':backfill' ELSE '' END
+                    || CASE WHEN metadata.result #>> '{one_shot_proof,method}' = %(proof)s
+                            THEN ':one-shot' ELSE '' END
+                    || CASE WHEN metadata.selection_review='pages_differ' THEN ':scan-choice' ELSE '' END AS suffix) policy
                 CROSS JOIN LATERAL (SELECT CASE WHEN metadata.selection_review NOT IN ('', 'false')
                     AND (w.wait_reason=%(selection_wait)s OR w.last_error LIKE %(selection_error)s)
+                    AND (metadata.selection_review<>'pages_differ' OR w.method=(%(method)s || policy.suffix))
                     THEN %(selection_wait)s
                     WHEN m.item IS NOT NULL THEN %(metadata_wait)s
                     WHEN family.missing THEN %(family_wait)s ELSE '' END AS reason) hold
-                CROSS JOIN LATERAL (SELECT CASE WHEN p.asset IS NOT NULL AND scope.historical THEN ':backfill' ELSE '' END
-                    || CASE WHEN metadata.result #>> '{one_shot_proof,method}' = %(proof)s
-                            THEN ':one-shot' ELSE '' END AS suffix) policy
                 CROSS JOIN LATERAL (SELECT CASE WHEN %(backfill)s AND scope.historical AND w.state='done'
                     THEN (SELECT e.detail LIKE %(cutoff_detail)s
                                  OR (w.method LIKE ANY(%(legacy_methods)s) AND e.detail LIKE %(legacy_detail)s)
@@ -358,6 +362,7 @@ class ReadingContinuous:
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
                       'one_shot_errors': ['%' + error for error in (UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES)],
                       'selection_error': '%' + UNRESOLVED_ALTERNATE_COPY, 'selection_wait': SELECTION_WAIT,
+                      'scan_wait': SCAN_WAIT,
                       'family_method': 'reading-copy-v3:' + self.cutoff.isoformat(),
                       'previous_method': PREVIOUS_METHOD + ':' + self.cutoff.isoformat(),
                       'family_wait': FAMILY_WAIT, 'metadata_wait': METADATA_WAIT, 'statuses': list(COMIC_STATUSES),
@@ -368,8 +373,8 @@ class ReadingContinuous:
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
             for asset, _, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
-                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
-                    rechecks.append((asset, operation, method, revision, prior_method, state_at))
+                if operation and state == 'blocked' and wait_reason in ('conflict_wait', SCAN_WAIT) and not reason:
+                    rechecks.append((asset, operation, method, revision, prior_method, state_at, wait_reason))
                     continue
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
                 if operation and (not reserved or state in ('ready', 'waiting')
@@ -378,24 +383,26 @@ class ReadingContinuous:
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
 
         # Page, recent admissions and priority inputs each contribute at most PAGE rows.
-        cleared = [row for row in rechecks if self.target_available(row[0], row[1], records)]
+        cleared = [row for row in rechecks if self.target_available(
+            row[0], row[1], records, published_only=row[-1] == SCAN_WAIT)]
         if cleared:
             with self.store._database.connection(write=True) as db:
-                for asset, operation, method, revision, prior_method, state_at in cleared:
+                for asset, operation, method, revision, prior_method, state_at, wait_reason in cleared:
                     current = db.execute("""
                         SELECT 1 FROM work_items
-                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason='conflict_wait'
+                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason=%s
                           AND input_rev=%s AND method=%s AND state_at=%s
                           AND EXISTS (SELECT 1 FROM asset_admission WHERE asset=%s AND operation=%s)
                         FOR UPDATE
-                        """, (asset, revision, prior_method, state_at, asset, operation)).fetchone()
+                        """, (asset, wait_reason, revision, prior_method, state_at, asset, operation)).fetchone()
                     if current is not None:
                         self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now)
         if full:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
 
-    def target_available(self, asset: str, operation: str, records: dict[str, Record]) -> bool:
+    def target_available(self, asset: str, operation: str, records: dict[str, Record], *,
+                         published_only: bool = False) -> bool:
         """Check a held destination without claiming work or changing a file."""
         try:
             locations = self.publisher.locations(records, cache=self.journal_cache)
@@ -404,7 +411,9 @@ class ReadingContinuous:
                                     operation=operation, require_selection=True, allow_integrals=True,
                                     allow_catalogue_one_shots=True, locations=locations, legacy_keys=legacy_keys)
             if not isinstance(book, Candidate):
-                return True
+                return not published_only or not book['pending']
+            if published_only:
+                return False
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
             ReadingRelocation(self.publisher).collision(target)
             return not (target.exists() or target.is_symlink())
@@ -420,7 +429,8 @@ class ReadingContinuous:
 
     def claim(self, now: datetime) -> Item | None:
         scopes = ('', ':backfill') if self.backfill else ('',)
-        methods = tuple(self.method + scope + proof for scope in scopes for proof in ('', ':one-shot'))
+        methods = tuple(self.method + scope + proof + choice for scope in scopes
+                        for proof in ('', ':one-shot') for choice in ('', ':scan-choice'))
         previous = tuple(f'reading-copy-v{version}:{self.cutoff.isoformat()}' for version in (1, 2))
         # Older queued items pass discovery. Only expired claims bypass it.
         previous += tuple(f'{version}:{self.cutoff.isoformat()}{scope}{proof}'
@@ -446,6 +456,64 @@ class ReadingContinuous:
     def publication_gate(self, now: datetime) -> str:
         return self.publication_view(now)[0]
 
+    def reading_scope(self, asset: str, operation: str) -> tuple[bool, bool] | None:
+        with self.store._database.connection() as db:
+            return db.execute("""
+                SELECT %s OR coalesce(o.committed_at >= %s, FALSE), EXISTS (
+                    SELECT 1 FROM origins src
+                    WHERE src.asset_id=p.asset AND src.availability='validated'
+                        AND (NOT starts_with(src.source_ref, 'external:')
+                             OR src.payload::json #> '{record,telegram}' IS NOT NULL)
+                )
+                FROM asset_admission p
+                JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+                WHERE p.asset=%s AND o.id=%s AND o.phase='committed'
+                """, (self.backfill, self.cutoff, asset, operation)).fetchone()
+
+    def check_scan_choice(self, book: Candidate, operation: str) -> None:
+        if book.family == 'Periodical' or book.integral:
+            return
+        asset = self.store.get('assets', book.asset, media=False) or {}
+        admission = asset.get('admission', {})
+        if admission.get('operation') != operation:
+            raise LibraryError('Reading admission changed after discovery')
+        review = asset.get('reader_selection', {}).get('review') == 'pages_differ'
+        work = identity(asset)
+        scans = [(book, asset)]
+        if work:
+            for peer, summary in self.store.classified_works(scan_reviews_only=not review):
+                other = identity(summary)
+                if peer == book.asset or not work_comparison(work, other)[1]:
+                    continue
+                if work['edition'] and other['edition'] and work['edition'] != other['edition']:
+                    continue
+                candidate_asset = self.store.get('assets', peer, media=False) or {}
+                peer_operation = candidate_asset.get('admission', {}).get('operation')
+                if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
+                    continue
+                try:
+                    other_book = select_candidate(self.catalog, self.library, peer, {}, operation=peer_operation,
+                                                  require_selection=True, allow_scan_review=True,
+                                                  allow_catalogue_one_shots=True)
+                except (ReadingSelectionPending, ScreenedPublication, WorkHeld, WorkRefused):
+                    continue
+                if isinstance(other_book, Candidate) and other_book.issue_key == book.issue_key:
+                    scans.append((other_book, candidate_asset))
+        if len(scans) == 1:
+            if review:
+                raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
+            return
+        page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
+        if len(page_counts) != 1 or 0 in page_counts:
+            raise WorkHeld('Reading scans have different or unverified page counts', hold=SCAN_WAIT)
+        ranked = []
+        for scan, record in scans:
+            pages = record['admission']['transformation']['page_manifest']
+            resolution = scan_resolution(scan.source, scan.sha256, scan.source_identity, [p['name'] for p in pages])
+            ranked.append((resolution, record['size'], scan.asset))
+        if max(ranked)[-1] != book.asset:
+            raise WorkHeld('Waiting for the selected scan to be published', hold=SCAN_WAIT)
+
     def publish(self, task: Task, now: datetime) -> StepResult:
         try:
             records = self.publisher.records(cache=self.journal_cache)
@@ -453,18 +521,7 @@ class ReadingContinuous:
             prior = reservation(records, task.entity)
             if prior is not None:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
-            with self.store._database.connection() as db:
-                row = db.execute("""
-                    SELECT %s OR coalesce(o.committed_at >= %s, FALSE), EXISTS (
-                        SELECT 1 FROM origins src
-                        WHERE src.asset_id=p.asset AND src.availability='validated'
-                            AND (NOT starts_with(src.source_ref, 'external:')
-                                 OR src.payload::json #> '{record,telegram}' IS NOT NULL)
-                    )
-                    FROM asset_admission p
-                    JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-                    WHERE p.asset=%s AND o.id=%s AND o.phase='committed'
-                    """, (self.backfill, self.cutoff, task.entity, task.input_revision)).fetchone()
+            row = self.reading_scope(task.entity, task.input_revision)
             if row is None:
                 # The next discovery page will queue the newer committed admission.
                 return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
@@ -474,10 +531,33 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
-                                        allow_integrals=True, allow_catalogue_one_shots=True, locations=locations,
+                                        allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
+                                        locations=locations,
                                         legacy_keys=self.publisher.legacy_keys(records, cache=self.journal_cache))
-            status = (self.publisher.publish(selected, None) if isinstance(selected, Candidate)
-                      else reservation_status(selected))
+            if isinstance(selected, Candidate):
+                self.check_scan_choice(selected, task.input_revision)
+                status = self.publisher.publish(selected, None)
+                if status != 'already_published':
+                    return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
+                records = self.publisher.records(cache=self.journal_cache)
+                receipt = named_reservation(records, selected, self.publisher.locations(records, cache=self.journal_cache),
+                                            self.publisher.legacy_keys(records, cache=self.journal_cache))
+                if receipt is None:
+                    raise LibraryError('Published reading reservation disappeared')
+            else:
+                receipt = selected
+            if not receipt['pending'] and receipt['asset'] != task.entity:
+                state = self.catalog.result_set('publish', {'assets': [task.entity]}, media=False)
+                asset = state['assets'][task.entity]
+                admission = asset.get('admission', {})
+                if admission.get('operation') != task.input_revision:
+                    raise LibraryError('Reading admission changed after discovery')
+                if admission['status'] == 'classified':
+                    asset['reader_selection'] = {**(asset.get('reader_selection') or {}),
+                                                 'signature': admission['signature'], 'retained_for': receipt['asset']}
+                    return StepResult('done', prepared=self.catalog.prepare(state),
+                                      diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
+            status = reservation_status(receipt)
         except ScreenedPublication as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:

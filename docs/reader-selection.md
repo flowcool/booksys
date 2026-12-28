@@ -17,8 +17,16 @@ name as their title.
 
 ## Recheck older holds
 
-A hold stays with its copy until the copy changes. After a change of the
-comparison rule, list the unconfirmed-work holds that no longer have a review
+The continuous reading worker revisits older holds for different page bytes.
+If the issue already has a published copy, the worker keeps that file. The
+catalogue report identifies it alongside the retained alternate. Both originals
+stay in place. If neither copy is published, differing or unverified page counts
+keep the hold. For equal page counts, the worker compares the median pixel area
+of the verified CBZ pages. The original file size breaks a tie in pixel area.
+When both values match, the asset ID gives a stable choice. Only one scan goes
+to the reading library. The other scan keeps its private admission.
+
+For unconfirmed-work holds, list the copies that no longer have a review
 lead. Stop discovery and copies before you add `--apply`. Discovery then
 publishes the released copies. The command moves no file. It skips an asset
 with an unfinished copy; run it again after that copy completes.
