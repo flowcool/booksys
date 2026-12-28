@@ -1,8 +1,18 @@
 name: Publish private images
 
+run-name: Release ${{ inputs.tag }} at ${{ inputs.revision }}
+
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable version tag (vX.Y.Z)
+        required: true
+        type: string
+      revision:
+        description: Exact protected main commit
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,9 +35,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: release
-        name: Require the exact published release on protected main
+        name: Require the approved version and exact main revision
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REVISION: ${{ inputs.revision }}
         run: |
           bash ops/release_preflight.sh "$RUNNER_TEMP/preflight"
           python3 - "$RUNNER_TEMP/preflight/release.json" >> "$GITHUB_OUTPUT" <<'PY'
@@ -165,6 +177,8 @@ jobs:
       - name: Recheck the approved tag and log in to GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_REVISION: ${{ needs.preflight.outputs.revision }}
           REGISTRY_USER: ${{ github.actor }}
         run: |
           bash ops/release_preflight.sh "$RUNNER_TEMP/preflight"
@@ -190,18 +204,24 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.revision }}
           persist-credentials: false
-      - name: Record the three verified private image digests
+      - name: Create the stable release after the verified tags exist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          REVISION: ${{ needs.preflight.outputs.revision }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_REVISION: ${{ needs.preflight.outputs.revision }}
           WORKER_DIGEST: ${{ needs.tags.outputs.worker }}
           LIBRARY_DIGEST: ${{ needs.tags.outputs.library }}
           BYPARR_DIGEST: ${{ needs.tags.outputs.byparr }}
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes-before.md"
+          bash ops/release_preflight.sh "$RUNNER_TEMP/preflight"
           python3 ops/release_images.py notes "$VERSION" "$WORKER_DIGEST" "$LIBRARY_DIGEST" "$BYPARR_DIGEST" \
-            < "$RUNNER_TEMP/notes-before.md" > "$RUNNER_TEMP/notes.md"
-          if ! cmp -s "$RUNNER_TEMP/notes-before.md" "$RUNNER_TEMP/notes.md"; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
-          fi
+            < /dev/null > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$REVISION" \
+            --generate-notes --notes-file "$RUNNER_TEMP/notes.md"
+          git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$REVISION" ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
+            --jq '[.isDraft,.isPrerelease,.tagName] | @tsv' | grep -Fx "$(printf 'false\tfalse\t%s' "$TAG")"

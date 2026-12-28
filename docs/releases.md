@@ -34,21 +34,25 @@ Skopeo. Export `REGISTRY_AUTH_FILE` to the path used by
 `skopeo login --authfile "$REGISTRY_AUTH_FILE" ghcr.io`. Run
 `bash ops/release.sh vX.Y.Z`. The script requires private package metadata,
 authenticated bootstrap access and an explicit anonymous denial before it
-creates the release. It watches the exact run and compares the version tags,
+dispatches qualification. It watches the exact run and compares the version tags,
 registry digests, visibility and image labels with the release notes and commit.
 
-A published GitHub release triggers the workflow. The workflow verifies that
-its numeric tag points to an ancestor of protected `main`. For each image,
+A manual dispatch supplies a numeric tag and the exact commit from protected
+`main`. The workflow rejects an existing Git tag or release. For each image,
 a parallel job builds one OCI archive and runs the native probes, vulnerability
 gate and secret scan. It verifies private bootstrap access, then pushes the
 tested archive by digest. The tags job checks all three digests, revision and
 version labels, and existing tags before any version tag write. It reads back
-each tag before the notes job records the digests. The manual
+each tag before the final job creates the stable GitHub release with the
+verified digests in its notes. The manual
 BDneX lab workflow accepts these notes or the source manifest from a historical
 public release.
 
 If a tag write fails, rerun the failed jobs to complete the set from the saved
 digests without rebuilding images or rewriting matching tags.
+If the GitHub release write has an uncertain result, check the exact tag and
+release before retrying. Do not start a new build for a version with saved
+qualified digests.
 
 ## Public release history
 
