@@ -20,7 +20,7 @@ from library.reader_selection import identity, output_pages, same_scan_work, sca
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, Record, ReadingFamilyUnconfirmed,
+                             Candidate, Record, ReadingAdultConflict, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate)
@@ -185,9 +185,11 @@ class ReadingContinuous:
             changed_admissions = changed_keys(self.admissions, admissions)
             self.pending.update(changed_admissions)
             reservations = changed_reservations(self.records, records)
-            classified = {key for key in changed_admissions if any(
+            # Exclusion or metadata can change peer eligibility without replacing an admission.
+            classified = {key for key in changed_admissions | changed if any(
                 entries.get(key, ('', '', ''))[1] == 'classified' for entries in (self.admissions, admissions))}
-            replaced = any(self.admissions.get(key, ('', '', ''))[1] == 'classified' for key in classified)
+            replaced = any(self.admissions.get(key, ('', '', ''))[1] == 'classified'
+                           for key in changed_admissions & classified)
             self.pending.update(self.scan_waiters(classified | reservations, replaced=replaced))
             self.pending.update(reservations)
             self.pending.update(changed)
@@ -497,7 +499,8 @@ class ReadingContinuous:
                 WHERE p.asset=%s AND o.id=%s AND o.phase='committed'
                 """, (self.backfill, self.cutoff, asset, operation)).fetchone()
 
-    def check_scan_choice(self, book: Candidate, operation: str, records: dict[str, Record]) -> Record | None:
+    def check_scan_choice(self, book: Candidate, operation: str, records: dict[str, Record],
+                          locations: dict[str, tuple[str, str]], legacy_keys: dict[str, str]) -> Record | None:
         if book.family == 'Periodical' or book.integral:
             return None
         asset = self.store.get('assets', book.asset, media=False) or {}
@@ -507,28 +510,62 @@ class ReadingContinuous:
         review = (asset.get('reader_selection') or {}).get('review') == 'pages_differ'
         work = identity(asset)
         scans = [(book, asset)]
+        unresolved_peer = False
+        matching_peer = False
         # A revised admission may have lost its previous review. Compare current works.
         if work:
-            for peer, summary in self.store.classified_works():
+            for peer, summary in self.store.classified_works(include_excluded=review):
                 other = identity(summary)
                 if peer == book.asset or not same_scan_work(work, other):
                     continue
-                if prior := reservation(records, peer):
-                    return prior
+                matching_peer = True
+                published = next(((key, record) for key, record in records.items() if record['asset'] == peer), None)
+                if published is not None:
+                    key, prior = published
+                    _, alias = locations.get(key, (prior['target'], ''))
+                    equivalent = [replace(book, family=family) for family in COMIC_FAMILIES]
+                    effective = alias or key
+                    if any(named_reservation({key: prior}, variant,
+                                             {key: locations[key]} if key in locations else {},
+                                             {key: legacy_keys[key]} if key in legacy_keys else {}) is not None
+                           for variant in equivalent):
+                        return prior
+                    # A legacy receipt can only be distinguished when its relocation or
+                    # qualified name identifies the old run independently.
+                    distinct = any(variant.issue_key != variant.legacy_issue_key
+                                   and (key == variant.legacy_issue_key or
+                                        legacy_keys.get(key) == variant.legacy_issue_key)
+                                   and effective != variant.legacy_issue_key
+                                   for variant in equivalent)
+                    unresolved_peer |= not distinct
+                    continue
                 candidate_asset = self.store.get('assets', peer, media=False) or {}
+                if candidate_asset.get('disposition') in ('exclude', 'defer'):
+                    continue
                 peer_operation = candidate_asset.get('admission', {}).get('operation')
                 if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
+                    unresolved_peer = True
                     continue
                 try:
                     other_book = select_candidate(self.catalog, self.library, peer, {}, operation=peer_operation,
                                                   require_selection=True, allow_scan_review=True,
                                                   allow_catalogue_one_shots=True)
-                except (ReadingSelectionPending, ScreenedPublication, WorkHeld, WorkRefused):
+                except (ScreenedPublication, WorkRefused, ReadingFamilyUnconfirmed, ReadingAdultConflict):
                     continue
-                if isinstance(other_book, Candidate) and replace(other_book, family=book.family).issue_key == book.issue_key:
-                    scans.append((other_book, candidate_asset))
+                except (ReadingSelectionPending, WorkHeld):
+                    unresolved_peer = True
+                    continue
+                if isinstance(other_book, Candidate):
+                    comparable = replace(other_book, family=book.family)
+                    if comparable.issue_key == book.issue_key:
+                        scans.append((other_book, candidate_asset))
+                    elif not (comparable.legacy_issue_key == book.legacy_issue_key
+                              and comparable.naming().year and book.naming().year
+                              and comparable.naming().year != book.naming().year):
+                        unresolved_peer = True
         if len(scans) == 1:
-            if review:
+            # Reconsider the stale review against current, eligible admissions.
+            if review and (not matching_peer or unresolved_peer):
                 raise WorkHeld(UNRESOLVED_ALTERNATE_COPY, hold=SCAN_WAIT)
             return None
         page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
@@ -558,13 +595,13 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
             if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
+            legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
-                                        locations=locations,
-                                        legacy_keys=self.publisher.legacy_keys(records, cache=self.journal_cache))
+                                        locations=locations, legacy_keys=legacy_keys)
             if isinstance(selected, Candidate):
-                receipt = self.check_scan_choice(selected, task.input_revision, records)
+                receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
                     status = self.publisher.publish(selected, None)
                     if status != 'already_published':

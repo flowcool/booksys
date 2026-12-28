@@ -1004,6 +1004,114 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual([event[2] for event in reversed(work.events('reading', first))],
                          ['ready', 'ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
 
+    def test_scan_choice_uses_the_current_issue_and_eligible_peers(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from zipfile import ZipFile
+
+        from library.admission import AdmissionPublisher
+        from library.intake import receive
+        from library.reading_continuous import ReadingContinuous
+        from test_library_publish import setup_library
+        from test_library_readers import image_bytes
+
+        cases = [('separate published runs', 0), ('separate private runs', 0),
+                 ('cross-family unknown year', 0), ('relocated run', 0)]
+        cases += [(reason, index) for reason in ('excluded peer', 'unknown family', 'adult conflict')
+                  for index in (0, 1)]
+        for case, index in cases:
+            with self.subTest(case=case, index=index), TemporaryDirectory() as folder:
+                base = Path(folder)
+                catalog, reception, _, first = setup_library(base, self)
+                public = base / 'reading'
+                public.mkdir(mode=0o755)
+                publisher = ReadingPublisher(public, catalog.directory, check_mount=lambda: None)
+                library = base / 'library'
+                service = ReadingContinuous(catalog, library, publisher, datetime.now(timezone.utc), backfill=True)
+                self.addCleanup(service.close)
+                source = 'https://www7.bookys-ebooks.com/bandes-dessinees/2-album'
+                other = reception / 'package/other.cbz'
+                with ZipFile(other, 'w') as archive:
+                    archive.writestr('001.png', image_bytes())
+                    archive.writestr('002.png', image_bytes())
+                state = receive(catalog, reception, {'items': {source: {'title': 'Shared title'}}},
+                                {'submissions': {source: {'status': 'queued', 'name': 'other', 'package_id': 2}}},
+                                [{'pid': 2, 'name': 'other', 'folder': 'package', 'links': [
+                                    {'fid': 2, 'name': other.name, 'status': 0, 'size': other.stat().st_size}]}],
+                                stable_seconds=.01)
+                second, = set(state['assets']) - {first}
+                for key in (first, second):
+                    state['assets'][key]['work_result'] = {'status': 'identified', 'work': {
+                        'family': 'Comics', 'series': 'Sample series', 'title': 'Shared title', 'number': 2}}
+                catalog.save(state, expected=state['revision'])
+                admission = AdmissionPublisher(catalog, reception, library, isolated=True)
+
+                if case == 'relocated run':
+                    from library.reading import describe_asset
+
+                    admission.publish_asset(first)
+                    self.assertEqual(service.step(), 'done')
+                    old_key, = publisher.records()
+                    with patch('library.reading.qualified_names', return_value={first: {'year': 1990}}):
+                        old_book = describe_asset(catalog, first, catalog.get('assets', first),
+                                                  allow_integrals=True)
+                    with patch.object(publisher, 'locations', return_value={
+                            old_key: (publisher.records()[old_key]['target'], old_book.issue_key)}), \
+                            patch('library.reading.qualified_names', return_value={second: {'year': 2016}}):
+                        admission.publish_asset(second)
+                        self.assertEqual(service.step(), 'done')
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
+                    continue
+
+                if case == 'cross-family unknown year':
+                    with patch('library.reading.qualified_names', return_value={first: {'year': 1990}}):
+                        state = catalog.working_set('admit', {'assets': [second]})
+                        state['assets'][second]['work_result']['work']['family'] = 'BD'
+                        catalog.save(state, expected=state['revision'])
+                        admission.publish_asset(first)
+                        self.assertEqual(service.step(), 'done')
+                        admission.publish_asset(second)
+                        self.assertEqual(service.step(), 'done')
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first})
+                    continue
+
+                if case.startswith('separate'):
+                    proofs = {first: {'year': 1990}, second: {'year': 2016}}
+                    with patch('library.reading.qualified_names', return_value=proofs):
+                        admission.publish_asset(first)
+                        if case == 'separate published runs':
+                            self.assertEqual(service.step(), 'done')
+                        admission.publish_asset(second)
+                        if case == 'separate private runs':
+                            state = catalog.working_set('admit', {'assets': [first]})
+                            asset = state['assets'][first]
+                            asset['reader_selection'] = {'review': 'pages_differ',
+                                                         'signature': asset['admission']['signature']}
+                            catalog.save(state, expected=state['revision'])
+                            self.assertEqual(service.step(), 'done')
+                        self.assertEqual(service.step(), 'done')
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
+                    continue
+
+                for key in (first, second):
+                    admission.publish_asset(key)
+                self.assertEqual(service.step(), 'blocked')
+                self.assertEqual(service.step(), 'blocked')
+                self.assertFalse(publisher.records())
+                changed, expected = (first, second) if index == 0 else (second, first)
+                state = catalog.working_set('admit', {'assets': [changed]})
+                peer = state['assets'][changed]
+                if case == 'excluded peer':
+                    peer['disposition'] = 'exclude'
+                elif case == 'unknown family':
+                    peer['work_result']['work']['family'] = None
+                else:
+                    peer['work_result']['field_conflicts'] = {'adult': [{'value': True}]}
+                catalog.save(state, expected=state['revision'])
+                for _ in range(3):
+                    service.step()
+                self.assertEqual({row['asset'] for row in publisher.records().values()}, {expected})
+
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone
         from unittest.mock import patch

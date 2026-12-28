@@ -1220,6 +1220,20 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertTrue(row['reason'])
                 self.assertEqual(row['publication'], 'classified')
 
+    def test_page_difference_cannot_hide_work_review_from_an_earlier_copy(self):
+        store, reception, _, publisher = self.copies()
+        work = {'family': 'BD', 'series': 'Example trilogy', 'number': 2, 'title': 'Second volume'}
+        first = self.add_copy(store, reception, 2, [image_bytes()])
+        second = self.add_copy(store, reception, 3, [image_bytes()] * 2)
+        incoming = self.add_copy(store, reception, 4, [image_bytes()] * 3)
+        for key, reference in ((first, '301'), (second, '302'), (incoming, '302')):
+            self.identify(store, key, work, reference)
+        publisher.publish_asset(first)
+        publisher.publish_asset(second)
+        publisher.publish_asset(incoming)
+
+        self.assertEqual(store.get('assets', incoming)['reader_selection']['review'], 'work_unconfirmed')
+
     def test_a_volume_titled_like_its_series_is_not_an_alternate_copy(self):
         store, reception, first, publisher = self.copies()
         work = {'family': 'Manga', 'series': 'Quartet', 'title': 'Quartet'}
