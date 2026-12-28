@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory() as directory:
     textured.save(native_buffer, format='PNG')
     native_receipt = compare(native_buffer.getvalue(), native_buffer.getvalue())
     assert native_receipt['result'] == 'pass' and native_receipt['score'] >= 95, native_receipt
-    assert native_receipt['opencv'] == '4.13.0' and native_receipt['numpy'] == '2.4.6', native_receipt
+    assert native_receipt['opencv'] == '4.13.0' and native_receipt['numpy'] == '2.5.5', native_receipt
     cbz, cbr, pdf = (root / ('synthetic' + suffix) for suffix in ('.cbz', '.cbr', '.pdf'))
     with zipfile.ZipFile(cbz, 'w') as archive:
         archive.writestr('001.png', png)
