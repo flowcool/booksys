@@ -93,7 +93,8 @@ class BusinessStages:
             for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
-                if (obligation.stage == 'metadata' and not obligation.input_revision.startswith(content_screen.METHOD + ':')
+                if (obligation.stage == 'metadata' and not obligation.input_revision.startswith(
+                        (content_screen.METHOD + ':', TELEGRAM_FAMILY_METHOD + ':'))
                         and prior.get('outcome') == 'retry' and failures
                         and prior.get('method') == obligation.method
                         and prior.get('evidence') == evidence_version(state['assets'][key])):
@@ -143,21 +144,20 @@ class BusinessStages:
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
-        family_task = None
         if family_update != recorded:
             revision = TELEGRAM_FAMILY_METHOD + ':' + digest([recorded, family_update])
-            family_task = Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)
+            # Reconcile retained family evidence before any ordinary metadata or
+            # copy job. The existing schedule resumes after this local update.
+            return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         has_valid_origin = any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins'])
         if not has_valid_origin and (asset.get('admission') or {}).get('status') != 'classified':
-            return [family_task] if family_task else result
+            return result
         from library.evidence_stage import obligation
 
         if has_valid_origin:
             if evidence_task := obligation(asset, key, now):
                 result.append(evidence_task)
         if not eligible(state, key):
-            if family_task:
-                result.append(family_task)
             return result
         evidence = evidence_version(asset)
         prior = asset.get('stage_metadata', {})
@@ -212,10 +212,6 @@ class BusinessStages:
                 revision = digest({'evidence': evidence, 'evaluation': prior.get('next_at', '')})
             result.append(Obligation('metadata', key, revision, METHODS['metadata'],
                 due_at=now if changed or method_changed else due))
-        if family_task:
-            if not metadata_due:
-                result.append(family_task)
-            return result
         if not has_valid_origin or (webtoon and metadata_due):
             return result
         desired = projection(state, key, references=references)
@@ -236,11 +232,15 @@ class BusinessStages:
                 return StepResult('done')
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment
+            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
             state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
-                                       family_only=task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':'))
+                                       family_only=family_only)
             asset = state['assets'][task.entity]
             if content_screen.excluded(asset):
                 return StepResult('done', prepared=self.catalog.prepare(state))
+            if family_only:
+                return StepResult('done', prepared=self.catalog.prepare(state),
+                                  successors=self.obligations(state, task.entity, now=now))
             events = [event for event in self.providers.events[start:]
                       if not (event.get('dependency') == 'bdnex'
                               and asset.get('work_result', {}).get('status') == 'identified')]

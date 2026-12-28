@@ -1,9 +1,10 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from library.automatic import evidence_version
 from library.business_stages import BusinessStages
@@ -84,12 +85,17 @@ class TelegramFamilyTests(unittest.TestCase):
         self.assertEqual(metadata(), [])
         self.assertEqual(providers.mock_calls, [])
 
-        state['origins'][state['assets'][KEY]['origins'][0]]['state'] = 'rejected'
+        oid, other = receipt('N_art_Comics', 1886294090, 13)
+        state['assets'][KEY]['origins'].append(oid)
+        state['origins'][oid] = other
         state = run_refresh()
         result = state['assets'][KEY]['work_result']
         self.assertEqual(result['work']['family'], 'Unknown family')
         self.assertEqual(result['classification']['provenance'], [])
-        self.assertEqual(metadata(), [])
+        regular, = metadata()
+        self.assertFalse(regular.input_revision.startswith('telegram-family-v1:'))
+        self.assertEqual(regular.due_at, NOW)
+        self.assertEqual(providers.mock_calls, [])
 
     def test_metadata_keeps_the_family_unknown_when_any_receipt_is_unqualified_or_disagrees(self):
         source = receipt('N_art_Mangas', 2203574051, 21)
@@ -126,6 +132,13 @@ class TelegramFamilyTests(unittest.TestCase):
                 state = retained(source)
                 state['assets'][KEY]['work_result'].update(changes)
                 self.assertIsNone(self.enrich(state)['work'].get('family'))
+        for changes in ({'adult': True}, {'embedded': {'AgeRating': 'X18+'}},
+                        {'captured_hints': {'source': {'adult': True}}},
+                        {'bdnex': {'candidates': [{'genres': ['Érotisme']}]}}):
+            with self.subTest(asset_evidence=changes):
+                state = retained(source)
+                state['assets'][KEY].update(changes)
+                self.assertIsNone(self.enrich(state)['work'].get('family'))
 
     def test_catalogue_family_takes_precedence_after_a_telegram_family_was_stored(self):
         source = receipt('BD_FrBe', 1477882596, 25)
@@ -149,6 +162,20 @@ class TelegramFamilyTests(unittest.TestCase):
         self.assertEqual([(row['source'], row['url']) for row in updated['classification']['provenance']],
                          [('bedetheque', series_url)])
         self.assertEqual(self.enrich(state), updated)
+
+    def test_protective_exclusion_retracts_a_telegram_family(self):
+        state = retained(receipt('BD_FrBe', 1477882596, 26))
+        self.assertEqual(self.enrich(state)['work']['family'], 'BD')
+        asset = state['assets'][KEY]
+        oid, adult = receipt('BD_X18', 1235693416, 27)
+        adult['telegram']['caption'] = 'Sample marker'
+        asset['origins'].append(oid)
+        state['origins'][oid] = adult
+        with patch('library.content_screen.LATIN', re.compile(r'\bsample marker\b')):
+            result = self.enrich(state)
+        self.assertEqual(asset['disposition'], 'exclude')
+        self.assertIsNone(result['work'].get('family'))
+        self.assertEqual(result['classification']['provenance'], [])
 
 
 if __name__ == '__main__':

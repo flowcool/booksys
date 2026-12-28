@@ -64,7 +64,7 @@ def adult_fields(record: dict[str, Any]) -> bool:
     age = record.get("recommended_age")
     return (record.get("adult") is True or record.get("family") == "BD_X18"
             or (type(age) is int and age >= 18) or any(genre in ADULT_GENRES for genre in genres)
-            or bool(re.search(r"\b(?:adults? only|mature 17|r18)\b|\b18\s*\+", rating, re.I)))
+            or bool(re.search(r"\b(?:adults? only|mature 17|[rx]18)\b|\b18\s*\+", rating, re.I)))
 
 
 def linked_origins(state: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
@@ -88,22 +88,31 @@ def assertion_fields(asset: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             yield field, assertion.get("value", assertion.get("normalized", assertion.get("raw")))
 
 
-def matches(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
-            *, candidates: Iterable[dict[str, Any]] = ()) -> bool:
+def catalogue_records(asset: dict[str, Any], candidates: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
     result = asset.get("work_result") or {}
     bdnex = asset.get("bdnex") or {}
-    work = result.get("work") or {}
+    return [result.get("work") or {}, *[row for field in CANDIDATE_LISTS for row in result.get(field) or []],
+            *(bdnex.get("candidates") or []), *((bdnex.get("bookys_heading_fallback") or {}).get("candidates") or []),
+            *candidates]
+
+
+def has_adult_evidence(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
+                       catalogue: Iterable[dict[str, Any]], assertions: Iterable[tuple[str, Any]]) -> bool:
+    return (adult_origin(origins) or adult_metadata(asset.get("work_result") or {})
+            or any(adult_fields(row) for row in
+                   (asset, asset.get("embedded") or {}, asset.get("overrides") or {}, *catalogue))
+            or any(adult_fields(hint) for hint in (asset.get("captured_hints") or {}).values()
+                   if isinstance(hint, dict))
+            or any(adult_fields({field: value}) for field, value in assertions))
+
+
+def matches(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
+            *, candidates: Iterable[dict[str, Any]] = ()) -> bool:
     embedded = asset.get("embedded") or {}
     overrides = asset.get("overrides") or {}
     assertions = list(assertion_fields(asset))
-    catalogue = [work, *[row for field in CANDIDATE_LISTS for row in result.get(field) or []],
-                 *(bdnex.get("candidates") or []),
-                 *((bdnex.get("bookys_heading_fallback") or {}).get("candidates") or []), *candidates]
-    if not (adult_origin(origins) or adult_metadata(result)
-            or any(adult_fields(row) for row in (asset, embedded, overrides, *catalogue))
-            or any(adult_fields(hint) for hint in (asset.get("captured_hints") or {}).values()
-                   if isinstance(hint, dict))
-            or any(adult_fields({field: value}) for field, value in assertions)):
+    catalogue = catalogue_records(asset, candidates)
+    if not has_adult_evidence(asset, origins, catalogue, assertions):
         return False
     if contains_indicator([*embedded.values(), *catalogue_fields(overrides),
                            *(value for _, value in assertions), asset.get("captured_hints"),
@@ -134,6 +143,10 @@ def blocked(state: dict[str, Any], key: str) -> bool:
 
 
 def exclude(asset: dict[str, Any]) -> None:
+    from library.telegram_family import without_telegram_family
+
+    if asset.get("work_result"):
+        asset["work_result"] = without_telegram_family(asset["work_result"])
     asset.update(disposition="exclude", disposition_reason=REASON)
 
 

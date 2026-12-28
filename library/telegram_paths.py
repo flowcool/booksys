@@ -37,8 +37,8 @@ def telegram_filename(value: object) -> str:
     return value
 
 
-def archive_relative(path: str, channel: int, topic: int | None, message: int, original_name: str) -> str:
-    """Validate the stored archive form and return the path within the archive mount."""
+def archive_receipt_path(path: str, channel: int, topic: int | None, message: int) -> str:
+    """Validate the archive path against the channel and message."""
     prefix, sep, relative = path.partition("/")
     scope, _, filename = relative.partition("/")
     if prefix != ARCHIVE_PREFIX[:-1] or not sep or SCOPES.get(scope) != (channel, topic):
@@ -47,6 +47,13 @@ def archive_relative(path: str, channel: int, topic: int | None, message: int, o
     stem = f"{channel}_{message}_" if scope == "webtoons-vf" else f"{message}_"
     if not filename.startswith(stem) or len(filename) <= len(stem) + len(Path(filename).suffix):
         raise LibraryError("Telegram archive filename does not match the message")
+    return relative
+
+
+def archive_relative(path: str, channel: int, topic: int | None, message: int, original_name: str) -> str:
+    """Validate the stored archive form and return the path within the archive mount."""
+    relative = archive_receipt_path(path, channel, topic, message)
+    scope, _, filename = relative.partition("/")
     suffix = Path(filename).suffix.lower()
     if suffix != Path(original_name).suffix.lower() or (scope == "webtoons-vf" and suffix != ".pdf"):
         raise LibraryError("Telegram path and receipt formats differ")

@@ -2,9 +2,9 @@
 from pathlib import PurePosixPath
 from typing import Any
 
-from library.content_screen import adult_fields, assertion_fields
+from library.content_screen import assertion_fields, catalogue_records, has_adult_evidence
 from library.primitives import LibraryError, telegram_origin_folder, telegram_origin_id
-from library.telegram_paths import ARCHIVE_PREFIX, SCOPES, archive_relative, telegram_filename
+from library.telegram_paths import ARCHIVE_PREFIX, SCOPES, archive_receipt_path, telegram_filename
 from library.work_identity import IDENTITY_FIELDS
 
 METHOD = 'telegram-family-v1'
@@ -39,7 +39,7 @@ def _family_assertion(key: str, oid: str, origin: dict[str, Any]) -> dict[str, A
     try:
         if path.startswith(ARCHIVE_PREFIX):
             # Intake already validates the original filename and the receipt checksum.
-            archive_relative(path, channel, topic, message, filename)
+            archive_receipt_path(path, channel, topic, message)
         elif path != f'{telegram_origin_folder(channel, message)}/{telegram_filename(filename)}':
             return None
     except LibraryError:
@@ -70,7 +70,7 @@ def without_telegram_family(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, 'work': work, 'classification': classification}
 
 
-def _may_infer(asset: dict[str, Any], result: dict[str, Any]) -> bool:
+def _may_infer(asset: dict[str, Any], result: dict[str, Any], origins: dict[str, dict[str, Any]]) -> bool:
     if asset.get('contested') or result.get('status') not in ACCEPTED_STATUSES:
         return False
     work = result.get('work') or {}
@@ -83,18 +83,17 @@ def _may_infer(asset: dict[str, Any], result: dict[str, Any]) -> bool:
     if (CONFLICTS.intersection(classification.get('field_conflicts') or {})
             or (result.get('evidence') or {}).get('identity_conflicts')):
         return False
-    records = (work, overrides, classification, asset.get('embedded') or {},
-               *(result.get('concordant_candidates') or []), *((result.get('series_proof') or {}).get('records') or []))
-    return (not any(adult_fields(record) for record in records)
-            and not any(adult_fields({field: value}) for field, value in
-                        assertion_fields({**asset, 'work_result': result})))
+    asset = {**asset, 'work_result': result}
+    records = catalogue_records(asset, (result.get('series_proof') or {}).get('records') or [])
+    records.append(classification)
+    return not has_adult_evidence(asset, origins, records, assertion_fields(asset))
 
 
 def with_telegram_family(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
                          key: str) -> dict[str, Any]:
     """Return the work result with current provenance, without mutating its inputs."""
     result = without_telegram_family(asset.get('work_result') or {})
-    if not _may_infer(asset, result):
+    if not _may_infer(asset, result, origins):
         return result
     assertions: list[dict[str, Any]] = []
     for oid in sorted(asset.get('origins') or []):
