@@ -8,7 +8,7 @@ COPY pyproject.toml uv.lock ./
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libpq-dev=17.12-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \
     && test -f /opt/python/include/python3.14/Python.h \
-    && pip install --no-cache-dir uv==0.9.9 \
+    && pip install --no-cache-dir uv==0.14.0 \
     && CC=gcc LDSHARED='gcc -shared' uv sync --frozen --no-dev --no-install-project --no-build-package opencv-python-headless --no-build-package numpy --python /opt/python/bin/python3.14
 
 FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS application
