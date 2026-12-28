@@ -408,8 +408,9 @@ class ReadingContinuous:
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
 
         # Page, recent admissions and priority inputs each contribute at most PAGE rows.
-        cleared = [row for row in rechecks if self.target_available(
-            row[0], row[1], records, published_only=row[-1] == SCAN_WAIT)]
+        cleared = [row for row in rechecks if (
+            self.target_available(row[0], row[1], records, published_only=True)
+            if row[-1] == SCAN_WAIT else self.target_available(row[0], row[1], records))]
         if cleared:
             with self.store._database.connection(write=True) as db:
                 for asset, operation, method, revision, prior_method, state_at, wait_reason in cleared:
