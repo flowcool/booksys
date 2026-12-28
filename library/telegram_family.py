@@ -70,7 +70,8 @@ def without_telegram_family(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, 'work': work, 'classification': classification}
 
 
-def _may_infer(asset: dict[str, Any], result: dict[str, Any], origins: dict[str, dict[str, Any]]) -> bool:
+def _may_infer(asset: dict[str, Any], result: dict[str, Any],
+               origins: dict[str, dict[str, Any]], family: str) -> bool:
     if asset.get('contested') or result.get('status') not in ACCEPTED_STATUSES:
         return False
     work = result.get('work') or {}
@@ -88,7 +89,7 @@ def _may_infer(asset: dict[str, Any], result: dict[str, Any], origins: dict[str,
     records.append(classification)
     if result['status'] == 'series_identified':
         families = {row.get('family') for row in records if row.get('family') in ('BD', 'Manga', 'Comics')}
-        if len(families) > 1:
+        if family == 'Comics' or families - {family}:
             return False
     return not has_adult_evidence(asset, origins, records, assertion_fields(asset))
 
@@ -97,8 +98,6 @@ def with_telegram_family(asset: dict[str, Any], origins: dict[str, dict[str, Any
                          key: str) -> dict[str, Any]:
     """Return the work result with current provenance, without mutating its inputs."""
     result = without_telegram_family(asset.get('work_result') or {})
-    if not _may_infer(asset, result, origins):
-        return result
     assertions: list[dict[str, Any]] = []
     for oid in sorted(asset.get('origins') or []):
         assertion = _family_assertion(key, oid, origins.get(oid, {}))
@@ -108,7 +107,7 @@ def with_telegram_family(asset: dict[str, Any], origins: dict[str, dict[str, Any
     if not assertions:
         return result
     family = assertions[0]['value']
-    if family == 'Comics' and result['status'] == 'series_identified':
+    if not _may_infer(asset, result, origins, family):
         return result
     classification = result.get('classification') or {}
     return {**result, 'work': {**result['work'], 'family': family}, 'classification': {

@@ -217,7 +217,8 @@ The running implementation is not evidence that this accepted change is delivere
     `BD_FrBe` and `N_art_BD_FRBE` to BD, `N_art_Comics` to Comics, and
     `BD_Mangas` and `N_art_Mangas` to Manga. Keep `N_art_BD_FR` unqualified.
     Infer Comics only after album identification. Leave the family unknown
-    when catalogue candidates for a series-only decision disagree on family.
+    when catalogue candidates for a series-only decision disagree on family
+    or contradict the proposed channel family.
     Keep the family unknown when there is known adult evidence or an identity,
     family or adult conflict. Retain the receipt identifiers and channels as
     family provenance. Recheck held files through normal discovery. Apply the

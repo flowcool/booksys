@@ -142,6 +142,15 @@ class TelegramFamilyTests(unittest.TestCase):
                 resolved = with_telegram_family(state['assets'][KEY], state['origins'], KEY)
                 self.assertEqual(resolved['work']['family'], 'Unknown family')
 
+    def test_series_family_stays_unknown_when_one_catalogue_family_disagrees_with_channel(self):
+        state = retained(receipt('BD_FrBe', 1477882596, 31))
+        result = state['assets'][KEY]['work_result']
+        result.update(status='series_identified', concordant_candidates=[{'family': 'Manga'}])
+        result['work']['family'] = 'Unknown family'
+
+        resolved = with_telegram_family(state['assets'][KEY], state['origins'], KEY)
+        self.assertEqual(resolved['work']['family'], 'Unknown family')
+
     def test_metadata_keeps_the_family_unknown_with_adult_evidence_or_conflict(self):
         source = receipt('N_art_Mangas', 2203574051, 24)
         for field in ('title', 'series', 'number', 'integral', 'family', 'adult'):
