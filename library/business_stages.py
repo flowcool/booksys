@@ -17,6 +17,7 @@ from library.primitives import LibraryError, digest
 from library.publication import Capacity
 from library.stage_model import Task, Obligation, StepResult, instant, METHODS
 from library.stage_tasks import StageTasks
+from library.telegram_family import METHOD as TELEGRAM_FAMILY_METHOD, with_telegram_family, without_telegram_family
 from library.webtoons import webtoon_origins
 
 
@@ -49,7 +50,7 @@ class BusinessStages:
         provider = configured_provider()
         methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
-                       content_screen.METHOD, sorted(work_stages()), provider, configured_model(provider),
+                       content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
                        self._reference_digest])
 
     @staticmethod
@@ -140,15 +141,23 @@ class BusinessStages:
         if content_screen.matches(asset, origins):
             revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
+        recorded = asset.get('work_result') or {}
+        family_update = with_telegram_family(asset, origins, key)
+        family_task = None
+        if family_update != recorded:
+            revision = TELEGRAM_FAMILY_METHOD + ':' + digest([recorded, family_update])
+            family_task = Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)
         has_valid_origin = any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins'])
         if not has_valid_origin and (asset.get('admission') or {}).get('status') != 'classified':
-            return []
+            return [family_task] if family_task else result
         from library.evidence_stage import obligation
 
         if has_valid_origin:
             if evidence_task := obligation(asset, key, now):
                 result.append(evidence_task)
         if not eligible(state, key):
+            if family_task:
+                result.append(family_task)
             return result
         evidence = evidence_version(asset)
         prior = asset.get('stage_metadata', {})
@@ -158,7 +167,6 @@ class BusinessStages:
         if not prior and legacy.get('method') == METHOD and legacy.get('evidence') == evidence:
             due = datetime.fromtimestamp(legacy.get('next_attempt', 0), timezone.utc)
             changed = False
-        recorded = asset.get('work_result', {})
         status = recorded.get('status')
         webtoon = bool(webtoon_origins(state, key))
         webtoon_classified = recorded.get('collection') == 'webtoon'
@@ -188,7 +196,7 @@ class BusinessStages:
             method_changed = prior.get('method') not in ('metadata-step-v15-series-origin',
                                                         'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
-                                and series_family_album(asset, recorded))
+                                and series_family_album(asset, without_telegram_family(recorded)))
         if metadata_due:
             if status == 'private' and not webtoon:
                 revision = digest({'evidence': evidence, 'file_input': private_input, 'adult': adult})
@@ -204,6 +212,10 @@ class BusinessStages:
                 revision = digest({'evidence': evidence, 'evaluation': prior.get('next_at', '')})
             result.append(Obligation('metadata', key, revision, METHODS['metadata'],
                 due_at=now if changed or method_changed else due))
+        if family_task:
+            if not metadata_due:
+                result.append(family_task)
+            return result
         if not has_valid_origin or (webtoon and metadata_due):
             return result
         desired = projection(state, key, references=references)
@@ -224,7 +236,8 @@ class BusinessStages:
                 return StepResult('done')
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment
-            state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception)
+            state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
+                                       family_only=task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':'))
             asset = state['assets'][task.entity]
             if content_screen.excluded(asset):
                 return StepResult('done', prepared=self.catalog.prepare(state))
