@@ -507,9 +507,8 @@ class ReadingContinuous:
         review = (asset.get('reader_selection') or {}).get('review') == 'pages_differ'
         work = identity(asset)
         scans = [(book, asset)]
-        # A review on either side signals that this work needs scan selection.
-        if work and (review or any(peer != book.asset and same_scan_work(work, identity(summary))
-                                  for peer, summary in self.store.classified_works(scan_reviews_only=True))):
+        # A revised admission may have lost its previous review. Compare current works.
+        if work:
             for peer, summary in self.store.classified_works():
                 other = identity(summary)
                 if peer == book.asset or not same_scan_work(work, other):

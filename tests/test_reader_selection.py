@@ -1111,6 +1111,14 @@ class ReaderSelectionTests(unittest.TestCase):
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
 
+        # Re-admission can remove the original pages_differ marker. Both scans still differ.
+        self.identify(store, second, {'family': 'BD', 'series': 'Synthetic series', 'number': 7,
+                                      'title': 'Synthetic album', 'author': 'An author'}, '107')
+        admission.publish_asset(second)
+        self.assertEqual(service.step(), 'blocked')
+        self.assertEqual(service.step(), 'blocked')
+        self.assertFalse(service.publisher.records())
+
         # A new admission changes the issue of the second scan. The first can now publish.
         self.identify(store, second, {'family': 'BD', 'series': 'Synthetic series', 'number': 8,
                                       'title': 'Another synthetic album'}, '108')

@@ -64,8 +64,6 @@ CLASSIFIED_WORKS_SQL = """
     WHERE a.technical_status='validated' AND a.identity_status='identified'
         AND (a.disposition IS NULL OR a.disposition NOT IN ('exclude','defer'))
         AND o.status='classified' AND o.phase='committed'
-        AND (NOT %s OR EXISTS (SELECT 1 FROM reader_selections s WHERE s.digest=a.selection
-              AND coalesce(s.review, s.residual::json->>'review')='pages_differ'))
     ORDER BY o.created_at, a.id
 """
 
@@ -378,11 +376,15 @@ class Store:
             self.verify(db)
             return [row[0] for row in db.execute(f'SELECT id FROM {kind} WHERE revision > %s ORDER BY id', (since_revision,))]
 
-    def classified_works(self, *, scan_reviews_only: bool = False) -> list[tuple[str, dict[str, Any]]]:
+    def classified_works(self) -> list[tuple[str, dict[str, Any]]]:
         """Read the stored identity projection in publication order."""
         with self._database.connection() as db:
-            self.verify(db)
-            rows = db.execute(CLASSIFIED_WORKS_SQL, (scan_reviews_only,)).fetchall()
+            from library.versioned import cached_in
+
+            revision, _ = self.verify(db)
+            rows = cached_in(self._database, db, 'classified-works', ('asset_admission', 'copy_operations'),
+                             lambda connection: connection.execute(CLASSIFIED_WORKS_SQL).fetchall(),
+                             checkpoints=(str(revision),))
         return [(key, {'edition': edition, 'work_result': result}) for key, edition, result in rows]
 
     def default_in_use(self, key: str) -> bool:
