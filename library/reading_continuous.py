@@ -511,12 +511,14 @@ class ReadingContinuous:
         work = identity(asset)
         scans = [(book, asset)]
         unresolved_peer = False
+        matching_peer = False
         # A revised admission may have lost its previous review. Compare current works.
         if work:
-            for peer, summary in self.store.classified_works():
+            for peer, summary in self.store.classified_works(include_excluded=review):
                 other = identity(summary)
                 if peer == book.asset or not same_scan_work(work, other):
                     continue
+                matching_peer = True
                 published = next(((key, record) for key, record in records.items() if record['asset'] == peer), None)
                 if published is not None:
                     key, prior = published
@@ -538,6 +540,8 @@ class ReadingContinuous:
                     unresolved_peer |= not distinct
                     continue
                 candidate_asset = self.store.get('assets', peer, media=False) or {}
+                if candidate_asset.get('disposition') in ('exclude', 'defer'):
+                    continue
                 peer_operation = candidate_asset.get('admission', {}).get('operation')
                 if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
                     unresolved_peer = True
@@ -561,7 +565,7 @@ class ReadingContinuous:
                         unresolved_peer = True
         if len(scans) == 1:
             # Reconsider the stale review against current, eligible admissions.
-            if review and unresolved_peer:
+            if review and (not matching_peer or unresolved_peer):
                 raise WorkHeld(UNRESOLVED_ALTERNATE_COPY, hold=SCAN_WAIT)
             return None
         page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
