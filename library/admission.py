@@ -495,7 +495,9 @@ class AdmissionPublisher(AdmissionRecovery):
                 review = 'pages_unavailable'
                 continue
             if pages != previous:
-                review = 'pages_differ'
+                # The reading worker can resolve a page difference, but not another peer's hold.
+                if not review:
+                    review = 'pages_differ'
                 continue
             try:
                 verify_admission(self.operations, peer, current)

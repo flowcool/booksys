@@ -55,6 +55,10 @@ class ReadingSelectionPending(LibraryError):
     """Choose a reading copy before publishing an alternate."""
 
 
+class ReadingAdultConflict(LibraryError):
+    """The asset's adult classification requires review."""
+
+
 class ReadingPeriodicalConflict(LibraryError):
     """Another asset already owns this adult periodical issue."""
 
@@ -323,7 +327,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         raise LibraryError('Adult periodical requires a qualified adult source')
     if not adult and 'adult' in conflicts:
         # Spec 0003: hold a conflicting category for review; never publish it in a general root.
-        raise LibraryError('Adult classification conflict is held for review')
+        raise ReadingAdultConflict('Adult classification conflict is held for review')
     series_proof = work.get('series_proof', {})
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'
