@@ -19,10 +19,10 @@ import zipfile
 
 from library.primitives import LibraryError
 
-POLICY = 'comic-bundle-3'
-MAX_SOURCE = 10_000_000_000
+POLICY = 'comic-bundle-4'
+MAX_SOURCE = 20_000_000_000
 MAX_CHILD = 1024**3
-MAX_TOTAL = 10_000_000_000
+MAX_TOTAL = 20_000_000_000
 MAX_COMICS = 64
 MAX_ENTRIES = 256
 
