@@ -67,7 +67,7 @@ def raster(data: bytes, pixels: int) -> Image.Image:
 
 
 def barcode_hits(data: bytes, page: int, member: str) -> list[dict[str, Any]]:
-    import zxingcpp  # type: ignore[import-not-found]
+    import zxingcpp
 
     image = raster(data, 2600)
     # Match the pilot's JPEG preparation before decoding.
@@ -75,7 +75,9 @@ def barcode_hits(data: bytes, page: int, member: str) -> list[dict[str, Any]]:
     image.save(jpeg, 'JPEG', quality=91)
     jpeg.seek(0)
     with Image.open(jpeg) as prepared:
-        hits = zxingcpp.read_barcodes(prepared, formats=zxingcpp.BarcodeFormat.EAN13,
-                                     try_rotate=True, try_downscale=True, try_invert=True)
+        hits = zxingcpp.read_barcodes(
+            prepared, formats=zxingcpp.BarcodeFormats(zxingcpp.BarcodeFormat.EAN13),
+            try_rotate=True, try_downscale=True, try_invert=True,
+        )
     return [{'ean': hit.text, 'isbn': isbn13(hit.text), 'page': page, 'member': member,
              'position': str(hit.position)} for hit in hits if hit.valid]
