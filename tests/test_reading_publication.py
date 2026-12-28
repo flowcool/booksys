@@ -908,6 +908,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     old = work.claim_item('reading', asset_id, 'old', now=now)
                     assert old is not None
                     work.fail(old, 'LibraryError: Reading issue has an unresolved alternate copy', now=now)
+                    if reason == 'pages_differ':
+                        # The scan policy checks old holds once, including those with no qualified peer.
+                        self.assertEqual(service.step(), 'blocked')
                 else:
                     self.assertEqual(service.step(), 'blocked')
 
@@ -915,7 +918,8 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(service.step(), 'idle')
                 with catalog.backend()._database.connection() as db:
                     row = db.execute("SELECT state, attempts, wait_reason FROM work_items WHERE stage='reading'").fetchone()
-                self.assertEqual(row, ('blocked', 0, 'reading_alternate_copy_selection'))
+                wait_reason = 'reading_scan_choice' if reason == 'pages_differ' else 'reading_alternate_copy_selection'
+                self.assertEqual(row, ('blocked', 0, wait_reason))
                 self.assertFalse(publisher.records())
 
                 state = catalog.working_set('admit', {'assets': [asset_id]})
@@ -998,7 +1002,7 @@ class ContinuousReadingTests(unittest.TestCase):
         self.assertEqual({record['asset'] for record in publisher.records().values()}, {first, second})
         self.assertEqual(work.counts('reading'), {'reading': {'done': 2}})
         self.assertEqual([event[2] for event in reversed(work.events('reading', first))],
-                         ['ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
+                         ['ready', 'ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
 
     def test_terminal_failure_is_due_once_after_reading_method_changes(self) -> None:
         from datetime import datetime, timedelta, timezone

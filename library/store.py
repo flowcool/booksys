@@ -379,8 +379,12 @@ class Store:
     def classified_works(self) -> list[tuple[str, dict[str, Any]]]:
         """Read the stored identity projection in publication order."""
         with self._database.connection() as db:
-            self.verify(db)
-            rows = db.execute(CLASSIFIED_WORKS_SQL).fetchall()
+            from library.versioned import cached_in
+
+            revision, _ = self.verify(db)
+            rows = cached_in(self._database, db, 'classified-works', ('asset_admission', 'copy_operations'),
+                             lambda connection: connection.execute(CLASSIFIED_WORKS_SQL).fetchall(),
+                             checkpoints=(str(revision),))
         return [(key, {'edition': edition, 'work_result': result}) for key, edition, result in rows]
 
     def default_in_use(self, key: str) -> bool:
