@@ -53,13 +53,13 @@ class ReaderSelectionTests(unittest.TestCase):
                 archive.writestr(f'{position:03}.{extension}', page)
         return self.add_file(store, reception, index, 'cbz', data.getvalue())
 
-    def scan_pair(self, first_pages, second_pages):
+    def scan_pair(self, first_pages, second_pages, *, second_family='BD'):
         store, reception, _, admission = self.copies()
         first = self.add_copy(store, reception, 2, first_pages)
         second = self.add_copy(store, reception, 3, second_pages)
         work = {'family': 'BD', 'series': 'Synthetic series', 'number': 7, 'title': 'Synthetic album'}
-        for key in (first, second):
-            self.identify(store, key, work, '107')
+        self.identify(store, first, work, '107')
+        self.identify(store, second, {**work, 'family': second_family}, '107')
         root = admission.root.parent / 'reading'
         root.mkdir(mode=0o755)
         publisher = ReadingPublisher(root, store.directory, check_mount=lambda: None)
@@ -1035,7 +1035,8 @@ class ReaderSelectionTests(unittest.TestCase):
     def test_published_short_scan_stays_and_longer_scan_is_reported_as_retained(self):
         page = io.BytesIO()
         Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
-        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2)
+        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2,
+                                                                second_family='Comics')
         admission.publish_asset(first)
         self.assertEqual(service.step(), 'done')
         original, = service.publisher.records().values()
@@ -1092,7 +1093,7 @@ class ReaderSelectionTests(unittest.TestCase):
     def test_unpublished_scans_with_different_page_counts_both_stay_held(self):
         page = io.BytesIO()
         Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
-        _, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2)
+        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2)
         copies = [admission.publish_asset(key) for key in (first, second)]
         with patch('library.reader_selection.ZipFile', side_effect=AssertionError('page counts need no image comparison')):
             self.assertEqual(service.step(), 'blocked')
@@ -1102,6 +1103,14 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(service.work.counts('reading'), {'reading': {'blocked': 2}})
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
+
+        # A new admission changes the issue of the second scan. The first can now publish.
+        self.identify(store, second, {'family': 'BD', 'series': 'Synthetic series', 'number': 8,
+                                      'title': 'Another synthetic album'}, '108')
+        admission.publish_asset(second)
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual({row['asset'] for row in service.publisher.records().values()}, {first, second})
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('unrar', 'pdfimages', 'pdftoppm')),
                          'Native comic and PDF tools required')
