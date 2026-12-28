@@ -1067,7 +1067,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 noisy.save(first_page, format='PNG')
                 Image.new('RGB', (width, width), 'green').save(second_page, format='PNG')
                 store, admission, service, first, second = self.scan_pair(
-                    [first_page.getvalue()], [second_page.getvalue()])
+                    [first_page.getvalue()], [second_page.getvalue()], second_family='Comics' if width == 24 else 'BD')
                 self.assertGreater(store.get('assets', first)['size'], store.get('assets', second)['size'])
                 copies = [admission.publish_asset(key) for key in (first, second)]
                 for key, copy in zip((first, second), copies):
@@ -1077,6 +1077,13 @@ class ReaderSelectionTests(unittest.TestCase):
                     service.work.add('reading', key, input_rev=copy['id'], method=service.method,
                                      blocked='reading_alternate_copy_selection')
                 self.assertFalse(service.publisher.records())
+                if width == 24:
+                    # The reviewed scan must get another turn after its peer is admitted again.
+                    self.identify(store, first, {'family': 'BD', 'series': 'Synthetic series', 'number': 7,
+                                                 'title': 'Synthetic album', 'author': 'An author'}, '107')
+                    self.assertEqual(service.step(), 'blocked')
+                    self.assertEqual(service.step(), 'blocked')
+                    copies[0] = admission.publish_asset(first)
                 service.step()
                 service.step()
                 (published,) = service.publisher.records().values()

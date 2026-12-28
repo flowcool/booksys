@@ -1,6 +1,7 @@
 """Discover committed admissions and run durable reading work alongside copies."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import errno
 import os
@@ -307,7 +308,7 @@ class ReadingContinuous:
                     WHEN a.disposition='exclude'
                          AND a.disposition_reason = %(screen_reason)s THEN NULL
                     WHEN p.asset IS NULL AND metadata.retained_alternate
-                        AND ((w.state='blocked' AND w.wait_reason=%(selection_wait)s)
+                        AND ((w.state='blocked' AND w.wait_reason IN (%(selection_wait)s, %(scan_wait)s))
                              OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
                     THEN w.input_rev
                     WHEN o.phase='committed'
@@ -364,9 +365,8 @@ class ReadingContinuous:
                     || CASE WHEN metadata.result #>> '{one_shot_proof,method}' = %(proof)s
                             THEN ':one-shot' ELSE '' END
                     || CASE WHEN metadata.selection_review='pages_differ' THEN ':scan-choice' ELSE '' END AS suffix) policy
-                CROSS JOIN LATERAL (SELECT CASE WHEN metadata.selection_review NOT IN ('', 'false')
+                CROSS JOIN LATERAL (SELECT CASE WHEN metadata.selection_review NOT IN ('', 'false', 'pages_differ')
                     AND (w.wait_reason=%(selection_wait)s OR w.last_error LIKE %(selection_error)s)
-                    AND (metadata.selection_review<>'pages_differ' OR w.method=(%(method)s || policy.suffix))
                     THEN %(selection_wait)s
                     WHEN m.item IS NOT NULL THEN %(metadata_wait)s
                     WHEN family.missing THEN %(family_wait)s ELSE '' END AS reason) hold
@@ -526,11 +526,11 @@ class ReadingContinuous:
                                                   allow_catalogue_one_shots=True)
                 except (ReadingSelectionPending, ScreenedPublication, WorkHeld, WorkRefused):
                     continue
-                if isinstance(other_book, Candidate) and other_book.issue_key == book.issue_key:
+                if isinstance(other_book, Candidate) and replace(other_book, family=book.family).issue_key == book.issue_key:
                     scans.append((other_book, candidate_asset))
         if len(scans) == 1:
             if review:
-                raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
+                raise WorkHeld(UNRESOLVED_ALTERNATE_COPY, hold=SCAN_WAIT)
             return None
         page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
         if len(page_counts) != 1 or 0 in page_counts:

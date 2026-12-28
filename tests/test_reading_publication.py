@@ -918,7 +918,8 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(service.step(), 'idle')
                 with catalog.backend()._database.connection() as db:
                     row = db.execute("SELECT state, attempts, wait_reason FROM work_items WHERE stage='reading'").fetchone()
-                self.assertEqual(row, ('blocked', 0, 'reading_alternate_copy_selection'))
+                wait_reason = 'reading_scan_choice' if reason == 'pages_differ' else 'reading_alternate_copy_selection'
+                self.assertEqual(row, ('blocked', 0, wait_reason))
                 self.assertFalse(publisher.records())
 
                 state = catalog.working_set('admit', {'assets': [asset_id]})
