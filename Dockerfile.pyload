@@ -1,4 +1,4 @@
-FROM lscr.io/linuxserver/pyload-ng@sha256:f94f1ee93ec3a0d7b14a7451f03e17d82fca2791e049786654ea7bbbc33c4517
+FROM lscr.io/linuxserver/pyload-ng@sha256:c8b5e908760d0b596049cfa426fd3e161e6b8a4248d9bc6b7bb6109cda06f896
 ARG BOOKSYS_REVISION
 LABEL org.opencontainers.image.revision=$BOOKSYS_REVISION
 COPY ops/pyload_python /opt/booksys-python
