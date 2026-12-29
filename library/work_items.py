@@ -231,7 +231,7 @@ class WorkItems:
               expired_methods: tuple[str, ...] = (), wait_for_stage: str | None = None,
               recovery_items: list[str] | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
-        from library.processing_scope import ADULT_ASSET, ADULT_INTAKE, SCOPED_STAGES, adult_claim_parameters, adult_only_enabled
+        from library.processing_scope import SCOPED_STAGES, adult_claim_parameters, adult_only_enabled, adult_scope_ctes
 
         stage, at = self._stage(stage), _instant(now)
         adult_only = adult_only_enabled()
@@ -277,18 +277,19 @@ class WorkItems:
             else:
                 parameters['collecting'] = batch_phase == 'collecting'
         recovery_only = 'FALSE'
+        scope_ctes = ''
         if adult_only and stage in SCOPED_STAGES:
-            scope = ADULT_INTAKE if stage == 'intake' else ADULT_ASSET
+            scope_ctes = adult_scope_ctes(stage, eligible)
+            scope = 'item IN (SELECT item FROM adult_items)'
             parameters.update(adult_claim_parameters())
             exceptions = ''
             if stage == 'evidence' and batch_phase == 'finished':
                 exceptions = ' OR item=ANY(%(members)s)'
                 recovery_only = f'NOT ({scope})'
             elif stage == 'copies':
-                exceptions = """ OR EXISTS (
-                    SELECT 1 FROM copy_operations op
-                    WHERE op.asset=work_items.item AND op.namespace='admission'
-                      AND op.signature=work_items.input_rev
+                exceptions = """ OR (item, input_rev) IN (
+                    SELECT op.asset, op.signature FROM copy_operations op
+                    WHERE op.namespace='admission'
                       AND op.phase IN ('transforming','prepared','verified','published')
                 )"""
                 recovery_only = f'NOT ({scope})'
@@ -301,7 +302,7 @@ class WorkItems:
                     if stage == 'evidence' and batch_phase == 'finished' else 'FALSE')
         with self._tx() as db:
             row = db.execute(
-                f"WITH pick AS (SELECT stage, item, state, ({recovery_only}) AS recovery_only"
+                f"WITH {scope_ctes}pick AS (SELECT stage, item, state, ({recovery_only}) AS recovery_only"
                 f" FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "

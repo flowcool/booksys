@@ -17,50 +17,63 @@ def adult_only_enabled() -> bool:
     return value == '1'
 
 
-# Use the same persisted path and Telegram receipt as reading_adult.adult_origin.
-# An origin or asset ID is selected by its index before inspecting its proof.
-TELEGRAM_MATCH = """
-    JOIN origins proof ON proof.id=coalesce(parent.target, origin.id)
-    CROSS JOIN LATERAL (SELECT proof.payload::jsonb->'record' AS record) receipt
-    JOIN unnest(%(adult_archive)s::text[], %(adult_channel)s::bigint[], %(adult_topic)s::bigint[])
-         AS scope(archive, channel, topic)
-      ON receipt.record#>'{telegram,channel}'=to_jsonb(scope.channel)
-     AND receipt.record#>'{telegram,topic}'=coalesce(to_jsonb(scope.topic), 'null'::jsonb)
-     AND proof.source_ref='external:' || (receipt.record->>'path')
-     AND (starts_with(receipt.record->>'path', scope.archive)
-          OR (jsonb_typeof(receipt.record#>'{telegram,message}')='number'
-              AND receipt.record#>>'{telegram,message}' ~ '^[1-9][0-9]*$'
-              AND starts_with(receipt.record->>'path', 'booksys/telegram/' || scope.channel || '_'
-                         || (receipt.record#>>'{telegram,message}') || '/')))
-"""
-ADULT_INTAKE = f"""
-    starts_with(work_items.item, 'external-') AND EXISTS (
-        SELECT 1 FROM origins origin
-        LEFT JOIN origin_parent parent ON parent.source=origin.id
-        {TELEGRAM_MATCH}
-        WHERE origin.id=substring(work_items.item FROM 10)
+# Materialize the due IDs and narrow origin links before reading JSON payloads.
+# The receipt and identity tests remain equivalent to the ordinary claim scope.
+def adult_scope_ctes(stage: str, eligible: str) -> str:
+    links = (
+        "SELECT item, substring(item FROM 10) AS origin FROM due_items "
+        "WHERE starts_with(item, 'external-')"
+        if stage == 'intake' else
+        "SELECT due.item, link.target FROM due_items due JOIN asset_origin link ON link.source=due.item"
     )
-"""
-ADULT_ASSET = f"""
-    EXISTS (
-        SELECT 1 FROM asset_origin link
-        JOIN origins origin ON origin.id=link.target
-        LEFT JOIN origin_parent parent ON parent.source=origin.id
-        {TELEGRAM_MATCH}
-        WHERE link.source=work_items.item
-    ) OR EXISTS (
-        SELECT 1 FROM assets a JOIN asset_decision d ON d.asset=a.id
-        CROSS JOIN LATERAL (
-            SELECT d.work_result::jsonb AS work, d.details::jsonb->'overrides' AS overrides
-        ) decision
-        WHERE a.id=work_items.item AND a.work_result_status IN ('identified', 'series_identified', 'periodical')
-          AND ((CASE WHEN a.work_result_status='identified' AND decision.overrides ? 'family'
-                     THEN decision.overrides->>'family' ELSE decision.work#>>'{{work,family}}' END)='BD_X18'
+    ctes = f"""
+    due_items AS MATERIALIZED (
+        SELECT item FROM work_items WHERE stage=%(s)s AND ({eligible})
+    ), potential_origins AS MATERIALIZED (
+        SELECT DISTINCT link.item, proof.id, scope.archive, scope.channel, scope.topic
+        FROM ({links}) link(item, origin)
+        LEFT JOIN origin_parent parent ON parent.source=link.origin
+        JOIN origins proof ON proof.id=coalesce(parent.target, link.origin)
+        JOIN unnest(%(adult_archive)s::text[], %(adult_channel)s::bigint[], %(adult_topic)s::bigint[])
+             AS scope(archive, channel, topic)
+          ON (proof.source_ref >= 'external:' || scope.archive
+              AND proof.source_ref < 'external:' || rtrim(scope.archive, '/') || '0')
+          OR (proof.source_ref >= 'external:booksys/telegram/' || scope.channel || '_'
+              AND proof.source_ref < 'external:booksys/telegram/' || scope.channel || '`')
+    ), telegram_adult AS MATERIALIZED (
+        SELECT DISTINCT potential.item
+        FROM potential_origins potential
+        JOIN origins proof ON proof.id=potential.id
+        CROSS JOIN LATERAL (SELECT proof.payload::jsonb->'record' AS record) receipt
+        WHERE receipt.record#>'{{telegram,channel}}'=to_jsonb(potential.channel)
+          AND receipt.record#>'{{telegram,topic}}'=coalesce(to_jsonb(potential.topic), 'null'::jsonb)
+          AND proof.source_ref='external:' || (receipt.record->>'path')
+          AND (starts_with(receipt.record->>'path', potential.archive)
+               OR (jsonb_typeof(receipt.record#>'{{telegram,message}}')='number'
+                   AND receipt.record#>>'{{telegram,message}}' ~ '^[1-9][0-9]*$'
+                   AND starts_with(receipt.record->>'path', 'booksys/telegram/' || potential.channel || '_'
+                              || (receipt.record#>>'{{telegram,message}}') || '/')))
+    )"""
+    if stage == 'intake':
+        return ctes + ", adult_items AS MATERIALIZED (SELECT item FROM telegram_adult), "
+    return ctes + """
+    , potential_decisions AS MATERIALIZED (
+        SELECT due.item, a.work_result_status, d.work_result::jsonb AS work,
+               d.details::jsonb->'overrides' AS overrides
+        FROM due_items due JOIN assets a ON a.id=due.item JOIN asset_decision d ON d.asset=a.id
+        WHERE a.work_result_status IN ('identified', 'series_identified', 'periodical')
+          AND NOT EXISTS (SELECT 1 FROM telegram_adult t WHERE t.item=due.item)
+    ), adult_items AS MATERIALIZED (
+        SELECT item FROM telegram_adult
+        UNION
+        SELECT decision.item FROM potential_decisions decision
+        WHERE ((CASE WHEN decision.work_result_status='identified' AND decision.overrides ? 'family'
+                     THEN decision.overrides->>'family' ELSE decision.work#>>'{work,family}' END)='BD_X18'
                OR (NOT coalesce((decision.work->'field_conflicts') ? 'adult', false)
                    AND EXISTS (
                     SELECT 1 FROM jsonb_array_elements(
-                        CASE WHEN jsonb_typeof(decision.work#>'{{classification,provenance}}')='array'
-                             THEN decision.work#>'{{classification,provenance}}' ELSE '[]'::jsonb END) claim
+                        CASE WHEN jsonb_typeof(decision.work#>'{classification,provenance}')='array'
+                             THEN decision.work#>'{classification,provenance}' ELSE '[]'::jsonb END) claim
                     WHERE claim->>'source'='bedetheque' AND nullif(claim->>'url', '') IS NOT NULL
                       AND ((claim->>'field'='adult' AND claim->'value'='true'::jsonb)
                            OR (claim->>'field'='genres' AND EXISTS (
@@ -71,8 +84,7 @@ ADULT_ASSET = f"""
                                                  '^[^a-z]+|[^a-z]+$', '', 'g')=ANY(%(adult_genres)s::text[])
                        )))
                )))
-    )
-"""
+    ), """
 
 
 def adult_claim_parameters() -> dict[str, list[str] | list[int] | list[int | None]]:
