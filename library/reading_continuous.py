@@ -653,7 +653,7 @@ class ReadingContinuous:
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
-                    status = self.publisher.publish(selected, None, eligible=lambda: not duplicate(
+                    status = self.publisher.publish(selected, None, cache=self.journal_cache, eligible=lambda: not duplicate(
                         self.store.get('assets', task.entity, media=False, cold=False) or {}))
                     if status != 'already_published':
                         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
