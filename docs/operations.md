@@ -328,14 +328,17 @@ python -m library.cli --state <state-directory> approve-names <list.csv> --label
 ```
 
 Before `--apply`, back up the database. The workers can run during the command.
-Each row is one write that checks the inputs of its own asset. The command also
-reads the reading journal again before each exclusion. A row whose asset a worker
-uses gets `in_progress` or `inputs_changed` and is not written: run the same list
+Each row is one write that checks the inputs of its own asset, against the
+current reading journal. An exclusion and a publication use the same lock. A row
+whose asset a worker uses gets `in_progress` or `inputs_changed` and is not written: run the same list
 again later. A manual cycle still excludes this command.
 
 Do not return to a release before this command after the first applied row: it
 does not know chapter numbers with a `c` mark, approved one-shots or a replaced
-duplicate link. Correct forward with a new release. Otherwise restore the backup
+duplicate link. A release before the 16 MiB journal limit also cannot read a
+`reading.yaml` above 4 MiB, and then publishes nothing: check the size before a
+rollback, and never shorten the journal, because it holds the receipts. Correct
+forward with a new release. Otherwise restore the backup
 before any worker runs. If workers already ran, the restored catalogue does not
 know the files that they published: reconcile the journals first.
 

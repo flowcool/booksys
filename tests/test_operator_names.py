@@ -257,7 +257,7 @@ class ApprovalTests(unittest.TestCase):
         with patch.object(type(self.reading), 'records', autospec=True,
                           side_effect=type(self.reading).records) as journal:
             report = self.approve(catalog, *rows)
-        self.assertEqual(journal.call_count, 1)
+        self.assertEqual(journal.call_count, 1 + len(rows))  # Workers can publish between two rows.
         self.assertEqual(preview['assets'], report['assets'])
         self.assertEqual(report['assets'], {'approved': [keys[0], keys[2]],
                                             'same_work_in_list': [keys[1], keys[3]]})
@@ -411,17 +411,42 @@ class ApprovalTests(unittest.TestCase):
         catalog = self.catalog(state)
         records = [(kept, '', 'adult/Kept/Kept v01.cbz', False)]
         self.publish(records)
-        read = operator_names._publications
 
-        def then_publish(value):
-            snapshot = read(value)
+        claimed = operator_names._claimed
+
+        def then_publish(value, asset):
+            result = claimed(value, asset)  # The receipt arrives after the last check outside the lock.
             self.publish([*records, (late, '', 'adult/Late/Late v01.cbz', False)])
-            return snapshot
+            return result
 
-        with patch.object(operator_names, '_publications', side_effect=then_publish):
+        with patch.object(operator_names, '_claimed', side_effect=then_publish):
             report = self.approve(catalog, double(late, kept))
         self.assertEqual(report['assets'], {'already_published': [late]})
         self.assertNotIn('disposition_reason', catalog.backend().get('assets', late, media=False))
+
+    def test_an_approval_sees_a_publication_during_the_run(self):
+        from library.reading import series_key
+
+        state = empty()
+        first, second, reader = (add(state, index) for index in (1, 2, 3))
+        catalog = self.catalog(state)
+        save = catalog.save
+
+        def then_publish(value, *, expected):
+            save(value, expected=expected)
+            self.publish([(reader, series_key('BD_X18', 'Sample Saga') + ':' + digest(normalized('2', 'number')),
+                           'adult/Sample Saga/Sample Saga v02.cbz', False)])
+
+        with patch.object(catalog, 'save', side_effect=then_publish):
+            report = self.approve(catalog, row(first, volume='1'), row(second, volume='2'))
+        self.assertEqual(report['assets'], {'approved': [first], 'work_already_published': [second]})
+
+    def test_a_withdrawn_copy_is_not_published(self):
+        from library.reading import PublicationWithdrawn
+
+        with self.assertRaises(PublicationWithdrawn):
+            self.reading.publish(MagicMock(), None, eligible=lambda: False)
+        self.assertEqual(self.reading.records(), {})
 
     def test_a_busy_asset_waits_for_a_later_run(self):
         from booksys_core.errors import LibraryLockBusy

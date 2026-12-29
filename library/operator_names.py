@@ -13,7 +13,7 @@ import unicodedata
 from booksys_core.errors import LibraryLockBusy, ResultInputsChanged
 from library import content_screen
 from library.catalog import Catalog
-from library.primitives import LibraryError
+from library.primitives import LibraryError, lock
 from library.reader_selection import outside_reading_scope
 from library.reading_adult import adult_origin
 from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
@@ -187,7 +187,7 @@ def _claimed(catalog: Catalog, asset: str) -> bool:
 
 @dataclass(frozen=True)
 class Publications:
-    """One read of the reading journal."""
+    """One read of the reading journal. A run reads it again after each change."""
     publisher: ReadingPublisher
     records: dict[str, Record]
     locations: dict[str, tuple[str, str]]
@@ -198,26 +198,31 @@ class Publications:
     cache: JournalCache = field(default_factory=dict)
 
 
-def _publications(catalog: Catalog) -> Publications:
+def _publications(catalog: Catalog, previous: Publications | None = None) -> Publications:
+    """Read the journal. Return the previous read when its content did not change."""
     from library.reading import configured
 
-    publisher = configured(catalog.directory)
+    publisher = previous.publisher if previous else configured(catalog.directory)
     if publisher is None:
         raise LibraryError('Approval requires the reading root and its journal')
     publisher.guard()
-    records = publisher.records()
-    locations = publisher.locations(records)
+    cache: JournalCache = previous.cache if previous else {}
+    records = publisher.records(cache=cache)
+    if previous and records is previous.records:
+        return previous
+    locations = publisher.locations(records, cache=cache)
     confirmed: set[str] = set()
     targets: dict[str, str] = {}
     for key, record in records.items():
         current = locations.get(key, (record['target'], ''))[0]
-        if not record['pending'] and (publisher.root / current).is_file():
+        known = previous is not None and previous.targets.get(path_key(current)) == record['asset']
+        if not record['pending'] and (known or (publisher.root / current).is_file()):
             confirmed.add(record['asset'])
             for target in (record['target'], current):
                 targets[path_key(target)] = record['asset']
-    return Publications(publisher, records, locations, publisher.legacy_keys(records),
+    return Publications(publisher, records, locations, publisher.legacy_keys(records, cache=cache),
                         frozenset(record['asset'] for record in records.values()),
-                        frozenset(confirmed), targets)
+                        frozenset(confirmed), targets, cache)
 
 
 def _book(asset: str, proof: dict[str, Any]) -> Candidate:
@@ -341,16 +346,19 @@ def _exclude(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
         return 'kept_copy_missing'
     if kept is None or kept == key or kept not in publications.confirmed:
         return 'kept_copy_not_published'
-    # Workers can run. Check the claim first: a publication that ended before it is in this fresh read.
     if _claimed(catalog, key):
         return 'in_progress'
-    if any(record['asset'] == key for record in publications.publisher.records(cache=publications.cache).values()):
-        return 'already_published'
     proof = {'kept_asset': kept, 'kept_target': next(
         (target for target, owner in publications.targets.items() if owner == kept), ''), 'approval': approval}
     proof['previous'] = {name: asset[name] for name in ('disposition', 'disposition_reason') if name in asset}
     asset.update(disposition='exclude', disposition_reason=DUPLICATE_REASON, operator_duplicate=proof)
-    return _save(catalog, state, 'excluded', apply_changes=apply_changes)
+    if not apply_changes:
+        return 'excluded'
+    # The reading worker holds this lock from its last check to the receipt.
+    with lock(publications.publisher.state / 'reading-copy.lock'):
+        if key in _publications(catalog, publications).reserved:
+            return 'already_published'
+        return _save(catalog, state, 'excluded', apply_changes=True)
 
 
 def _save(catalog: Catalog, state: dict[str, Any], outcome: str, *, apply_changes: bool) -> str:
@@ -455,6 +463,7 @@ def approve_names(catalog: Catalog, path: Path, label: str, *, limit: int | None
     for row in rows:
         if limit is not None and len(outcomes.get('approved', ())) + len(outcomes.get('excluded', ())) >= limit:
             break
+        publications = _publications(catalog, publications)
         if 'kept' in row:
             outcome = _exclude(catalog, row, approval, publications, kept[row['asset']], keepers,
                                apply_changes=apply_changes)
