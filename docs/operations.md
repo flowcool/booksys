@@ -219,6 +219,7 @@ Stage each completed file under
 `$BOOKSYS_ORIGINALS_ROOT/booksys/telegram/<channel>_<message>/`.
 Keep the path stable after submission. Booksys reads that exact file through
 the originals mount. Keep the archive and the retained trial files in place.
+Only [source retirement](runtime.md#retirement-of-adult-sources) deletes them.
 Use the size and SHA-256 from the producer's completed-file proof. A tdl
 export alone only establishes the message and original filename.
 
@@ -350,7 +351,8 @@ asset SHA-256 or its reading path. Leave it empty only when the asset already
 records `reader_selection.duplicate_of`. The
 kept copy must have a confirmed reading publication, otherwise the report says
 `kept_copy_not_published` and a later run applies the row. The excluded asset
-gets no new evidence, metadata, copy or reading work. Its row and files stay.
+gets no new evidence, metadata, copy or reading work. Its row stays. Its files
+stay unless [source retirement](runtime.md#retirement-of-adult-sources) is on.
 
 ### Review list of new files
 
@@ -396,6 +398,19 @@ To reverse one exclusion, remove its row from the list, then run:
 ```bash
 python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
 ```
+
+Source retirement makes a `DOUBLON` decision irreversible. It deletes the source
+and the private CBZ of the duplicate when the kept copy is published and
+verified. `restore-duplicate` refuses the asset as soon as that deletion starts.
+Only a storage snapshot or a new download can return the files.
+
+Booksys cannot lock the reader application. It checks the public file again just
+before each deletion. A change to the public file after that check is not seen.
+A source that another program replaces under the same name after the last check
+is not seen either. Only Booksys and its Telegram producer write there.
+
+Review the `operator_duplicate` class in the `retire-sources` preview before the
+first lot.
 
 ## Files in manual treatment
 
@@ -479,6 +494,10 @@ It lists the recorded files that each rule names:
 | `already_screened` | The text screen excluded this file before. The rule changes nothing. |
 | `published` | The file is in the reading library. The rule does not change its record or its file. `path` gives its path. |
 | `not_changed` | The file is or was classified without a publication, or is excluded for another reason. Reading excludes a classified file when it tries to publish it. |
+
+If [source retirement](runtime.md#retirement-of-adult-sources) is on, a block
+also deletes the source and private CBZ of a file without a reading receipt.
+This cannot be reversed. Run the preview before you activate a rule.
 
 A block is permanent. If you remove a rule, its files stay blocked. The workers
 read a changed file at their next step. A changed rule starts one discovery

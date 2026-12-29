@@ -20,6 +20,7 @@ from library.catalog import Catalog
 from library import content_screen, operator_names
 from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
+from library.origins import source_retired
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
 from library.publication import Capacity, Publisher, private_tree, publication_lock, rename_atomic, verify
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison
@@ -360,7 +361,10 @@ class AdmissionRecovery(Publisher):
             return
         target = self.target_path(op['target'])
         if op['phase'] == 'committed':
-            current = state['assets'].get(op['asset'], {}).get('admission', {})
+            asset = state['assets'].get(op['asset'], {})
+            if operator_names.duplicate(asset) and source_retired(asset):
+                return  # Source retirement deletes the private CBZ of an operator duplicate.
+            current = asset.get('admission', {})
             if current.get('operation') == op['id']:
                 self.verify_committed(target, {**op, 'operation': op['id']})
             return

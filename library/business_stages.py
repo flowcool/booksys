@@ -14,6 +14,7 @@ from library import content_screen, operator_names, series_blocks
 from library.identification_limit import manual_reason
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
+from library.origins import source_retired
 from library.primitives import LibraryError, digest
 from library.publication import Capacity
 from library.stage_model import Task, Obligation, StepResult, instant, METHODS
@@ -143,7 +144,7 @@ class BusinessStages:
         if content_screen.matches(asset, origins):
             revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
-        if operator_names.duplicate(asset):
+        if operator_names.duplicate(asset) or source_retired(asset):
             return result
         if rule := content_screen.operator_rule(state, key):
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
@@ -248,7 +249,7 @@ class BusinessStages:
                 return StepResult('done', prepared=self.catalog.prepare(state), successors=successors)
             state, found = search(self.catalog, task.entity, self.providers, [], reception=self.reception, now=now)
             asset = state['assets'][task.entity]
-            if content_screen.excluded(asset):
+            if content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset):
                 return StepResult('done', prepared=self.catalog.prepare(state))
             if not found.outcome:
                 # The file was already in manual treatment, so this older task did not search it.

@@ -97,6 +97,19 @@ class RetirementTests(unittest.TestCase):
 
 
 
+    def test_package_of_an_asset_with_a_retired_source_closes(self):
+        with (tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as work,
+              patch('library.decode.WORK_ROOT', work)):  # The runner has no default work directory.
+            store, reception, collector, original, client = fixture(Path(directory), self)
+            state = store.read()
+            asset, = state['assets']
+            state['assets'][asset]['source_retirement'] = {'sources': [{'origin': 'other'}], 'private': []}
+            store.save(state, expected=state['revision'])
+            service = Retirement(client, store, reception, collector / 'monitor.yaml', collector / 'state.yaml')
+            result = service.process(SOURCE)
+            self.assertEqual((result['outcome'], client.removed), ('retired', [1]), result)
+            self.assertTrue(original.exists())
+
     def test_active_processing_hooks_and_unexpected_missing_packages_block_removal(self):
         for case in ('active', 'extract', 'scripts', 'missing', 'changed-url', 'changed-bytes', 'unknown-state', 'changed-fid'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:

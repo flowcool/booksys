@@ -256,3 +256,98 @@ compatible worker for recovery or, after exact restoration and manifest
 verification, archive each incompatible receipt directory under a separate
 private recovery path before starting v0.2.71. Preserve those directories
 and their reconstruction seals.
+
+## Retirement of adult sources
+
+`BOOKSYS_SOURCE_RETIREMENT` selects the automatic deletion of adult source files.
+Spec 0001 defines the rules. The values are:
+
+- `off` (default): keep all sources.
+- `adult`: delete the eligible files of the adult Telegram feeds.
+- `all`: refused at start. pyLoad packages, multipart sets and bundles still
+  need their source files.
+
+Set the variable on the `copies` worker only. Give this worker a writable mount
+of the Telegram archive. Keep the mount read-only for the other workers. The
+`reading-retire` queue first retires the private CBZ, then deletes the source.
+There is no delay. The setting also selects the earlier publications. The worker
+does at most one retirement between two copies or publications. It takes the
+newest admission first, so the earlier publications wait for the new ones.
+
+For an accepted source, the private step does not rebuild the CBZ. It hashes the
+source and the public file once, and the source step uses the same hashes if the
+file identities did not change. All other assets keep the exact rebuild. The
+retirement receipt has `proof_method: published_copy`. `restore` and
+`rebuild-check` still rebuild from the source while it is present.
+
+If the public file is absent or changed, the item is `blocked` and the private
+CBZ stays. The `retire-sources` command does not retire a private CBZ. After the
+correction, use `library.reading_retirement` with `retire`, then `reclaim`, then
+apply the asset.
+
+A refused asset keeps all its files. Its `reading-retire` item is `blocked` and
+`wait_reason` gives the refusal:
+
+| Refusal | Meaning |
+|---|---|
+| `reading_missing`, `reading_changed` | The public file is absent or differs from its receipt. |
+| `reading_not_published`, `reading_unconfirmed` | No committed reading receipt. |
+| `private_copy_present`, `private_copy_unproven` | The private CBZ is not retired. |
+| `duplicate_published` | The duplicate has a reading receipt of its own. |
+| `blocked_but_published` | An operator series rule blocks an asset that has a reading receipt. All files stay. Decide on the public file first. |
+| `kept_copy_not_eligible` | The kept copy is excluded, or is a duplicate. |
+| `source_work_pending`, `copy_recovery_pending` | Other work uses the asset. |
+| `source_shared`, `source_unsupported`, `source_not_validated` | The file or its feed is not eligible. |
+| `source_missing`, `file_changed`, `unsafe_path` | The file is not the received file. |
+| `inputs_changed` | The asset changed during the run. |
+| `source_retirement_off` | The setting was turned off after the item was queued. |
+
+`source_work_pending` and `source_retirement_off` start again without an
+operator. For the other refusals, correct the cause, then apply the asset with
+the command below. A read-only or absent mount makes the item wait.
+
+### First lot
+
+Use the command before you set the variable. It ignores the variable. The scope
+is always `adult`. It previews by default and writes nothing:
+
+```sh
+python -m library.cli --state STATE retire-sources --library LIBRARY --limit 20
+```
+
+The report gives the eligible assets, files and bytes, and the refused assets
+for each reason. `classes` gives separate totals for `published`,
+`operator_duplicate` and `operator_block`, with the source bytes and the private
+CBZ bytes. It reads each file in full, as the apply does. `--quick`
+compares sizes only: use it for the full list. Put the approved SHA-256 values in
+a file, one on each line, then apply that exact list:
+
+```sh
+python -m library.cli --state STATE retire-sources --library LIBRARY --assets lot.txt
+python -m library.cli --state STATE retire-sources --library LIBRARY --assets lot.txt --apply
+```
+
+`--apply` needs an exact `--assets` list. `--limit` is for the preview only. The
+apply repeats all checks for each asset. It stops at the first unexpected error
+and reports the completed assets. Run the same command again to resume. `busy` means that a worker held a lock.
+
+### Recovery and rollback
+
+The deletion is final. Only a storage snapshot or a new download can return a source.
+Set the variable to `off` to stop. Work that has started keeps its intent. The
+command finishes it.
+
+The asset field `source_retirement` holds the receipts. The origin availability
+is `retiring` after the intent and `retired` after the deletion. A release before
+this function reads these records. It ignores origins that are not `validated`, so
+it schedules no evidence or copy. It does not resume an intent: finish the
+pending assets before the rollback. Its manual `reconcile` and `admit` commands
+stop on an operator duplicate whose private CBZ was deleted. Its workers check
+one asset at a time and do not read that duplicate. A blocked asset loses its
+private CBZ only when it has no reading receipt, so the older retirement queue
+never needs that file. It accepts a `published_copy` receipt. If a retirement
+stopped before its seal, it does the full rebuild from the source.
+
+A command that needs the source, such as `rebuild-check` or `restore` after a
+reclaim, fails with a clear error. This is also true when another message brings
+the same bytes again.

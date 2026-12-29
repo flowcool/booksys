@@ -428,7 +428,9 @@ unclear licence is not copied into this project without a clear reuse grant.
 
 ## Outputs and lifecycle
 
-Keep original downloads unchanged. All managed comic copies are CBZ. Validate
+Keep original downloads unchanged. The only deletion is the
+[adult source retirement](0001-portable-comic-library.md#adult-source-retirement)
+of spec 0001. All managed comic copies are CBZ. Validate
 source integrity and converted page content independently. Keep source and output
 hashes separate. Preserve journals, decided evidence and recovery revisions.
 
@@ -574,7 +576,9 @@ reviews a list and marks each approved file name.
 - The same list can confirm a duplicate (`DOUBLON`). The asset is excluded
   with reason `operator_duplicate` only when the copy to keep has a confirmed
   reading publication. A published asset and a kept copy are never excluded.
-  No row and no file is deleted, so the same bytes are not taken in again.
+  The row stays, so the same bytes are not taken in again. The exclusion deletes
+  no file. Source retirement can delete the source and private CBZ later. The
+  exclusion then has no reversal.
   The content screen reason has priority and is never replaced.
 - A review list can propose a name from the file name and its caption. A
   proposal is not a decision. Only the operator writes `OUI`.

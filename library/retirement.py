@@ -13,7 +13,7 @@ from library.relocation import matches_retained
 from library.primitives import LibraryError, LibraryLockBusy, digest, lock, now
 from library.operational_state import CollectorState,NativeHistory,OperationalCompletion
 from library.reception import reception_path
-from library.origins import resolve_asset, verify_source_parts
+from library.origins import resolve_verified_origin, verify_source_parts
 from library.readers import fingerprint, sha256
 from mirrors import host_sets, link_identity
 from retirement_history import evidence_digest, history_path, package_identity, read_history, same_package
@@ -93,7 +93,9 @@ class Retirement:
             raise LibraryError('Required input lacks technical proof')
         if state['assets'].get(origin['sha256'], {}).get('status') != 'validated':
             raise LibraryError('Required asset lacks technical validation')
-        resolve_asset(self.store, self.reception, state, origin['sha256'])
+        # A retired asset can still have this downloader file. Its package closes in the usual way.
+        resolve_verified_origin(self.store, self.reception, state, origin['sha256'], reuse_intake_digest=False,
+                                allow_retired=True)
         self._file_proof(origin['path'], proofs, scope='state' if origin.get('parent_origin') else 'reception',
                          expected=origin['sha256'])
 

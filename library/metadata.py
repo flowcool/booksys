@@ -432,14 +432,17 @@ def _search_bookys_heading(state: dict[str, Any], asset_id: str, client: BDneXCl
 def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]], *, reception: Path | None = None,
            family_only: bool = False) -> dict[str, Any]:
-    from library import content_screen
+    from library import content_screen, operator_names
     from library.identification_limit import interrupted
+    from library.origins import source_retired
     from library.telegram_family import with_telegram_family, without_telegram_family
 
     state = store.result_set('identify', {'assets': [asset_id]}, media=False)
     if content_screen.apply(state, asset_id):
         return state
     asset = state['assets'][asset_id]
+    if operator_names.duplicate(asset) or source_retired(asset):
+        return state
     before = dict(asset)
     try:
         if not family_only:
@@ -745,14 +748,16 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
 def search(store: Catalog, asset_id: str, providers: Providers, references: list[tuple[str, str]], *,
            now: datetime, reception: Path | None = None) -> tuple[dict[str, Any], Search]:
     """Search one file and count the search. The worker and the operator command both use this path."""
-    from library import content_screen
+    from library import content_screen, operator_names
     from library.identification_limit import Search, assess, manual_reason, record_search
+    from library.origins import source_retired
 
     start = len(providers.events)
     state = prepare_enrichment(store, asset_id, providers, references, reception=reception)
     asset = state['assets'][asset_id]
-    if content_screen.excluded(asset) or (not references and isinstance(state, WorkingState)
-                                          and manual_reason(state.original['assets'][asset_id])):
+    if (content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset)
+            or (not references and isinstance(state, WorkingState)
+                and manual_reason(state.original['assets'][asset_id]))):
         return state, Search()  # Nothing was searched.
     result = assess(asset, providers.events[start:])
     if result.outcome == 'done' and not references:  # A reference is an operator action.

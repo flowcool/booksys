@@ -17,7 +17,7 @@ from library.file_evidence import (VisionReader, configured_key, configured_mode
 from library.file_pages import BARCODE_METHOD
 from library.identification_limit import manual_reason
 from library.mistral_batch import Batch, RETRY_SECONDS
-from library.origins import resolve_asset
+from library.origins import resolve_asset, source_retired
 from library.primitives import LibraryError, digest, lock
 from library.readers import scan_barcodes
 from library.stage_model import Obligation, METHODS, StepResult, Task
@@ -53,7 +53,8 @@ def accepted_identity(asset: dict[str, Any]) -> bool:
 
 
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
-    if content_screen.excluded(asset) or operator_names.duplicate(asset) or manual_reason(asset):
+    if (content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset)
+            or manual_reason(asset)):
         return None
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None

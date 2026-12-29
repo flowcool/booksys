@@ -63,6 +63,12 @@ def parser() -> argparse.ArgumentParser:
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
+    sources = commands.add_parser('retire-sources', help='Delete adult source files that are no longer needed')
+    sources.add_argument('--library', type=Path, required=True)
+    sources.add_argument('--assets', type=Path, help='File with the exact asset SHA-256 values, one on each line')
+    sources.add_argument('--limit', type=int, help='Stop the preview after this many eligible assets')
+    sources.add_argument('--quick', action='store_true', help='Preview without file hashes')
+    sources.add_argument('--apply', action='store_true', help='Delete; the default only previews')
     blocks = commands.add_parser('preview-series-blocks', help='Show the recorded files that a series block file names')
     blocks.add_argument('rules', type=Path, help='YAML rule file')
     reset = commands.add_parser('reset-identification', help='Search files in manual treatment again')
@@ -178,6 +184,11 @@ def run(args: argparse.Namespace) -> Any:
         from library.operator_names import restore_duplicate
 
         return restore_duplicate(store, args.asset, apply_changes=args.apply)
+    if args.command == 'retire-sources':
+        from library.source_retirement import retire_sources
+
+        return retire_sources(store, args.library, assets=args.assets, limit=args.limit, quick=args.quick,
+                              apply_changes=args.apply)
     if args.command == 'reset-identification':
         from library.operator_names import reset_identification
 
@@ -217,13 +228,13 @@ def main() -> int:
     args = parser().parse_args()
     try:
         if args.command in ('status', 'preflight', 'export-names', 'preview-series-blocks') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
-                                                               'restore-duplicate', 'reset-identification',
+                                                               'restore-duplicate', 'reset-identification', 'retire-sources',
                                                                'recheck-reviews') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.
             # Name decisions check each asset and its own copy journal, so discovery and the workers can run.
-            live = args.command in ('approve-names', 'restore-duplicate', 'reset-identification')
+            live = args.command in ('approve-names', 'restore-duplicate', 'reset-identification', 'retire-sources')
             with (lock(args.state / 'library-cycle.lock', blocking=False, shared=live),
                   lock(args.state / 'operator-names.lock', blocking=False) if live else nullcontext()):
                 if args.command not in ('admit', 'reconcile', 'recheck-reviews') and not live:

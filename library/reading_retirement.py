@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import zipfile
 
 import yaml
@@ -30,6 +30,9 @@ from library.reading_journal import JournalCache
 from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, path_key
 from library.reading_relocation import ReadingRelocation, moves_from
 from library.transform import transform_archive
+
+if TYPE_CHECKING:
+    from library.source_retirement import SourceRetirement
 
 
 def retirement_path(root: Path, operation: str) -> Path:
@@ -157,7 +160,9 @@ def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) 
 
 
 class ReadingRetirement:
-    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher):
+    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher, *,
+                 cache: JournalCache | None = None):
+        self.cache: JournalCache = {} if cache is None else cache
         self.store, self.reception, self.root, self.reading = store, reception, root, reading
         if any(not path.is_absolute() or path.resolve() != path for path in (reception, root, reading.root)):
             raise LibraryError('Retirement requires absolute roots without symlinks')
@@ -170,7 +175,8 @@ class ReadingRetirement:
         self.operations = CopyOperations(store.backend()._database, 'admission')
 
     def run(self, asset: str, operation: str, sha: str, *, action: str = 'preview',
-            published_sha: str | None = None) -> dict[str, Any]:
+            published_sha: str | None = None, sources: SourceRetirement | None = None) -> dict[str, Any]:
+        """With sources, a verified published copy replaces the rebuild of a private CBZ whose source goes next."""
         published_sha = sha if published_sha is None else published_sha
         if not all(re.fullmatch('[0-9a-f]{64}', value) for value in (asset, sha, published_sha)):
             raise LibraryError('Retirement requires exact asset and artifact hashes')
@@ -179,12 +185,14 @@ class ReadingRetirement:
         if action not in ('retire', 'restore', 'reclaim', 'rebuild-check', 'retire-and-reclaim'):
             raise LibraryError('Invalid retirement action')
         with publication_lock(self.store.directory, self.root), lock(self.reading.state / 'reading-copy.lock', blocking=False):
-            return self._run(asset, operation, sha, published_sha, action)
+            return self._run(asset, operation, sha, published_sha, action,
+                             sources if action == 'retire-and-reclaim' else None)
 
-    def _run(self, asset: str, operation: str, sha: str, published_sha: str, action: str) -> dict[str, Any]:
+    def _run(self, asset: str, operation: str, sha: str, published_sha: str, action: str,
+             sources: SourceRetirement | None = None) -> dict[str, Any]:
         directory = retirement_path(self.root, operation)
         self.reading.guard()
-        reservations = self.reading.records()
+        reservations = self.reading.records(cache=self.cache)
         matches = [(issue, row) for issue, row in reservations.items() if row['asset'] == asset]
         if len(matches) != 1 or matches[0][1]['pending'] or matches[0][1]['sha256'] != published_sha:
             raise LibraryError('Exact completed reading handoff is missing')
@@ -204,7 +212,9 @@ class ReadingRetirement:
         current, retained = path / 'book.cbz', directory / 'book.cbz'
         public = (self._public_copy(issue, reservations)
                   if action == 'retire-and-reclaim' and receipt is None and sha == published_sha else None)
-        private_identity = fingerprint(current) if public is not None else None
+        private = retained if retained.exists() else current
+        private_identity = (fingerprint(private) if (public is not None or sources is not None) and private.exists()
+                            else None)
         verify_private_admission(self.root, path, admission)
         seal = seal_for(directory, receipt) if receipt is not None else None
         if action in ('reclaim', 'reclaim-preview', 'rebuild-check') and (receipt is None or current.exists()):
@@ -228,12 +238,22 @@ class ReadingRetirement:
             if action == 'restore':
                 sync_dir(path)
             return {**result, 'status': 'restored', 'retained_bytes': 0}
-        if action == 'retire-and-reclaim' and seal is not None and not retained.exists():
-            sync_dir(directory)
+        if (action in ('reclaim', 'reclaim-preview', 'retire-and-reclaim') and seal is not None
+                and not retained.exists()):
+            if action != 'reclaim-preview':
+                sync_dir(directory)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
-        origin_id, source, source_identity = resolve_verified_origin(
-            self.store, self.reception, state, asset, reuse_intake_digest=public is None)
-        public_identity = verify_source_identity(public, sha) if public is not None else None
+        proof = sources.published_proof(asset) if sources is not None else None
+        public_identity: FileIdentity | None = None
+        if proof is not None and proof.public is not None:
+            origin_id = proof.sources[0]['origin']
+            source, source_identity = proof.source
+            public, public_identity = proof.public
+        else:
+            origin_id, source, source_identity = resolve_verified_origin(
+                self.store, self.reception, state, asset, reuse_intake_digest=public is None)
+            if public is not None:
+                public_identity = verify_source_identity(public, sha)
 
         def verify_handoff() -> None:
             self.store.verify_result(conflict)
@@ -244,12 +264,23 @@ class ReadingRetirement:
                 if fingerprint(public) != public_identity or fingerprint(source) != source_identity:
                     raise LibraryError('Verified reading copy or original changed during retirement')
 
+        def unlink_check() -> Callable[[], None] | None:
+            if public is None or private_identity is None:
+                return None
+            moved = fingerprint(retained)
+            # The move can change ctime. Device, inode, size and mtime must survive.
+            if moved[:4] != private_identity[:4]:
+                raise LibraryError('Private CBZ changed during retirement')
+
+            def verify_before_unlink() -> None:
+                verify_handoff()
+                if fingerprint(retained) != moved:
+                    raise LibraryError('Private CBZ changed during retirement')
+
+            return verify_before_unlink
+
         result['origin'] = origin_id
         if action in ('reclaim', 'reclaim-preview'):
-            if not retained.exists():
-                if action == 'reclaim':
-                    sync_dir(directory)
-                return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
             result['potential_reclaim_bytes'] = retained.stat().st_blocks * 512
         if action == 'retire' and seal is not None:
             return {**result, 'status': 'reclaimed' if not retained.exists() else 'reclaim_pending'}
@@ -275,15 +306,16 @@ class ReadingRetirement:
             return {**result, 'status': 'restored', 'retained_bytes': 0}
         if action in ('reclaim', 'rebuild-check') or (action == 'retire-and-reclaim' and retained.exists()):
             assert receipt is not None
-            xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
-            with self._reconstruct(source, source_identity, xml, asset, sha, size):
-                pass
-            self.store.verify_result(state.conflict)
+            if public is None:
+                xml = base64.b64decode(receipt['comicinfo_base64'], validate=True)
+                with self._reconstruct(source, source_identity, xml, asset, sha, size):
+                    pass
+            verify_handoff()
             if action == 'rebuild-check':
                 return {**result, 'status': 'rebuilt_and_verified'}
             if action == 'retire-and-reclaim' and current.exists():
                 self._move(current, retained)
-            self._reclaim(directory, retained, receipt, origin_id, size, seal)
+            self._reclaim(directory, retained, receipt, origin_id, size, seal, before_unlink=unlink_check())
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         if not retained.exists():
@@ -302,31 +334,18 @@ class ReadingRetirement:
                     'private_target': admission['target'], 'manifest': admission['manifest'], 'reading': reading,
                     'origin': origin_id, 'comicinfo_base64': base64.b64encode(xml).decode('ascii')}
                 if public is not None:
-                    receipt['proof_method'] = 'identical_public_cbz'
+                    receipt['proof_method'] = 'identical_public_cbz' if sha == published_sha else 'published_copy'
                 atomic_yaml(directory / 'receipt.yaml', receipt, exclusive=True)
                 sync_dir(directory.parent)
                 sync_dir(recovery)
-        if private_identity is not None:
+        if public is not None:
             verify_handoff()
             if fingerprint(current) != private_identity:
                 raise LibraryError('Private CBZ changed during retirement')
         self._move(current, retained)
         if action == 'retire-and-reclaim':
             assert receipt is not None
-            before_unlink: Callable[[], None] | None = None
-            if private_identity is not None:
-                moved = fingerprint(retained)
-                # The move can change ctime. Device, inode, size and mtime must survive.
-                if moved[:4] != private_identity[:4]:
-                    raise LibraryError('Private CBZ changed during retirement')
-
-                def verify_before_unlink() -> None:
-                    verify_handoff()
-                    if fingerprint(retained) != moved:
-                        raise LibraryError('Private CBZ changed during retirement')
-
-                before_unlink = verify_before_unlink
-            self._reclaim(directory, retained, receipt, origin_id, size, seal, before_unlink=before_unlink)
+            self._reclaim(directory, retained, receipt, origin_id, size, seal, before_unlink=unlink_check())
             verify_private_admission(self.root, path, admission)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         verify_private_admission(self.root, path, admission)
@@ -336,9 +355,8 @@ class ReadingRetirement:
         relative = target_path(records[issue]['target'])
         if self.reading.paused or relative.parts[0] == ADULT_ROOT:
             return None
-        cache: JournalCache = {}
         try:
-            locations = self.reading.locations(records, cache=cache)
+            locations = self.reading.locations(records, cache=self.cache)
         except LibraryLockBusy:
             return None
         target = path_key(str(relative))
@@ -347,7 +365,7 @@ class ReadingRetirement:
         ) != 1:
             return None
         if relative.parts[0] == FAMILY_ROOTS['Periodical']:
-            relocation = ReadingRelocation(self.reading, adult=True, cache=cache).state()
+            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache).state()
             if relocation and relocation['phase'] == 'complete' and any(
                 move.issue == issue for move in moves_from(relocation['plan'], adult=True)
             ):

@@ -19,6 +19,14 @@ class TelegramSourceUnavailable(OSError):
     """The archive source is temporarily unavailable."""
 
 
+SOURCE_RETIRED = ('retiring', 'retired')  # Origin states after the durable deletion intent.
+
+
+def source_retired(asset: dict[str, Any]) -> bool:
+    """The source is deleted, or its deletion has started. This state is final for every stage."""
+    return bool(asset.get('source_retirement'))
+
+
 def is_archive_origin(origin: dict[str, Any]) -> bool:
     return "telegram" in origin and origin["path"].startswith(ARCHIVE_PREFIX)
 
@@ -97,8 +105,12 @@ def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[
 
 
 def resolve_verified_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str, *,
-                            reuse_intake_digest: bool = True) -> tuple[str, Path, FileIdentity]:
+                            reuse_intake_digest: bool = True,
+                            allow_retired: bool = False) -> tuple[str, Path, FileIdentity]:
     from library.bundles import same_members, verify_directory
+    # The same bytes from another message do not make a retired asset usable again.
+    if source_retired(state['assets'][asset_id]) and not allow_retired:
+        raise LibraryError('The source was deleted after its publication or exclusion')
     errors = []
     for oid in state['assets'][asset_id]['origins']:
         origin = state['origins'][oid]

@@ -215,6 +215,11 @@ class StageRuntime:
             if blocked(current, task.entity):
                 return closed  # Settle the exclusion without a provider or a copy.
             asset = current['assets'][task.entity]
+            from library.operator_names import duplicate
+            from library.origins import source_retired
+
+            if duplicate(asset) or source_retired(asset):
+                return 'superseded' if task.stage == 'copies' else closed  # No later prerequisite can arrive.
             if task.stage == 'copies':
                 from library.admission import current_projection
                 from library.reader_selection import copies_signature

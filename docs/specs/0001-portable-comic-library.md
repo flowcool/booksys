@@ -6,7 +6,8 @@ See the [architecture](../architecture.md) and the
 
 Keep a local library usable without Bookys or a specific reading application.
 Process tracked Booksys PDF, CBZ and CBR inputs and finished single-volume ZIP
-and RAR page archives. Preserve original downloads.
+and RAR page archives. Preserve original downloads, except the adult sources
+that [source retirement](#adult-source-retirement) deletes.
 Track completed Telegram receipts as reception input. Validate the retained
 file through the shared external reader before metadata or copy work starts.
 Keep unrelated downloader files outside this pipeline.
@@ -53,8 +54,8 @@ chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
-reader-facing file after publication. Keep the original and the private Booksys
-admission. Infra owns Komga deployment.
+reader-facing file after publication. Keep the private Booksys admission
+record. Keep the original unless source retirement applies. Infra owns Komga deployment.
 Bookys and Telegram admissions committed before the continuous cutoff use the same rules
 through the historical backfill setting in [runtime](../runtime.md#continuous-reading-publication).
 
@@ -92,6 +93,51 @@ reclaim. Booksys writes the receipt and seal before it removes the private
 bytes. The receipt records when Booksys used the public CBZ as proof.
 Booksys keeps the original and the reconstruction inputs. The retired
 admission stays in the catalogue history.
+
+If source retirement is on and accepts the source of the asset, Booksys does not
+reconstruct the private CBZ (Florent decision 2026-12-29). The source goes next,
+so the proof has no later use. Booksys verifies the source and the public CBZ
+against its reading receipt instead, and checks them again before it removes the
+private bytes. The receipt records `published_copy`. If the public CBZ is absent
+or changed, the private CBZ stays.
+
+## Adult source retirement
+
+Florent decision 2026-12-29. The final reading CBZ replaces the downloaded adult
+source. The deployment setting is off by default. It names its scope. Only
+`adult` exists: the direct files of the adult Telegram feeds.
+
+Three classes are eligible:
+
+- A published asset. Its reading receipt is committed, its public file has the
+  SHA-256 of that receipt now, and its private CBZ is already retired.
+- An operator duplicate (`DOUBLON`). The same publication checks apply to the kept
+  copy, which must not be excluded or be a duplicate of another asset. The
+  duplicate must have no reading receipt of its own. Booksys also deletes its
+  private CBZ files. A duplicate that reader selection found alone is not in
+  this class.
+- An asset that an operator series rule blocks. No publication is necessary. If
+  the asset has a reading receipt, Booksys deletes nothing and reports it: the
+  operator decides.
+  Booksys also deletes its private CBZ files.
+  The automatic text screen alone does not make an asset eligible.
+
+All linked files of the asset must pass, or none is deleted. Each file must be a
+regular file under its source root, without a symbolic link, with the size and
+SHA-256 of the intake receipt. No other asset or origin can use it, and no work
+can be active for the asset. Bundles, bundle members, multipart sets, pyLoad
+downloads and files outside the adult feeds are not eligible.
+
+Private CBZ files include the retained generations. The fiche stays.
+
+Booksys first records one intent for all files of the asset. It repeats the
+checks under the publication and catalogue locks, deletes the files, syncs the
+directories and records one receipt for each file. An interrupted run resumes from the intent.
+
+A retired source is a final state. No stage reads the asset again, converts it
+or reports the absent file as a failure. A later metadata or method change does
+not touch the published file. The same bytes from another message stay attached
+to the same asset, and Booksys deletes them under the same rules.
 
 ## Bundle limits
 

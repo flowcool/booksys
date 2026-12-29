@@ -12,7 +12,7 @@ from typing import TypeVar, cast
 import psycopg
 
 from library.catalog import Catalog
-from library import content_screen, series_blocks
+from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.operator_names import duplicate
@@ -84,7 +84,7 @@ def service(catalog: Catalog, library: Path, reception: Path | None = None) -> R
     if backfill not in ('0', '1'):
         raise LibraryError('BOOKSYS_READING_BACKFILL must be 0 or 1')
     return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception,
-                             backfill=backfill == '1')
+                             backfill=backfill == '1', retire_sources=source_retirement.automatic())
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -99,7 +99,8 @@ def cutoff_at(setting: str) -> datetime:
 
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
-                 cutoff: datetime, *, reception: Path | None = None, backfill: bool = False):
+                 cutoff: datetime, *, reception: Path | None = None, backfill: bool = False,
+                 retire_sources: bool = False):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
         # Backfill admits committed admissions from before the cutoff, including journals without committed_at.
         self.backfill = backfill
@@ -110,13 +111,16 @@ class ReadingContinuous:
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.publication_gate, claim=self.claim, receipt=self.readback)
-        self.retirement = ReadingRetirement(catalog, reception, library, publisher) if reception else None
+        self.journal_cache: JournalCache = {}
+        self.retirement = (ReadingRetirement(catalog, reception, library, publisher, cache=self.journal_cache)
+                           if reception else None)
         self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
+        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher, cache=self.journal_cache)
+                        if self.retirement and retire_sources else None)
         self.retirement_after = ''
-        self.journal_cache: JournalCache = {}
         self.records: dict[str, Record] = {}
         self.retirement_records: dict[str, Record] = {}
         self.admissions: AdmissionInputs = {}
@@ -242,19 +246,11 @@ class ReadingContinuous:
                     # Bounded replay closes the gap between a receipt and its retirement obligation.
                     page = sorted(asset for asset in published if asset > self.retirement_after)[:PAGE]
                     assets = sorted(set(assets).union(page))
-            if assets:
+            if assets or (full and self.sources):
                 with self.store._database.connection(write=True) as db:
-                    rows = db.execute("""
-                        SELECT p.asset, p.operation FROM asset_admission p
-                        JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-                        LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=p.asset
-                        WHERE p.asset=ANY(%s) AND o.status='classified' AND o.phase='committed'
-                            AND (w.input_rev IS DISTINCT FROM p.operation OR w.method IS DISTINCT FROM %s)
-                        ORDER BY p.asset
-                        """, (assets, RETIRE_METHOD)).fetchall()
-                    for asset, operation in rows:
-                        self.retirement_work.add_in(db, 'reading-retire', asset, input_rev=operation,
-                                                    method=RETIRE_METHOD, now=now)
+                    for asset, revision, method in self.retirement_inputs(db, assets, operator=full):
+                        self.retirement_work.add_in(db, 'reading-retire', asset, input_rev=revision,
+                                                    method=method, now=now, replay=method != RETIRE_METHOD)
             if full:
                 self.retirement_after = page[-1] if len(page) == PAGE else ''
                 self.retirement_catch_up = self.retirement_catch_up and bool(self.retirement_after)
@@ -265,8 +261,49 @@ class ReadingContinuous:
         except psycopg.Error as exc:
             raise LibraryError('Reading retirement queue storage unavailable') from exc
 
+    def retirement_inputs(self, db: DeadlineConnection, assets: list[str], *,
+                          operator: bool) -> list[tuple[str, str, str]]:
+        if self.sources is None:
+            return db.execute("""
+                SELECT p.asset, p.operation, %(method)s FROM asset_admission p
+                JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+                LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=p.asset
+                WHERE p.asset=ANY(%(assets)s) AND o.status='classified' AND o.phase='committed'
+                    AND (w.input_rev IS DISTINCT FROM p.operation
+                         OR NOT coalesce(starts_with(w.method, %(method)s), FALSE))
+                ORDER BY p.asset
+                """, {'assets': assets, 'method': RETIRE_METHOD}).fetchall()
+        rows = db.execute(f"""
+            SELECT a.id, p.operation, %(method)s || coalesce(%(suffix)s || sources.files, '')
+            FROM asset_admission p JOIN assets a ON a.id=p.asset
+            JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
+            LEFT JOIN asset_evidence e ON e.asset=a.id
+            LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=a.id
+            CROSS JOIN LATERAL (SELECT {source_retirement.FILES} AS files) sources
+            WHERE a.id=ANY(%(assets)s) AND o.status='classified' AND o.phase='committed'
+                AND NOT coalesce(a.disposition='exclude' AND a.disposition_reason=%(screen)s
+                                 AND jsonb_typeof(e.details::jsonb->'operator_block')='object', FALSE)
+                AND (w.input_rev IS DISTINCT FROM p.operation
+                     OR NOT coalesce(starts_with(w.method, %(method)s), FALSE)
+                     OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || %(suffix)s || sources.files)
+                     OR {source_retirement.recheck('TRUE')})
+            ORDER BY a.id
+            """, {**source_retirement.parameters(), 'assets': assets, 'method': RETIRE_METHOD,
+                  'suffix': source_retirement.METHOD}).fetchall()
+        if operator:
+            rows += source_retirement.operator_work(db, RETIRE_METHOD + source_retirement.METHOD)
+        return rows
+
+    def retire_source(self, asset: str) -> StepResult:
+        if self.sources is None:
+            raise source_retirement.SourceHeld(source_retirement.SETTING_OFF)
+        result = self.sources.retire(asset)
+        return StepResult('done', diagnostic={'detail': f"Source retirement {result['reason']}: {result['bytes']} bytes"})
+
     def reclaim(self, task: Task, now: datetime) -> StepResult:
         assert self.retirement is not None
+        if task.input_revision in (source_retirement.DUPLICATE, source_retirement.BLOCKED):
+            return self.retire_source(task.entity)
         records = self.publisher.records(cache=self.journal_cache)
         reading = reservation(records, task.entity)
         if reading is None or reading['pending']:
@@ -276,9 +313,12 @@ class ReadingContinuous:
         if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
             return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
         result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
-                                     action='retire-and-reclaim', published_sha=reading['sha256'])
+                                     action='retire-and-reclaim', published_sha=reading['sha256'],
+                                     sources=self.sources)
         if result['status'] not in ('reclaimed', 'restored'):
             raise LibraryError('Unexpected reading retirement result')
+        if source_retirement.METHOD in task.method:
+            return self.retire_source(task.entity)
         return StepResult('done', diagnostic={'detail': 'Private CBZ retirement ' + result['status']})
 
     def discover(self, now: datetime, records: dict[str, Record] | None = None, *,
