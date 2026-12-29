@@ -78,6 +78,9 @@ source scope, use one exact manifest with at most 50 entries. Each entry
 must give the asset SHA-256, current committed admission operation, CBZ
 SHA-256 and exact reading target. Use schema 1 with an `entries` array of
 objects with fields `asset`, `operation`, `sha256` and `target`.
+The historical standalone requires an accepted standalone series proof or
+an explicit qualified standalone name. A catalogue album with no number
+alone does not qualify for this exact historical operation.
 
 Preview the complete manifest with the current copies role's state, private
 library and reading mount.
@@ -94,7 +97,8 @@ continuous source scope. A pending metadata task, conflicting copy, changed
 admission, changed target or uncertain receipt stops the command. Completed
 receipts for the same asset and approved target do not cause another copy.
 Check the journal after any interrupted execution before deciding to resume.
-The output includes the published SHA-256 for each complete receipt. An adult
+The command emits each complete receipt and its published SHA-256 before
+starting the next entry. A failed entry identifies its asset. An adult
 copy can have a different published digest because the normal publisher sets
 its required ComicInfo rating.
 

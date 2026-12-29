@@ -58,34 +58,39 @@ class ReadingPublicationTests(unittest.TestCase):
             with self.assertRaises(LibraryError):
                 exact_manifest(manifest, 'f' * 64)
             entries = exact_manifest(manifest, proof)
-            self.assertEqual(publish_exact(catalog, self.root.parent, self.publisher, entries,
-                                           apply=False)[0]['disposition'], 'candidate')
+            self.assertEqual(next(publish_exact(catalog, self.root.parent, self.publisher, entries,
+                                                apply=False))['disposition'], 'candidate')
             self.assertFalse((self.root / target).exists())
             wrong_target = [{**entries[0], 'target': 'bd/_oneshots/Wrong.cbz'}]
             with self.assertRaises(LibraryError):
-                publish_exact(catalog, self.root.parent, self.publisher, wrong_target, apply=True)
+                list(publish_exact(catalog, self.root.parent, self.publisher, wrong_target, apply=True))
             store.classified_works.return_value = [('c' * 64, {'work_result': {
                 'work': {'title': 'Standalone'}}})]
             with self.assertRaisesRegex(LibraryError, 'Another classified copy'):
-                publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+                list(publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True))
             store.classified_works.return_value = []
+            connection.execute.return_value.fetchall.return_value = [
+                ('c' * 64, {'title': 'Different'}, {'title': 'Standalone'})]
+            with self.assertRaisesRegex(LibraryError, 'Another classified copy'):
+                list(publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True))
+            connection.execute.return_value.fetchall.return_value = []
             connection.execute.return_value.fetchone.return_value = ('ready',)
             with self.assertRaisesRegex(LibraryError, 'waits for metadata'):
-                publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+                list(publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True))
             connection.execute.return_value.fetchone.return_value = None
             asset['admission']['operation'] = 'c' * 32
             with self.assertRaises(LibraryError):
-                publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+                list(publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True))
             self.assertFalse((self.root / target).exists())
             asset['admission']['operation'] = operation
-            self.assertEqual(publish_exact(catalog, self.root.parent, self.publisher, entries,
-                                           apply=True)[0]['disposition'], 'published')
+            self.assertEqual(list(publish_exact(catalog, self.root.parent, self.publisher, entries,
+                                                apply=True))[0]['disposition'], 'published')
             self.assertEqual((self.root / target).read_bytes(), self.source.read_bytes())
             selected = self.publisher.records()[book.issue_key]
             self.assertFalse(selected['pending'])
             self.assertEqual(selected['asset'], book.asset)
-            self.assertEqual(publish_exact(catalog, self.root.parent, self.publisher, entries,
-                                           apply=True)[0]['disposition'], 'already_published')
+            self.assertEqual(list(publish_exact(catalog, self.root.parent, self.publisher, entries,
+                                                apply=True))[0]['disposition'], 'already_published')
             self.assertTrue(select.call_args.kwargs['require_selection'])
 
     def test_exact_target_cannot_bypass_existing_integral_receipt(self) -> None:
@@ -102,13 +107,44 @@ class ReadingPublicationTests(unittest.TestCase):
         catalog = Mock(directory=self.publisher.state)
         with patch('library.reading_exact.checked_candidate', side_effect=[first, second]):
             with self.assertRaisesRegex(LibraryError, 'multiple integrals for a series'):
-                publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+                list(publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True))
         self.assertFalse(self.publisher.records())
         self.assertEqual(self.publisher.publish(first, first_target), 'published')
         with self.assertRaisesRegex(LibraryError, 'multiple integrals for a series'):
             self.publisher.publish(second, target)
         self.assertFalse((self.root / target).exists())
         self.assertTrue((self.root / first_target).is_file())
+
+    def test_exact_manifest_emits_a_completed_receipt_before_a_later_failure(self) -> None:
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from library.reading_exact import publish_exact
+        from library.reading_names import ReadingName
+
+        books = [replace(self.candidate(asset=key), name=ReadingName('BD', title=name, kind='one-shot'))
+                 for key, name in (('a', 'First'), ('b', 'Second'))]
+        entries = [{'asset': book.asset, 'operation': 'c' * 32, 'sha256': book.sha256,
+                    'target': book.naming().target()} for book in books]
+        catalog = Mock(directory=self.publisher.state)
+        first, second = books
+        second_checks = 0
+
+        def checked(catalog, library, publisher, entry, records, locations, legacy_keys):
+            nonlocal second_checks
+            if entry['asset'] == first.asset:
+                return records.get(first.issue_key, first)
+            second_checks += 1
+            if second_checks > 1:
+                raise LibraryError('Current admission changed')
+            return second
+
+        with patch('library.reading_exact.checked_candidate', side_effect=checked):
+            output = publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+            self.assertEqual(next(output)['published_sha256'], first.sha256)
+            self.assertTrue((self.root / entries[0]['target']).exists())
+            with self.assertRaisesRegex(LibraryError, second.asset):
+                next(output)
+        self.assertFalse((self.root / entries[1]['target']).exists())
 
     def test_publishes_adult_copy_with_rating_and_keeps_genre_and_receipt(self) -> None:
         from dataclasses import replace
@@ -1678,9 +1714,9 @@ class IntegralReadingTests(unittest.TestCase):
         self.assertEqual(publisher.target(book), target)
         admission = catalog.backend().get('assets', asset_id, media=False)['admission']
         entries = [{'asset': asset_id, 'operation': admission['operation'], 'sha256': book.sha256, 'target': target}]
-        self.assertEqual(publish_exact(catalog, library, publisher, entries, apply=False)[0]['disposition'], 'candidate')
+        self.assertEqual(list(publish_exact(catalog, library, publisher, entries, apply=False))[0]['disposition'], 'candidate')
         self.assertFalse((reading / target).exists())
-        self.assertEqual(publish_exact(catalog, library, publisher, entries, apply=True)[0]['disposition'], 'published')
+        self.assertEqual(list(publish_exact(catalog, library, publisher, entries, apply=True))[0]['disposition'], 'published')
         self.assertEqual((reading / target).read_bytes(), book.source.read_bytes())
         self.assertEqual((reading / 'bd/Old series/Old series v05 - Numbered.cbz').read_bytes(), contents)
 

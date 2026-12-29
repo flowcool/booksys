@@ -703,7 +703,7 @@ def main() -> None:
         try:
             entries = exact_manifest(args.exact_manifest, args.manifest_sha256)
             for receipt in publish_exact(Catalog(args.state), args.library, publisher, entries, apply=args.apply_exact):
-                print(json.dumps(receipt, ensure_ascii=False))
+                print(json.dumps(receipt, ensure_ascii=False), flush=True)
         except (LibraryError, OSError) as exc:
             parser.exit(1, str(exc) + '\n')
         return

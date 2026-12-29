@@ -78,12 +78,15 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
         if db.execute("""SELECT 1 FROM work_items WHERE stage='metadata' AND item=%s
                       AND state IN ('ready','waiting','claimed')""", (asset_id,)).fetchone():
             raise LibraryError('Reading publication waits for metadata')
-        series_only = db.execute("""
-            SELECT a.id, d.work_result::jsonb->'work' FROM assets a
+        additional = db.execute("""
+            SELECT a.id, d.work_result::jsonb->'work',
+                CASE WHEN a.work_result_status='identified' THEN d.details::jsonb->'overrides' END
+            FROM assets a
             JOIN asset_admission p ON p.asset=a.id
             JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
             JOIN asset_decision d ON d.asset=a.id
-            WHERE a.work_result_status='series_identified'
+            WHERE (a.work_result_status='series_identified' OR
+                   (a.work_result_status='identified' AND d.details::jsonb ? 'overrides'))
                 AND o.status='classified' AND o.phase='committed'
                 AND (a.disposition IS NULL OR a.disposition NOT IN ('exclude','defer'))
         """).fetchall()
@@ -104,9 +107,10 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
     if not book.integral and work and any(key != asset_id and work_comparison(work, identity(summary))[0]
                                          for key, summary in classified):
         raise LibraryError('Another classified copy needs exact-list review')
-    peers = [(key, summary['work_result'].get('work') or {}) for key, summary in classified]
-    peers.extend(series_only)
-    for key, fields in peers:
+    peers = {key: summary['work_result'].get('work') or {} for key, summary in classified}
+    for key, fields, overrides in additional:
+        peers[key] = {**(fields or {}), **(overrides or {})}
+    for key, fields in peers.items():
         if key == asset_id:
             continue
         fields = fields or {}
@@ -130,7 +134,7 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
 
 
 def publish_exact(catalog: Catalog, library: Path, publisher: ReadingPublisher,
-                  entries: list[ExactEntry], *, apply: bool) -> list[dict[str, Any]]:
+                  entries: list[ExactEntry], *, apply: bool) -> Iterator[dict[str, Any]]:
     """Preflight the whole list, then publish each exact item under the shared locks."""
     if publisher.state != catalog.directory:
         raise LibraryError('Exact publication must use the library state lock')
@@ -141,7 +145,12 @@ def publish_exact(catalog: Catalog, library: Path, publisher: ReadingPublisher,
         return records, publisher.locations(records), publisher.legacy_keys(records)
 
     snapshot = view()
-    prepared = [checked_candidate(catalog, library, publisher, entry, *snapshot) for entry in entries]
+    prepared = []
+    for entry in entries:
+        try:
+            prepared.append(checked_candidate(catalog, library, publisher, entry, *snapshot))
+        except (LibraryError, OSError) as exc:
+            raise LibraryError(f'Exact reading asset {entry["asset"]}: {exc}') from exc
     keys = [book.issue_key for book in prepared if isinstance(book, Candidate)]
     if len(set(keys)) != len(keys):
         raise LibraryError('Reading manifest contains competing copies of an issue')
@@ -149,35 +158,37 @@ def publish_exact(catalog: Catalog, library: Path, publisher: ReadingPublisher,
                  if isinstance(book, Candidate) and book.integral]
     if len(set(integrals)) != len(integrals):
         raise LibraryError('Reading manifest contains multiple integrals for a series')
-    results: list[dict[str, Any]] = []
     for entry, book in zip(entries, prepared, strict=True):
         if not apply:
             if isinstance(book, Candidate):
-                results.append({**entry, 'disposition': 'candidate'})
+                yield {**entry, 'disposition': 'candidate'}
             else:
-                results.append({**entry, 'disposition': 'already_published', 'published_sha256': book['sha256']})
+                yield {**entry, 'disposition': 'already_published', 'published_sha256': book['sha256']}
             continue
-        with publication_lock(publisher.state, library):
-            book = checked_candidate(catalog, library, publisher, entry, *view())
-            disposition = 'already_published'
-            if isinstance(book, Candidate):
-                original_exposure = book.exposure
-                expected_key = book.issue_key
+        try:
+            with publication_lock(publisher.state, library):
+                book = checked_candidate(catalog, library, publisher, entry, *view())
+                disposition = 'already_published'
+                if isinstance(book, Candidate):
+                    original_exposure = book.exposure
+                    expected_key = book.issue_key
 
-                @contextmanager
-                def exposure() -> Iterator[None]:
-                    with original_exposure():
-                        fresh = checked_candidate(catalog, library, publisher, entry, *view())
-                        if not isinstance(fresh, Candidate) or fresh.issue_key != expected_key:
-                            raise LibraryError('Reading candidate changed before publication')
-                        yield
+                    @contextmanager
+                    def exposure() -> Iterator[None]:
+                        with original_exposure():
+                            fresh = checked_candidate(catalog, library, publisher, entry, *view())
+                            if not isinstance(fresh, Candidate) or fresh.issue_key != expected_key:
+                                raise LibraryError('Reading candidate changed before publication')
+                            yield
 
-                disposition = publisher.publish(replace(book, exposure=exposure), entry['target'])
-                # The shared publisher can discover a new reservation under its lock.
-                # Only this asset's completed receipt satisfies the approved operation.
-                proof = checked_candidate(catalog, library, publisher, entry, *view())
-                if isinstance(proof, Candidate):
-                    raise LibraryError('Exact reading receipt is missing')
-                book = proof
-            results.append({**entry, 'disposition': disposition, 'published_sha256': book['sha256']})
-    return results
+                    disposition = publisher.publish(replace(book, exposure=exposure), entry['target'])
+                    # The shared publisher can discover a new reservation under its lock.
+                    # Only this asset's completed receipt satisfies the approved operation.
+                    proof = checked_candidate(catalog, library, publisher, entry, *view())
+                    if isinstance(proof, Candidate):
+                        raise LibraryError('Exact reading receipt is missing')
+                    book = proof
+                result = {**entry, 'disposition': disposition, 'published_sha256': book['sha256']}
+        except (LibraryError, OSError) as exc:
+            raise LibraryError(f'Exact reading asset {entry["asset"]}: {exc}') from exc
+        yield result
