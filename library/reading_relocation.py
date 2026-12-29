@@ -146,10 +146,11 @@ class ReadingRelocation:
                 if parent.parts[0] == ADULT_ROOT and parent.name != ONE_SHOTS:
                     folders[path_key(str(parent))] = (alias or key).partition(':')[0]
         for move in moves:
+            # The plan's hashes describe the files and receipts at relocation time.
+            # Only the publication journal owns the current file digest.
             row = records.get(move.issue)
             if (row is None or row['asset'] != move.asset or row['pending']
-                    or previous.get(move.issue, (row['target'], ''))[0] != move.source
-                    or row['sha256'] != move.receipt_sha256):
+                    or previous.get(move.issue, (row['target'], ''))[0] != move.source):
                 raise LibraryError('Relocation does not match the finalized publication receipt')
             if move.alias in records or (self.adult and move.alias != previous.get(move.issue, ('', ''))[1]):
                 raise LibraryError('Relocation alias is already reserved')

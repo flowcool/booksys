@@ -69,10 +69,17 @@ Finish the current step, then give copy admission and retirement a turn.
 
 ## Retained reading relocation maps
 
-Keep the original publication receipts and both historical relocation journals.
+Keep the publication reservations and both historical relocation journals.
 A completed map reserves effective paths and issue aliases. Apply the regular
-map before the adult map. Keep reader edits and the original retirement proof.
-Block publication while a journal records an unfinished move or rollback.
+map before the adult map. Its hashes describe the relocation at that time.
+Keep reader edits and the original retirement proof. Block publication while
+a journal records an unfinished move or rollback.
+
+The SHA-256 in `reading.yaml` records the current bytes installed by Booksys.
+If Booksys changes a published CBZ, it must verify the new SHA-256 and commit it
+under the reading publication lock, with recovery after an interruption.
+The current publisher only writes new reading files. A separate exact-list
+repair corrects the hashes from the historical adult rating move.
 
 ## Automatic private CBZ retirement
 

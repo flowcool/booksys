@@ -434,6 +434,67 @@ is not seen either. Only Booksys and its Telegram producer write there.
 Review the `operator_duplicate` class in the `retire-sources` preview before the
 first lot.
 
+## Repair historical adult reading hashes
+
+The historical adult relocation applied the adult rating to some published
+CBZs and changed their SHA-256 values. The repair updates the publication
+journal for an exact list of assets. It uses the configured reading root,
+writer UID, NFS source and library state of the copies worker.
+
+Put one distinct asset SHA-256 on each line of a private list. Use the same
+list for preview and apply. Store the output in a private location.
+
+```bash
+python -m library.reading_hash_repair --state <state-directory> --assets <assets.txt>
+python -m library.reading_hash_repair --state <state-directory> --assets <assets.txt> --apply
+```
+
+The command checks each finalized reservation and completed adult rating move.
+It checks the size and SHA-256 of the public CBZ against the retained
+`reading-adult-files/<asset>.yaml` proof for that move. It refuses a mismatch,
+a missing proof, an unrelated receipt or an unfinished relocation. It keeps
+both relocation plans, their original snapshot hashes and the private
+retirement receipts. Their hashes describe historical operations.
+
+Preview writes nothing. It reports `would_repair` or `already_repaired` for
+each verified file. On apply the command takes the reading publication lock
+for one file at a time. It replaces `reading.yaml` atomically and reports
+`repaired` or `already_repaired`. It releases `reading-retire` items blocked
+with `reading_changed` for that asset and operator duplicates that use it as
+the kept copy. The normal worker claims these items and repeats every source
+retirement check. With automatic source retirement enabled, the worker can
+then delete eligible sources.
+
+An error stops the list. The command prints each completed result immediately.
+Stop between files, or interrupt a running file and include it on the next
+list. After an interruption, reuse the exact list or continue with the
+unreported assets. An already repaired file is verified again and its blocked
+work is released if necessary. If a worker still had a claim when the repair
+ran, repeat the repair for that asset after it finishes if it still reports
+`reading_changed`. Use small lists if the publication lock is busy.
+
+The command reads each public file once per pass. For 268 files of 70 MB on
+average, preview reads about 18.76 GB and apply reads the same amount. At
+50 MB/s this is about 6.3 minutes per pass for the CBZ reads alone. Apply
+also reads and replaces the journal once per changed row (at most 16 MiB per
+journal). The lock is released between files. No CBZ bytes are written by
+this command.
+
+Before the first applied row, keep a coordinated snapshot of the reading,
+private library, sources and catalogue state. v0.4.12 reads the publication
+journal. Its relocation reader rejects a map as soon as one moved receipt has
+a different hash. This stops continuous, manual and exact reading publication.
+It also stops `approve-names`, `export-names` and `preview-series-blocks`.
+Source retirement that uses a public copy fails, including for assets outside
+the repair list. Private retirement of a repaired asset can reject its earlier
+handoff receipt.
+
+After any applied repair, use a release that reads current hashes. Pause
+reading and retirement before a downgrade. Restore consistent pre-repair
+state to run v0.4.12, including any sources retired since the repair. An old
+publication journal alone can lose new reservations and cannot restore deleted
+files. Keep the relocation plans as evidence of the original moves.
+
 ## Files in manual treatment
 
 Booksys stops the automatic identification of a file after three completed
