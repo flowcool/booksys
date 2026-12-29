@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections.abc import Callable
+from multiprocessing import get_context
+from multiprocessing.connection import Connection, wait
+from pathlib import Path
 import os
+import time
 import signal
 import socket
 import threading
 from typing import Any, Iterator
 
-from library.primitives import LibraryError
+from library.primitives import LibraryError, lock
 
 
 @contextmanager
@@ -42,3 +47,65 @@ def notify(message: str) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
             channel.connect(address)
             channel.sendall(message.encode())
+
+
+@contextmanager
+def copy_boundary(directory: Path, stage: str) -> Iterator[None]:
+    """Wait before claiming. Both retirement paths need the private admission tree."""
+    if stage in ('copies', 'reading-retire'):
+        with lock(directory / 'copies-retirement.lock'):
+            yield
+    else:
+        yield
+
+
+def supervise_copies(worker: Callable[[str, Connection], None], heartbeat: Callable[[float], None]) -> None:
+    """Spawn before opening worker connections. Only a pair of fresh pulses proves health."""
+    context = get_context('spawn')
+    children = []
+    pipes: list[Connection] = []
+    stopping = threading.Event()
+
+    def stop(*_: object) -> None:
+        stopping.set()
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        for lane in ('private', 'reading'):
+            receive, send = context.Pipe(duplex=False)
+            pipes.append(receive)
+            child = context.Process(target=worker, args=(lane, send), name='copies-' + lane)
+            try:
+                child.start()
+                children.append(child)
+            finally:
+                send.close()
+        pending: dict[Connection, float] = {}
+        while not stopping.is_set():
+            ready = wait([*pipes, *(p.sentinel for p in children)], timeout=1)
+            if any(p.sentinel in ready for p in children):
+                raise LibraryError('A copies worker exited')
+            for pipe in pipes:
+                if pipe in ready:
+                    try:
+                        pending[pipe] = pipe.recv()
+                    except EOFError as exc:
+                        raise LibraryError('A copies worker lost its heartbeat') from exc
+            if len(pending) == len(pipes):
+                heartbeat(min(pending.values()))
+                pending.clear()
+    finally:
+        for child in children:
+            if child.is_alive():
+                child.terminate()
+        end = time.monotonic() + 20
+        for child in children:
+            child.join(max(0, end - time.monotonic()))
+            if child.is_alive():
+                child.kill()
+                child.join()
+            child.close()
+        for pipe in pipes:
+            pipe.close()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)

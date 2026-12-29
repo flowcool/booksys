@@ -127,9 +127,28 @@ Startup and policy changes start a bounded catch-up pass. After catch-up,
 each sweep checks up to 64 keys every five minutes for missed changes.
 Reading also checks up to 64 recent ordinary copy completions on each sweep page.
 
+### Overlap private copies and reading
+
+Set `BOOKSYS_COPIES_SPLIT=1` on the existing `copies` role with a reading root.
+Keep one replica. The default is `0`. One process admits private copies.
+A second process handles publication and retirement in sequence.
+Only publication can overlap a private copy. Both retirement paths wait
+for the current private step before claiming work. Admission and publication
+of the same asset share a lock bucket through commit and receipt recovery.
+Keep the existing private publication lock and reading journal lock.
+
+The supervisor updates the copies heartbeat with the older of two worker pulses.
+If either process exits, the supervisor stops its peer and exits with an error.
+The container restart policy owns recovery. A normal stop gives both workers
+up to 20 seconds to finish. A restart preserves claims and operation journals.
+An abandoned private claim expires after 3,610 seconds.
+Allow memory for both processes and concurrent file buffers before activation.
+To roll back, set `BOOKSYS_COPIES_SPLIT=0` and recreate only the copies role.
+Both modes use the same schema and journal format.
+
 The worker starts new reading steps for up to 120 seconds per pass.
 Set `BOOKSYS_READING_PASS_SECONDS` on `copies` to a positive integer in seconds
-to change the budget. The current step keeps its own deadline. Copy admission
+to change the budget. The current step keeps its own deadline. In single-process mode, copy admission
 and retirement get a turn between passes. If reading is idle or deferred,
 the worker waits 30 seconds before trying reading again.
 The current committed admission operation ID fences the reading work in
