@@ -17,7 +17,7 @@ from booksys_core.errors import ResultInputsChanged
 from library.work_items import WorkWait
 from library.bibliographic import equivalent_isbn
 from library.catalog import Catalog
-from library import content_screen
+from library import content_screen, operator_names
 from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
@@ -191,6 +191,11 @@ def publication_comicinfo(asset: dict[str, Any], desired: dict[str, Any], key: s
         return work_comicinfo({}, fields)
     notes = 'Booksys; source_asset_sha256=' + key + '; admission=' + desired['status']
     old_notes = asset.get('embedded', {}).get('Notes', '')
+    if operator_names.approved(asset):
+        # The approval owns these claims. A chapter number is not a ComicInfo number.
+        chapter = asset['work_result'].get('operator_name', {}).get('chapter')
+        fields = {**fields, 'series': fields.get('series'), 'title': fields.get('title'),
+                  'number': None if chapter else fields.get('number')}
     return work_comicinfo(asset, {**fields, 'notes': str(old_notes) + '\n' + notes}, gtin=desired.get('gtin'))
 
 

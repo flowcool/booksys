@@ -16,7 +16,7 @@ from typing import Any, Literal, TypedDict, cast
 from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
-from library import content_screen
+from library import content_screen, operator_names
 from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
@@ -300,6 +300,11 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     fields = work['work']
     if status == 'identified':
         fields = {**fields, **asset.get('overrides', {})}
+    if work.get('reason_code') == operator_names.REASON:
+        name = operator_names.reading_name(
+            work, fields, catalog.backend().get_many('origins', asset.get('origins') or [], media=False))
+        return Candidate(asset_id, '', Path(), name.family, name.series, fields.get('number') or '',
+                         name.title, name=name)
     proof = (qualified_names() if proofs is None else proofs).get(asset_id, {})
     family, series, raw_number = (fields.get(field) for field in ('family', 'series', 'number'))
     title = fields.get('title') if 'title' not in conflicts else ''

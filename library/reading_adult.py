@@ -34,14 +34,15 @@ def adult_metadata(result: dict[str, Any]) -> bool:
     return False
 
 
-def adult_origin(origins: dict[str, dict[str, Any]]) -> bool:
+def adult_origin(origins: dict[str, dict[str, Any]], *,
+                 scopes: tuple[str, ...] = ADULT_SCOPES) -> bool:
     for origin in origins.values():
         path, receipt = origin.get('path'), origin.get('telegram')
         if (not isinstance(path, str) or origin.get('source') != 'external:' + path
                 or not isinstance(receipt, dict) or 'channel' not in receipt or 'topic' not in receipt):
             continue
         channel, topic = receipt['channel'], receipt['topic']
-        for scope in ADULT_SCOPES:
+        for scope in scopes:
             if (channel, topic) != SCOPES[scope]:
                 continue
             if path.startswith(ARCHIVE_PREFIX + scope + '/'):

@@ -49,6 +49,11 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
+    approve = commands.add_parser('approve-names', help='Record operator-approved BD_X18 names')
+    approve.add_argument('list', type=Path, help='Reviewed CSV; only OUI rows apply')
+    approve.add_argument('--label', required=True, help='Operator reference for this approval')
+    approve.add_argument('--limit', type=int, help='Stop after this many approvals')
+    approve.add_argument('--apply', action='store_true', help='Commit; the default only previews')
     recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')
     recheck.add_argument('--scan-pair', nargs=2, metavar=('ASSET', 'PEER'),
                          help='Check one exact pair for the existing scan-choice rule')
@@ -139,6 +144,10 @@ def run(args: argparse.Namespace) -> Any:
         from library.series_evidence import requeue_series
 
         return requeue_series(store, args.method, apply_changes=args.apply)
+    if args.command == 'approve-names':
+        from library.operator_names import approve_names
+
+        return approve_names(store, args.list, args.label, limit=args.limit, apply_changes=args.apply)
     if args.command == 'recheck-reviews':
         from library.reader_selection import recheck_reviews, recheck_scan_pair
 
@@ -173,7 +182,8 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'recheck-reviews') and not args.apply):
+        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
+                                                               'recheck-reviews') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.

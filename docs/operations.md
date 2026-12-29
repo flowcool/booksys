@@ -287,6 +287,29 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
+## Operator-approved BD_X18 names
+
+See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
+and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
+`chapitre`, `titre` and `asset`. Extra columns are ignored. Only `decision`
+`OUI` rows apply. `nom_final` is the reading path, such as
+`adult/Series/Series c007.cbz`. A one-shot has a title and no series.
+
+The command previews by default. It refuses the whole list on a repeated asset
+or final path, or on a `nom_final` that differs from the other fields. It
+reports each skipped asset with a reason. `--limit N` stops after N approvals,
+so a later run continues with the remaining rows. A repeated run changes
+nothing. Set `BOOKSYS_READING_ROOT` and its NFS variables, as for the reading
+worker, to also check the reading journal.
+
+```bash
+python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>'
+python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>' --limit 20 --apply
+```
+
+The command writes no work item. Discovery schedules the copy. The ordinary
+copies and reading workers publish the CBZ.
+
 ## Library funnel
 
 `ops/library_funnel.py` prints the canonical read-only funnel: origins per

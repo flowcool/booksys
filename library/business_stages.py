@@ -10,7 +10,7 @@ from library.admission import AdmissionPublisher, eligible, projection
 from library.reader_selection import copies_signature
 from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
-from library import content_screen
+from library import content_screen, operator_names
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
 from library.primitives import LibraryError, digest
@@ -197,6 +197,8 @@ class BusinessStages:
                                                         'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, without_telegram_family(recorded)))
+        if operator_names.approved(asset):
+            metadata_due = False
         if metadata_due:
             if status == 'private' and not webtoon:
                 revision = digest({'evidence': evidence, 'file_input': private_input, 'adult': adult})
