@@ -13,6 +13,8 @@ file through the shared external reader before metadata or copy work starts.
 Keep unrelated downloader files outside this pipeline.
 Publish independent CBZ copies with supported ComicInfo.xml metadata.
 Keep source and output hashes, file origins and transformation journals.
+Keep the source `Genre` when the work supplies no genre, subject to the
+[metadata rules](0003-work-identification-and-metadata.md#metadata-and-provenance).
 
 Validate source integrity and converted page content independently.
 

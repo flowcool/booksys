@@ -982,6 +982,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from library.catalog import Catalog
         from library.content_screen import ScreenedPublication
         from library.operational_state import ProviderCache
+        from library.primitives import digest
         from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
 
@@ -997,6 +998,9 @@ class ContinuousReadingTests(unittest.TestCase):
             ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-replaced', {}, '', 'Special edition is not a reading one-shot'),
+            ('rejected-replacement', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('rejected-page', {}, 'bd/_oneshots/Album seul.cbz', ''),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
             ('adult-series', {'family': 'BD_X18', 'series': 'Old series', 'number': '2'},
@@ -1028,16 +1032,23 @@ class ContinuousReadingTests(unittest.TestCase):
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
                 album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
                              if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
-                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url}
+                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url, 'title': 'Album seul'}
                 state['assets'][asset_id]['work_result'] = {
                     'status': 'series_identified' if case == 'adult-series' else 'identified',
                     'work': {'family': 'BD', 'title': 'Album seul', **fields},
-                    ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
+                    ('concordant_candidates' if case in ('no-proof', 'rejected-page', 'special-replaced',
+                                                         'rejected-replacement') else 'provenance'): [album],
                 }
-                if case == 'special-cached':
+                special_page = (f'<link rel="canonical" href="{album_url}">'
+                                '<meta itemprop="name" content="Album seul">'
+                                '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>')
+                if case in ('rejected-page', 'special-replaced', 'rejected-replacement'):
+                    rejected_page = special_page.replace('Album seul', 'Other album')
                     cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
-                    cache.retain(album_url, {'status': 'ok', 'body':
-                        '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>'})
+                    cache.retain(album_url, {'status': 'ok', 'body': rejected_page})
+                    state['assets'][asset_id]['work_result']['attempts'] = [
+                        {'url': album_url, 'status': 'album_identity_mismatch', 'reason': '',
+                         'page_digest': digest(rejected_page)}]
                 proof = {'method': 'bedetheque-one-shot-v1',
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
@@ -1045,6 +1056,11 @@ class ContinuousReadingTests(unittest.TestCase):
                 if case in ('one-shot', 'backfill', 'different-series', 'screened'):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
+                if case in ('special-cached', 'special-replaced', 'rejected-replacement'):
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body':
+                        special_page.replace('Album seul', 'Different album') if case == 'rejected-replacement'
+                        else special_page})
                 cutoff = datetime.now(timezone.utc)
                 operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':

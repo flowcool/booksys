@@ -249,7 +249,8 @@ class AuthorTitleTests(unittest.TestCase):
         self.assertEqual(result['status'], 'identified', result)
         self.assertEqual(result['candidate_concordance']['mode'], 'cov')
         self.assertEqual(providers.queries, [(TITLE + '.cbz', True)])
-        self.assertEqual(providers.pages, [])
+        self.assertEqual(providers.pages, [URL])
+        self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'parsed'}])
         self.assertNotIn('author_title', result['evidence'])
 
     def test_numbered_label_uses_the_existing_path(self) -> None:

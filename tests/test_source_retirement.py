@@ -607,6 +607,66 @@ class SourceRetirementTests(unittest.TestCase):
                          {str(path.relative_to(self.library)) for path in copies})
         AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).reconcile()
 
+    def test_a_series_rule_excludes_files_and_the_source_step_deletes_them(self):
+        from library.intake import receive_external
+        from library.stage_model import Task
+        from tests.test_series_blocks import configure
+
+        published = self.publish(0)
+        before = self.public(published).read_bytes()
+        held, classified = self.assets[1:]
+        copies = {held: [self.library / self.admit(held)['target'] / 'book.cbz']}
+        self.admit(classified)
+        self.approve(row(classified, chapter='3'))
+        admission = self.admit(classified)
+        copies[classified] = [self.library / admission['target'] / 'book.cbz',
+                              self.library / '.recovery' / admission['id'] / 'book.cbz']
+        self.assertTrue(all(path.exists() for paths in copies.values() for path in paths))
+        configure(self, self.base, 'schema: 1\nrules:\n  - id: rule-1\n    sources: [BD_X18]\n    names: [File]\n')
+        now = datetime.now(timezone.utc)
+
+        def commit(prepared):
+            self.catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
+                                          conflict=prepared.conflict)
+        # A new file is excluded at intake.
+        source = self.archive / 'BD_X18' / '4_file.cbz'
+        source.write_bytes(self.files[0].read_bytes())
+        with zipfile.ZipFile(source, 'a') as book:
+            book.comment = b'4'
+        source.chmod(0o644)
+        arrived = hashlib.sha256(source.read_bytes()).hexdigest()
+        oid, origin = receipt_origin({
+            'peer': SCOPES['BD_X18'][0], 'topic': None, 'message': 4, 'path': 'BD_X18/4_file.cbz',
+            'original_name': 'file.cbz', 'size': source.stat().st_size, 'sha256': arrived,
+            'completion_proof': 'native', 'completion_ref': 'receipts/4.json'}, 'BD_X18')
+        self.save(lambda state: state['origins'].update({oid: origin}))
+        commit(receive_external(self.catalog, oid, at=now, successors=[]))
+        # A held file is excluded by its metadata task, and a classified file before its first publication.
+        current = self.catalog.working_set('identify', {'assets': [held]}, media=False)
+        task, = BusinessStages.obligations(current, held, now=now)
+        business = BusinessStages(self.catalog, self.reception, self.library, MagicMock())
+        commit(business.execute(Task(task.key, 'metadata', held, task.input_revision, task.method, None,
+                                     now.isoformat()), now=now).prepared)
+        self.assertEqual(self.service(sources=False).step(), 'done')
+        blocked = {arrived: source, held: self.files[1], classified: self.files[2]}
+        for asset, path in blocked.items():
+            self.assertEqual(self.record(asset)['operator_block']['rule'], 'rule-1')
+            self.assertTrue(path.exists())
+
+        worker = self.service()
+        self.assertEqual([worker.retire_step() for _ in range(5)], ['done'] * 4 + ['idle'])
+        for asset, path in blocked.items():
+            with self.subTest(asset=list(blocked).index(asset)):
+                self.assertFalse(any(item.exists() for item in (path, *copies.get(asset, []))))
+                self.assertEqual(self.availability(asset), ['retired'])
+                receipt = self.record(asset)['source_retirement']
+                self.assertEqual([item['reason'] for item in receipt['sources']], ['operator_block'])
+                self.assertEqual({item['path'] for item in receipt.get('private', [])},
+                                 {str(item.relative_to(self.library)) for item in copies.get(asset, [])})
+        # The rule does not change the published file.
+        self.assertNotIn('operator_block', self.record(published))
+        self.assertEqual(self.public(published).read_bytes(), before)
+
     def test_a_blocked_asset_with_a_reading_receipt_keeps_every_file(self):
         asset = self.assets[0]
         self.admit(asset)

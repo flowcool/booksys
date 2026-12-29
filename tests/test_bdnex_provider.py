@@ -479,7 +479,7 @@ class IdentityTests(unittest.TestCase):
                 self.assertEqual(work['status'], 'no_match')
                 self.assertEqual(work['exact_page_attempts'], [{'edition_ref': ref, 'status': attempt}] if attempt else [])
 
-    def test_r3_complete_title_identifies_without_page_hydration(self) -> None:
+    def test_r3_complete_title_stays_identified_after_page_title_mismatch(self) -> None:
         from copy import deepcopy
         key = 'a'*64
         state = {'assets': {key: {'sha256': key, 'origins': ['o'], 'embedded': {'Title': 'Old title'}}},
@@ -500,7 +500,7 @@ class IdentityTests(unittest.TestCase):
 
             def get(self, url: str) -> dict[str, Any]:
                 body = ('User-agent: *\nAllow: /\n' if url.endswith('robots.txt') else
-                        '<meta itemprop="name" content="New title">' if '/BD-' in url else '<main/>')
+                        f'<link rel="canonical" href="{url}"><meta itemprop="name" content="New title">')
                 return {'status': 'ok', 'body': body, 'retrieved_at': '2026-11-17'}
 
             def discover(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -514,7 +514,7 @@ class IdentityTests(unittest.TestCase):
         work = result['assets'][key]['work_result']
         self.assertEqual(work['work']['title'], 'Old title')
         self.assertEqual(work['candidate_concordance']['mode'], 'cov')
-        self.assertEqual(work['exact_page_attempts'], [])
+        self.assertEqual(work['exact_page_attempts'], [{'edition_ref': '123', 'status': 'album_identity_mismatch'}])
 
     def test_scores_and_wrong_embedded_web_do_not_override_asset_identity(self) -> None:
         evidence = {'asset_bound': True, 'series': 'Nains', 'number': '1'}
