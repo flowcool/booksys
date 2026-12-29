@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import zipfile
 from xml.etree import ElementTree
 
+from library import content_screen
 from library.business_stages import BusinessStages
 from library.catalog import Catalog
 from library.primitives import LibraryError, empty
@@ -20,7 +21,7 @@ from library.telegram_paths import SCOPES
 from library.telegram_pull import receipt_origin
 from tests.postgres_fixture import create_catalog
 
-COLUMNS = 'decision;motif;nom_actuel;nom_final;auteur;serie;tome;chapitre;titre;note;pages;asset'
+COLUMNS = 'decision;motif;nom_actuel;nom_final;auteur;serie;tome;chapitre;titre;note;pages;asset;double_de'
 
 
 def key(index: int) -> str:
@@ -42,12 +43,17 @@ def add(state, index: int, *, scope: str = 'BD_X18', digest: str = '', size: int
 
 
 def row(asset: str, *, series: str = 'Sample Saga', volume: str = '', chapter: str = '',
-        title: str = '', decision: str = 'OUI', author: str = '', final: str | None = None) -> str:
+        title: str = '', decision: str = 'OUI', author: str = '', final: str | None = None,
+        kept: str = '') -> str:
     if final is None:
         name = (ReadingName('BD_X18', series, title, volume=volume, chapter=chapter) if volume or chapter
                 else ReadingName('BD_X18', title=title, kind='one-shot'))
         final = name.target()
-    return ';'.join((decision, '', 'file.cbz', final, author, series, volume, chapter, title, '', '1', asset))
+    return ';'.join((decision, '', 'file.cbz', final, author, series, volume, chapter, title, '', '1', asset, kept))
+
+
+def double(asset: str, kept: str = '') -> str:
+    return row(asset, decision='DOUBLON', final='', series='', kept=kept)
 
 
 def approval(folder: Path, *rows: str) -> Path:
@@ -72,6 +78,8 @@ class ApprovalListTests(unittest.TestCase):
             'different name': (row(key(1), volume='1', final='adult/Other/Other v01.cbz'),),
             'series one-shot': (row(key(1), title='Alone', final='adult/_oneshots/Alone.cbz'),),
             'bad number': (row(key(1), volume='one', final='x'),),
+            'bad kept copy': (double(key(1), '../x.cbz'),),
+            'keeps itself': (double(key(1), key(1)),),
         }.items():
             with self.subTest(name), self.assertRaises(LibraryError):
                 read_list(approval(self.folder, *rows))
@@ -146,6 +154,127 @@ class ApprovalTests(unittest.TestCase):
         works = [identity(catalog.backend().get('assets', asset, media=False)) for asset in keys]
         for other in works[1:]:
             self.assertFalse(work_comparison(works[0], other)[1])
+
+    def test_volume_with_a_decimal_chapter_and_a_compound_title(self):
+        state = empty()
+        first, second = add(state, 1), add(state, 2)
+        catalog = self.catalog(state)
+        final = 'adult/Synthetic Series/Synthetic Series v07 c033.1 - Book 3 - Title.cbz'
+        self.approve(catalog, row(first, series='Synthetic Series', volume='07', chapter='33,1',
+                                  title='Book 3 - Title', final=final),
+                     row(second, series='Synthetic Series', volume='7', chapter='33.2', title='Book 3 - Title'))
+        books = [self.describe(catalog, asset) for asset in (first, second)]
+        self.assertEqual(books[0].naming().target(), final)
+        self.assertNotEqual(books[0].issue_key, books[1].issue_key)
+
+    def publisher(self, records):
+        from library.reading import ReadingPublisher
+
+        root = self.folder / 'reading'
+        root.mkdir(mode=0o755)
+        publisher = ReadingPublisher(root, self.folder / 'state', check_mount=lambda: None)
+        publisher.private.mkdir(mode=0o700)
+        issues = {}
+        for index, (asset, target, pending) in enumerate(records, 1):
+            (root / target).parent.mkdir(parents=True, exist_ok=True)
+            (root / target).write_bytes(b'copy')
+            issues[f'{key(index)}:{key(index)}'] = {'asset': asset, 'sha256': key(index), 'target': target,
+                                                   'previous': '', 'pending': pending}
+        publisher.save(issues)
+        patched = patch('library.reading.configured', return_value=publisher)
+        patched.start()
+        self.addCleanup(patched.stop)
+        return publisher
+
+    def test_excludes_only_duplicates_of_a_confirmed_publication(self):
+        state = empty()
+        published, pending, by_path, by_selection, waiting, unnamed, chained, screened, dependent = [
+            add(state, index) for index in range(1, 10)]
+        foreign = add(state, 10, scope='BD_Adults')
+        state['assets'][published]['disposition'] = 'pending'
+        state['assets'][by_path]['disposition'] = 'pending'
+        state['assets'][by_selection]['reader_selection'] = {'duplicate_of': published}
+        content_screen.exclude(state['assets'][screened])
+        catalog = self.catalog(state)
+        with self.assertRaises(LibraryError):
+            self.approve(catalog, double(by_path, published))
+        self.publisher([(published, 'adult/Kept/Kept v01.cbz', False),
+                        (pending, 'adult/Kept/Kept v02.cbz', True)])
+        rows = (double(published, key(99)), double(pending, published),
+                double(by_path, 'adult/Kept/Kept v01.cbz'), double(by_selection), double(waiting, pending),
+                double(unnamed), double(chained, published), double(screened, published),
+                double(dependent, chained), double(foreign, published))
+        report = self.approve(catalog, *rows)
+        self.assertEqual(report['assets'], {
+            'already_published': [published, pending], 'excluded': [by_path, by_selection],
+            'kept_copy_not_published': [waiting, dependent], 'kept_copy_missing': [unnamed],
+            'kept_by_another_row': [chained], 'content_screen': [screened], 'not_bd_x18': [foreign]})
+
+        record = catalog.backend().get('assets', by_path, media=False)
+        self.assertEqual((record['disposition'], record['disposition_reason']),
+                         ('exclude', 'operator_duplicate'))
+        self.assertEqual((record['operator_duplicate']['kept_asset'], record['operator_duplicate']['kept_target']),
+                         (published, 'adult/kept/kept v01.cbz'))
+        self.assertEqual(catalog.backend().get('assets', screened, media=False)['disposition_reason'],
+                         content_screen.REASON)
+        revision = catalog.revision
+        self.assertEqual(self.approve(catalog, *rows)['assets']['already_excluded'], [by_path, by_selection])
+        self.assertEqual(catalog.revision, revision)
+
+    def test_an_excluded_duplicate_gets_no_work_until_restored(self):
+        from library.evidence_stage import obligation
+        from library.operator_names import restore_duplicate
+        from library.stage_runtime import StageRuntime
+        from library.work_items import WorkItems
+
+        state = empty()
+        published = add(state, 1)
+        duplicate = add(state, 2, disposition='pending')
+        catalog = self.catalog(state)
+        self.publisher([(published, 'adult/Kept/Kept v01.cbz', False)])
+        business = BusinessStages(catalog, self.folder, self.folder, MagicMock())
+
+        def stages():
+            closure = catalog.working_set('identify', {'assets': [duplicate]}, media=False)
+            return [item.stage for item in business.obligations(closure, duplicate, now=self.now)]
+
+        self.assertEqual(stages(), ['evidence', 'metadata', 'copies'])
+        self.approve(catalog, double(duplicate, published))
+        self.assertEqual(stages(), [])
+        with patch.dict('library.stage_model.METHODS', {'metadata': 'new', 'evidence': 'new', 'copies': 'new'}):
+            self.assertEqual(stages(), [])
+
+        # The same bytes arrive again from another message.
+        current = catalog.read()
+        again = empty()
+        add(again, 3, digest=duplicate)
+        (oid, origin), = again['origins'].items()
+        current['origins'][oid] = origin
+        current['assets'][duplicate]['origins'].append(oid)
+        catalog.save(current, expected=current['revision'])
+        self.assertEqual(stages(), [])
+        record = catalog.backend().get('assets', duplicate, media=False)
+        self.assertIsNone(obligation(record, duplicate, self.now))
+
+        runtime = StageRuntime(self.folder, self.folder / 'downloads', self.folder / 'collector',
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+        with patch.object(runtime.tasks, 'discover') as discover:
+            runtime.discover_business(now=self.now)
+        self.assertEqual({call.args[0].entity for call in discover.call_args_list}, {published})
+        work = WorkItems(catalog.backend()._database)
+        self.addCleanup(work.close)
+        self.assertEqual(work.counts('metadata'), {})
+
+        self.assertEqual(restore_duplicate(catalog, duplicate, apply_changes=False)['outcome'], 'restored')
+        self.assertEqual(stages(), [])
+        restore_duplicate(catalog, duplicate, apply_changes=True)
+        record = catalog.backend().get('assets', duplicate, media=False)
+        self.assertEqual(record['disposition'], 'pending')
+        self.assertNotIn('disposition_reason', record)
+        self.assertNotIn('operator_duplicate', record)
+        self.assertEqual(stages(), ['evidence', 'metadata', 'copies'])
+        with self.assertRaises(LibraryError):
+            restore_duplicate(catalog, duplicate, apply_changes=True)
 
     def test_skips_each_unusable_asset_with_a_reason_and_reruns_without_writes(self):
         state = empty()
@@ -275,6 +404,7 @@ class ApprovalTests(unittest.TestCase):
 class ApprovalPublicationTests(unittest.TestCase):
     def test_chapter_and_one_shot_reach_the_reading_library(self):
         from library.admission import AdmissionPublisher
+        from library.intake import receive_external
         from library.operator_names import approve_names
         from library.reading import ReadingPublisher
         from library.reading_continuous import ReadingContinuous
@@ -288,7 +418,7 @@ class ApprovalPublicationTests(unittest.TestCase):
             folder.mkdir(parents=True, mode=0o755)
         state = empty()
         assets = []
-        for index in (1, 2):
+        for index in (1, 2, 3):
             path = archive / 'BD_X18' / f'{index}_file.cbz'
             with zipfile.ZipFile(path, 'w') as book:
                 book.comment = str(index).encode()
@@ -301,18 +431,52 @@ class ApprovalPublicationTests(unittest.TestCase):
             comicinfo = b64encode(b'<ComicInfo><Title>Wrong</Title><Series>Wrong</Series>'
                                   b'<Number>9</Number></ComicInfo>').decode()
             assets.append(add(state, index, digest=digest, size=path.stat().st_size,
-                              page_manifest=manifest, source_comicinfo_base64=comicinfo))
+                              page_manifest=manifest, source_comicinfo_base64=comicinfo, assertions=[]))
         catalog = create_catalog(self, base / 'state', state)
-        approve_names(catalog, approval(base, row(assets[0], chapter='7', title='Night'),
-                                        row(assets[1], series='', title='Alone')), 'review', apply_changes=True)
+        state = catalog.read()
+        state['assets'][assets[2]]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD_X18', 'series': 'Other Saga', 'number': '1'}}
+        catalog.save(state, expected=state['revision'])
+        rows = (row(assets[0], chapter='7', title='Night'), row(assets[1], series='', title='Alone'))
+        approve_names(catalog, approval(base, *rows), 'review', apply_changes=True)
         publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
         cutoff = datetime.now(timezone.utc)
         with patch('library.origins.ARCHIVE_ROOT', archive), patch('library.decode.WORK_ROOT', str(base / 'work')):
-            for asset in assets:
+            for asset in assets[:2]:
                 AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset)
             service = ReadingContinuous(catalog, library, publisher, cutoff)
             self.addCleanup(service.close)
             self.assertEqual([service.step(), service.step()], ['done', 'done'])
+            # The third copy is admitted, then confirmed as a duplicate before any reading claim.
+            AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(assets[2])
+            with patch('library.reading.configured', return_value=publisher):
+                report = approve_names(catalog, approval(base, *rows, double(assets[2], assets[0])),
+                                       'review', apply_changes=True)
+            self.assertEqual(report['assets']['excluded'], [assets[2]])
+            fresh = ReadingContinuous(catalog, library, publisher, cutoff)
+            self.addCleanup(fresh.close)
+            self.assertEqual(fresh.step(), 'idle')
+
+            # The same bytes arrive again through ordinary intake.
+            channel, _ = SCOPES['BD_X18']
+            content = (archive / 'BD_X18/3_file.cbz').read_bytes()
+            (archive / 'BD_X18/4_file.cbz').write_bytes(content)
+            oid, origin = receipt_origin({
+                'peer': channel, 'topic': None, 'message': 4, 'path': 'BD_X18/4_file.cbz',
+                'original_name': 'file.cbz', 'size': len(content), 'sha256': assets[2],
+                'completion_proof': 'native', 'completion_ref': 'receipts/4.json'}, 'BD_X18')
+            current = catalog.read()
+            current['origins'][oid] = origin
+            catalog.save(current, expected=current['revision'])
+            successors = []
+            with patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'evidence,metadata,copies'}):
+                catalog.backend().commit(
+                    (prepared := receive_external(catalog, oid, at=cutoff, successors=successors)).change,
+                    expected_revision=prepared.revision, conflict=prepared.conflict)
+            record = catalog.backend().get('assets', assets[2], media=False)
+            self.assertIn(oid, record['origins'])
+            self.assertEqual(record['disposition_reason'], 'operator_duplicate')
+            self.assertEqual([item for item in successors if item.entity == assets[2]], [])
 
         expected = {'adult/Sample Saga/Sample Saga c007 - Night.cbz': ('Sample Saga', 'Night'),
                     'adult/_oneshots/Alone.cbz': (None, 'Alone')}

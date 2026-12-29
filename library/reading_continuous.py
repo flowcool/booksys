@@ -281,6 +281,7 @@ class ReadingContinuous:
     def discover(self, now: datetime, records: dict[str, Record] | None = None, *,
                  priority: list[str] | None = None, full: bool = True) -> None:
         from library.content_screen import REASON
+        from library.operator_names import DUPLICATE_REASON
 
         # Page small, indexed admission pointers before joining detailed operation journals.
         # Revisit metadata and family holds even when the admission operation has not changed.
@@ -309,7 +310,7 @@ class ReadingContinuous:
                 )
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN a.disposition='exclude'
-                         AND a.disposition_reason = %(screen_reason)s THEN NULL
+                         AND a.disposition_reason IN (%(screen_reason)s, %(duplicate_reason)s) THEN NULL
                     WHEN p.asset IS NULL AND metadata.retained_alternate
                         AND ((w.state='blocked' AND w.wait_reason IN (%(selection_wait)s, %(scan_wait)s))
                              OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
@@ -383,7 +384,7 @@ class ReadingContinuous:
                 ORDER BY i.asset
                 """, {'after': self.after, 'page': PAGE, 'recent': max(self.cutoff, now - RECENT),
                       'priority': (priority or [])[:PAGE], 'full': full,
-                      'screen_reason': REASON,
+                      'screen_reason': REASON, 'duplicate_reason': DUPLICATE_REASON,
                       'method': self.method, 'backfill': self.backfill, 'cutoff': self.cutoff,
                       'proof': ONE_SHOT_PROOF_METHOD, 'family_error': '%' + UNCONFIRMED_FAMILY_OR_QUALIFIERS,
                       'one_shot_errors': ['%' + error for error in (UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES)],

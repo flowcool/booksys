@@ -142,6 +142,8 @@ class BusinessStages:
         if content_screen.matches(asset, origins):
             revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
+        if operator_names.duplicate(asset):
+            return result
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:

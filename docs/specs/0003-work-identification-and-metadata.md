@@ -521,6 +521,11 @@ use it. The operator reviews a list and marks each approved file name.
   rules do not change.
 - Automatic identification does not replace an approval. A malformed or
   contradicted approval is held at publication.
+- The same list can confirm a duplicate (`DOUBLON`). The asset is excluded
+  with reason `operator_duplicate` only when the copy to keep has a confirmed
+  reading publication. A published asset and a kept copy are never excluded.
+  No row and no file is deleted, so the same bytes are not taken in again.
+  The content screen reason has priority and is never replaced.
 
 ## References
 

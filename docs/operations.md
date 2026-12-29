@@ -287,12 +287,12 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
-## Operator-approved BD_X18 names
+## Operator-approved BD_X18 names and duplicates
 
 See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
 and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
 `chapitre`, `titre` and `asset`. Extra columns are ignored. Only `decision`
-`OUI` rows apply. `nom_final` is the reading path, such as
+`OUI` and `DOUBLON` rows apply. `nom_final` is the reading path, such as
 `adult/Series/Series c007.cbz`. A one-shot has a title and no series.
 
 The command previews by default. It refuses the whole list on a repeated asset
@@ -309,6 +309,19 @@ python -m library.cli --state <state-directory> approve-names <list.csv> --label
 
 The command writes no work item. Discovery schedules the copy. The ordinary
 copies and reading workers publish the CBZ.
+
+A `DOUBLON` row names the copy to keep in the optional `double_de` column: its
+asset SHA-256 or its reading path. Leave it empty only when the asset already
+records `reader_selection.duplicate_of`. These rows need the reading root. The
+kept copy must have a confirmed reading publication, otherwise the report says
+`kept_copy_not_published` and a later run applies the row. The excluded asset
+gets no new evidence, metadata, copy or reading work. Its row and files stay.
+
+To reverse one exclusion, remove its row from the list, then run:
+
+```bash
+python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
+```
 
 ## Library funnel
 
