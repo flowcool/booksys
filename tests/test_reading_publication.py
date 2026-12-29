@@ -598,13 +598,15 @@ class ReadingPublicationTests(unittest.TestCase):
         book = self.candidate(family='Manga')
         target = 'manga/Old series/Old series v01 - The first.cbz'
         original_save = self.publisher.save
-        def fail_final_readback(records: dict[str, object]) -> None:
+        from library.reading_journal import JournalCache
+
+        def fail_final_readback(records: dict[str, object], *, cache: JournalCache | None = None) -> None:
             from typing import cast
             from library.reading import Record
             typed = cast(dict[str, Record], records)
             if all(not record['pending'] for record in typed.values()):
                 raise OSError('interrupted after link')
-            original_save(typed)
+            original_save(typed, cache=cache)
 
         with patch.object(self.publisher, 'save', side_effect=fail_final_readback):
             with self.assertRaisesRegex(OSError, 'interrupted'):
