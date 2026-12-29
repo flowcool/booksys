@@ -10,7 +10,7 @@ from library.admission import AdmissionPublisher, eligible, projection
 from library.reader_selection import copies_signature
 from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
-from library import content_screen, operator_names
+from library import content_screen, operator_names, series_blocks
 from library.identification_limit import manual_reason, record_search
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
@@ -52,7 +52,7 @@ class BusinessStages:
         methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
                        content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
-                       self._reference_digest])
+                       self._reference_digest, *([rules] if (rules := series_blocks.current().digest) else [])])
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
@@ -145,6 +145,9 @@ class BusinessStages:
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         if operator_names.duplicate(asset):
             return result
+        if rule := content_screen.operator_rule(asset, origins):
+            revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
+            return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:
@@ -236,9 +239,9 @@ class BusinessStages:
                 if task.entity in state['assets'] and content_screen.apply(state, task.entity):
                     return StepResult('done', prepared=self.catalog.prepare(state))
                 return StepResult('done')
-            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment
+            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
             state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
                                        family_only=family_only)
             asset = state['assets'][task.entity]

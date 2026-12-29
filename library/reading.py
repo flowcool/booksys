@@ -16,7 +16,7 @@ from typing import Any, Literal, TypedDict, cast
 from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
-from library import content_screen, operator_names
+from library import content_screen, operator_names, series_blocks
 from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
@@ -243,7 +243,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     asset = state['assets'].get(asset_id)
     if asset is None:
         raise WorkRefused('Asset is not eligible for reading publication')
-    if content_screen.blocked(state, asset_id):
+    if (content_screen.blocked(state, asset_id)
+            or series_blocks.match(series_blocks.current(), content_screen.linked_origins(state, asset_id))):
         raise content_screen.ScreenedPublication()
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)

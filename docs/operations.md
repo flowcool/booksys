@@ -428,6 +428,62 @@ The record of an earlier search is its last outcome. If the last search of an
 existing file ended with a provider fault, its record does not prove an
 earlier completed search. That file starts at zero.
 
+## Blocked series
+
+Set `BOOKSYS_SERIES_BLOCKS_FILE` to a read-only YAML file to block series on
+arrival. See decision 27 in spec 0003. Without the variable there is no rule.
+Mount the same file and set the same value on discovery, intake, evidence,
+metadata and copies.
+
+```yaml
+schema: 1
+rules:
+  - id: rule-1
+    sources: [BD_X18, BD_Adults]
+    names: ["Example Series"]
+  - id: rule-2
+    sources: [BD_X18]
+    patterns: ['^example saga( part \d+)?$']
+```
+
+- `sources` are Telegram source names, such as the funnel shows.
+- `names` ignore case, accents and punctuation. `Example Series` matches
+  `Example_Series T03.cbz`, `Example Series - 03.cbz` and `example series ch 4.cbz`.
+  It does not match `Example Series 3.cbz` or `[Author] Example Series T03.cbz`:
+  a bare number or a prefix can belong to another series. Use a pattern for these.
+- `patterns` are regular expressions for the same text. The text has lower
+  case letters without accents and one space between words. A pattern must start
+  with `^` and end with `$`.
+
+Check the file before you activate it. This command reads the catalogue and
+the reading journal, and changes nothing. It needs the reading root:
+
+```bash
+python -m library.cli --state <state-directory> preview-series-blocks <rules.yaml>
+```
+
+It lists the recorded files that each rule names:
+
+| Result | Meaning |
+|---|---|
+| `would_block` | The rule blocks this file at the next stage. |
+| `already_blocked` | An operator rule blocked this file. |
+| `already_screened` | The text screen excluded this file before. The rule changes nothing. |
+| `published` | The file is in the reading library. The rule does not change it. `path` gives its path. |
+| `published_and_would_block` | The file is in the reading library, but its private copy is back in the holding area. The rule excludes the record. The reading file stays. |
+| `not_changed` | The file is classified without a publication, or excluded for another reason. Reading excludes a classified file when it tries to publish it. |
+
+A block is permanent. If you remove a rule, its files stay blocked. The workers
+read a changed file at their next step. A changed rule starts one discovery
+pass. If the file is missing or invalid, intake, evidence, metadata and
+copies wait with the reason `schema_invalid`, reading waits, and the discovery
+process stops with the error. No task loses an attempt. Correct the file to
+continue.
+
+The database schema does not change. A release up to v0.4.11 keeps
+`operator_block` and treats the file as an ordinary screened file. It does not
+read the rule file, so it does not block new files.
+
 ## Library funnel
 
 `ops/library_funnel.py` prints the canonical read-only funnel: origins per

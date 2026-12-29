@@ -15,6 +15,7 @@ from library.native_stages import NativeStages
 from library.primitives import LibraryError
 from library.nas_storage import require_nas
 from library.publication import Capacity
+from library import series_blocks
 from library.source_tasks import SourcePolicy
 from library.stage_model import Task, StepResult
 from library.stage_tasks import StageTasks
@@ -44,6 +45,7 @@ class StageRuntime:
         """Visit changed closures, due inputs and one bounded page of the safety pass."""
         from library.operational_state import OperationalState
 
+        series_blocks.refresh()  # A bad rule file stops discovery with its reason.
         store = self.tasks.store
         state = OperationalState(store._database)
         if self._business_checkpoint is None:
@@ -178,6 +180,11 @@ class StageRuntime:
     def queue_gate(self, stage: str, stamp: datetime) -> str:
         """Waits that hold for every task of the stage: NAS and the shared pyLoad budget."""
         from booksys_core.errors import CollectionError
+        if stage in ('intake', 'evidence', 'metadata', 'copies'):
+            try:
+                series_blocks.refresh()
+            except LibraryError:
+                return 'schema_invalid'  # Never treat an unreadable rule file as an absence of rules.
         if stage in ('collection', 'intake', 'copies', 'retirement'):
             try:
                 require_nas()
@@ -194,7 +201,7 @@ class StageRuntime:
     def ready(self, task: Task, stamp: datetime) -> str:
         from booksys_core.errors import CollectionError
         closed = self.queue_gate(task.stage, stamp)
-        if closed and task.stage != 'copies':
+        if closed and (task.stage != 'copies' or closed == 'schema_invalid'):
             return closed
         if task.stage == 'evidence':
             return ''

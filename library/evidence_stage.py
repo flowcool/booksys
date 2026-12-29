@@ -215,7 +215,8 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
         # The reading has served its protective purpose. Retain the prior evidence.
         asset.clear()
         asset.update(previous)
-        content_screen.exclude(asset)
+        content_screen.exclude(asset, content_screen.operator_rule(
+            asset, content_screen.linked_origins(state, pending.entity)))
         return StepResult('done', prepared=catalog.prepare(state))
     successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
                   if item.stage == 'metadata']

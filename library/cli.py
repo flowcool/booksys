@@ -62,6 +62,8 @@ def parser() -> argparse.ArgumentParser:
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
+    blocks = commands.add_parser('preview-series-blocks', help='Show the recorded files that a series block file names')
+    blocks.add_argument('rules', type=Path, help='YAML rule file')
     reset = commands.add_parser('reset-identification', help='Search files in manual treatment again')
     reset.add_argument('assets', nargs='+', metavar='ASSET')
     reset.add_argument('--apply', action='store_true', help='Commit; the default only previews')
@@ -167,6 +169,10 @@ def run(args: argparse.Namespace) -> Any:
         from library.name_review import export_names
 
         return export_names(store, args.source, args.output)
+    if args.command == 'preview-series-blocks':
+        from library.series_blocks import preview
+
+        return preview(store, args.rules)
     if args.command == 'restore-duplicate':
         from library.operator_names import restore_duplicate
 
@@ -209,7 +215,7 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight', 'export-names') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
+        if args.command in ('status', 'preflight', 'export-names', 'preview-series-blocks') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
                                                                'restore-duplicate', 'reset-identification',
                                                                'recheck-reviews') and not args.apply):
             output = run(args)

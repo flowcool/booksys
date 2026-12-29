@@ -303,6 +303,22 @@ The running implementation is not evidence that this accepted change is delivere
     A private unit or a periodical is not a failure either. If a later search
     returns one of these files to review, that search counts.
     Decision 25 has priority. A screened file stays screened.
+27. Blocked series (Florent, 29 December 2026). The operator can keep a list
+    of series to block on arrival. The list stays outside the repository. Each
+    rule has a stable ID, its Telegram sources, and exact series names or
+    anchored patterns.
+    Compare a rule with the file name, the path in a bundle, the caption lines
+    and the index title. Ignore case, accents and punctuation. A name must equal
+    the whole text, or the series before an explicit volume or chapter number.
+    A part of a name never matches.
+    A match excludes the file with the reason of decision 25 and records
+    `operator_block` with the rule ID and the time. Apply it at intake, or at
+    the next stage for a file that is already recorded, before a page reading,
+    a provider call or a publication. The exclusion is permanent.
+    Do not change a published file. Report it to the operator. A classified file
+    without a publication is excluded when reading tries to publish it.
+    An unreadable or invalid list stops intake, identification and
+    publication. It never counts as an empty list.
 
 ## Metadata and provenance
 

@@ -12,6 +12,7 @@ from typing import TypeVar, cast
 import psycopg
 
 from library.catalog import Catalog
+from library import content_screen, series_blocks
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.operator_names import duplicate
@@ -605,10 +606,13 @@ class ReadingContinuous:
             if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
-            selected = select_candidate(self.catalog, self.library, task.entity, records,
-                                        operation=task.input_revision, require_selection=True,
-                                        allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
-                                        locations=locations, legacy_keys=legacy_keys)
+            try:
+                selected = select_candidate(self.catalog, self.library, task.entity, records,
+                                            operation=task.input_revision, require_selection=True,
+                                            allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
+                                            locations=locations, legacy_keys=legacy_keys)
+            except ScreenedPublication as exc:
+                return self.record_series_block(task.entity, str(exc))
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
@@ -655,8 +659,19 @@ class ReadingContinuous:
             raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
+    def record_series_block(self, key: str, detail: str) -> StepResult:
+        """Exclude a classified copy that a series rule names before its first publication."""
+        state = self.catalog.result_set('publish', {'assets': [key]}, media=False)
+        asset = state['assets'][key]
+        rule = series_blocks.match(series_blocks.current(), content_screen.linked_origins(state, key))
+        if not rule or asset.get('disposition') == 'exclude':
+            return StepResult('done', diagnostic={'detail': detail})
+        content_screen.exclude(asset, rule)
+        return StepResult('done', prepared=self.catalog.prepare(state), diagnostic={'detail': detail})
+
     def step(self) -> str:
         now = datetime.now(timezone.utc)
+        series_blocks.refresh()
         try:
             closed, records = self.publication_view(now)
             if not closed:
