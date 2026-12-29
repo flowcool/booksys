@@ -98,7 +98,18 @@ def projection(state: dict[str, Any], key: str, *,
                 value = annotation.text if annotation is not None else None
             if isinstance(value, str) and value != 'Unknown' and value in comicinfo_categories(tag):
                 fields[field] = value
+        from library.private_units import CHAPTER_ACCEPTED
+        chapter = result.get('reason_code') == CHAPTER_ACCEPTED
+        if chapter:
+            from library.reading_adult import ADULT_RATING
+            fields['age_rating'] = ADULT_RATING
+            if original is not None:
+                genres = original.findall('Genre')
+                if len(genres) == 1 and not len(genres[0]) and not genres[0].attrib and genres[0].text:
+                    fields['genres'] = genres[0].text
         signature_inputs = {'asset': key, 'series_identified': fields, 'family': result['work']['family']}
+        if chapter:
+            signature_inputs['unit'] = 'chapter'
         accepted_series = fields['series'] if 'series' not in result.get('field_conflicts', {}) else None
         original_count = original_series_count(original, accepted_series)
         source_count = original_count.text if original_count is not None else None
