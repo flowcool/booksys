@@ -109,7 +109,9 @@ Three classes are eligible:
   duplicate must have no reading receipt of its own. Booksys also deletes its
   private CBZ files. A duplicate that reader selection found alone is not in
   this class.
-- An asset that an operator series rule blocks. No publication is necessary.
+- An asset that an operator series rule blocks. No publication is necessary. If
+  the asset has a reading receipt, Booksys deletes nothing and reports it: the
+  operator decides.
   Booksys also deletes its private CBZ files.
   The automatic text screen alone does not make an asset eligible.
 

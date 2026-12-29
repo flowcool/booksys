@@ -17,6 +17,7 @@ from library.operational_state import CopyOperations
 from library.origins import resolve_verified_origin
 from library.primitives import LibraryError, empty
 from library.reading import ReadingPublisher
+from library.reading_retirement import ReadingRetirement
 from library.reading_continuous import RETIRE_METHOD, ReadingContinuous
 from library.source_retirement import SourceHeld, SourceRetirement, retire_sources
 from library.telegram_paths import SCOPES
@@ -321,14 +322,14 @@ class SourceRetirementTests(unittest.TestCase):
             self.assertEqual(self.availability(asset), ['retiring'])
             pending = self.record(asset)['source_retirement']['pending']
             unlinked = []
-            unlink = Path.unlink
+            unlink = os.unlink
 
             def count(path, *args, **kwargs):
                 unlinked.append(path)
                 return unlink(path, *args, **kwargs)
-            with patch.object(Path, 'unlink', count):
+            with patch('library.source_retirement.os.unlink', count):
                 self.assertEqual(self.retirement.retire(asset)['bytes'], pending['sources'][0]['size'])
-            self.assertEqual(unlinked.count(self.files[index]), int(target == '_serialized'))
+            self.assertEqual(unlinked.count(self.files[index].name), int(target == '_serialized'))
             self.assertEqual(self.availability(asset), ['retired'])
             self.assertEqual(len(self.record(asset)['source_retirement']['sources']), 1)
 
@@ -344,11 +345,11 @@ class SourceRetirementTests(unittest.TestCase):
     def test_nfs_errors_do_not_create_a_false_receipt(self):
         asset = self.retired_private()
         source = self.files[0]
-        unlink = Path.unlink
+        unlink = os.unlink
 
         def lost_reply(path, *args, **kwargs):
             unlink(path, *args, **kwargs)
-            if path == source:
+            if path == source.name:
                 raise FileNotFoundError(path)
 
         with patch.object(SourceRetirement, '_serialized', side_effect=RuntimeError('stop')), \
@@ -361,7 +362,7 @@ class SourceRetirementTests(unittest.TestCase):
             self.retirement.retire(asset)
         self.assertEqual(self.availability(asset), ['retiring'])
         away.rename(source.parent)
-        with patch.object(Path, 'unlink', lost_reply):
+        with patch('library.source_retirement.os.unlink', lost_reply):
             self.assertEqual(self.retirement.retire(asset)['status'], 'retired')
         self.assertFalse(source.exists())
         self.assertEqual(self.availability(asset), ['retired'])
@@ -448,13 +449,13 @@ class SourceRetirementTests(unittest.TestCase):
         from library.operator_names import restore_duplicate
 
         _, other, private = self.duplicate_with_private_copy()
-        unlink = Path.unlink
+        unlink = os.unlink
 
         def stop(path, *args, **kwargs):
-            if path == self.files[1]:
+            if path == self.files[1].name:
                 raise RuntimeError('stop')
             return unlink(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', stop), self.assertRaisesRegex(RuntimeError, 'stop'):
+        with patch('library.source_retirement.os.unlink', stop), self.assertRaisesRegex(RuntimeError, 'stop'):
             self.retirement.retire(other)
         self.assertEqual((private.exists(), self.files[1].exists()), (False, True))
         self.assertIn('pending', self.record(other)['source_retirement'])
@@ -527,19 +528,155 @@ class SourceRetirementTests(unittest.TestCase):
                          {str(path.relative_to(self.library)) for path in copies})
         AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).reconcile()
 
-    def test_a_later_block_removes_older_private_copies_after_publication(self):
+    def test_a_blocked_asset_with_a_reading_receipt_keeps_every_file(self):
         asset = self.assets[0]
         self.admit(asset)
         self.publish()
         worker = self.service()
-        self.assertEqual(worker.retire_step(), 'done')
-        old = list((self.library / '.recovery').glob('*/book.cbz'))
-        self.assertEqual(len(old), 1)
+        with patch.object(SourceRetirement, 'retire', side_effect=WorkWait('later', reason='nas_unavailable')):
+            self.assertEqual(worker.retire_step(), 'defer')
         self.block(asset)
+        files = {path: path.read_bytes() for path in self.base.rglob('*.cbz')}
+        self.assertEqual(len([path for path in files if self.library in path.parents]), 1)
+        records = self.reading.records()
+        (issue, own), = records.items()
+        for pending in (True, False):
+            self.reading.save({issue: {**own, 'pending': pending}})
+            self.assertEqual(self.refusal(asset), 'blocked_but_published')
+        self.assertEqual(retire_sources(self.catalog, self.library)['refused'], {'blocked_but_published': [asset]})
         worker.retirement_full_at = 0
-        self.assertEqual([worker.retire_step(), worker.retire_step()], ['done', 'idle'])
-        self.assertFalse(old[0].exists())
-        self.assertTrue(self.public(asset).exists())
+        self.assertEqual(worker.retire_step(), 'blocked')
+        self.assertEqual(self.queue(asset)[1:3], ('blocked_but_published', 'operator_block'))
+        self.assertEqual({path: path.read_bytes() for path in self.base.rglob('*.cbz')}, files)
+        self.assertNotIn('source_retirement', self.record(asset))
+
+    def test_a_receipt_after_the_intent_keeps_a_blocked_asset(self):
+        asset = self.assets[1]
+        private = self.library / self.admit(asset)['target'] / 'book.cbz'
+        self.block(asset)
+        self.reading.private.mkdir(mode=0o700, exist_ok=True)
+        intend = SourceRetirement._intend
+
+        def then_reserve(retirement, key, plan):
+            intent = intend(retirement, key, plan)
+            self.reading.save({f'{asset}:{asset}': {
+                'asset': asset, 'sha256': asset, 'target': 'adult/Sample Saga/Sample Saga c002.cbz',
+                'previous': '', 'pending': True}})
+            return intent
+        with patch.object(SourceRetirement, '_intend', autospec=True, side_effect=then_reserve):
+            self.assertEqual(self.refusal(asset), 'blocked_but_published')
+        self.assertTrue(private.exists() and self.files[1].exists())
+        self.assertNotIn('source_retirement', self.record(asset))
+
+    def test_a_directory_replaced_by_a_link_deletes_nothing(self):
+        asset = self.retired_private()
+        source, content = self.files[0], self.files[0].read_bytes()
+        away = self.base / 'away'
+
+        def swap():
+            if not away.exists():
+                source.parent.rename(away)
+                source.parent.symlink_to(away)
+        with patch('library.source_retirement.check_effect', side_effect=swap):
+            with self.assertRaises(LibraryError):
+                self.retirement.retire(asset)
+        self.assertEqual((away / source.name).read_bytes(), content)
+
+    def test_the_last_check_sees_a_public_file_changed_by_the_reader(self):
+        asset = self.retired_private()
+        with patch('library.source_retirement.check_effect',
+                   side_effect=lambda: self.public(asset).write_bytes(b'edited')):
+            self.assertEqual(self.refusal(asset), 'reading_changed')
+        self.assertTrue(self.files[0].exists())
+        self.assertNotIn('source_retirement', self.record(asset))
+
+    def test_the_directory_is_synced_before_each_receipt(self):
+        from library.primitives import sync_dir
+
+        asset = self.retired_private()
+        with patch.object(SourceRetirement, '_settle', side_effect=RuntimeError('stop')), \
+                self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.retirement.retire(asset)
+        self.public(asset).write_bytes(b'edited later')
+        synced = []
+
+        def record(path):
+            synced.append((path, self.availability(asset)))
+            sync_dir(path)
+        with patch('library.source_retirement.sync_dir', side_effect=record):
+            self.retirement.retire(asset)
+        self.assertEqual(synced, [(self.files[0].parent, ['retiring'])])
+        self.assertEqual(self.availability(asset), ['retired'])
+
+    def test_the_same_bytes_do_not_restore_a_retired_asset(self):
+        asset = self.retired_private()
+        content = self.files[0].read_bytes()
+        self.retirement.retire(asset)
+        again = self.archive / 'BD_X18/8_file.cbz'
+        again.write_bytes(content)
+        channel, topic = SCOPES['BD_X18']
+        oid, origin = receipt_origin({
+            'peer': channel, 'topic': topic, 'message': 8, 'path': 'BD_X18/8_file.cbz', 'original_name': 'file.cbz',
+            'size': again.stat().st_size, 'sha256': asset, 'completion_proof': 'native',
+            'completion_ref': 'receipts/8.json'}, 'BD_X18')
+
+        def link(state):
+            state['origins'][oid] = {**origin, 'availability': 'validated', 'sha256': asset}
+            state['assets'][asset]['origins'].append(oid)
+        self.save(link)
+        admission = self.record(asset)['admission']
+        reading, = self.reading.records().values()
+        retirement = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+
+        def run(action):
+            return retirement.run(asset, admission['operation'], admission['manifest']['book.cbz'], action=action,
+                                  published_sha=reading['sha256'])['status']
+        for action in ('restore', 'rebuild-check'):
+            with self.assertRaisesRegex(LibraryError, 'source was deleted'):
+                run(action)
+        for action in ('reclaim', 'reclaim-preview', 'retire-and-reclaim'):
+            self.assertEqual(run(action), 'reclaimed')
+        self.assertFalse((self.library / admission['target'] / 'book.cbz').exists())
+
+    def test_work_claimed_after_the_intent_never_opens_the_source(self):
+        from library.stage_model import METHODS
+        from library.stage_runtime import StageRuntime
+
+        published = self.retired_private()
+        other = self.assets[1]
+        self.approve(double(other, published))
+        blocked = self.assets[2]
+        self.block(blocked)
+        for asset in self.assets:
+            with patch.object(SourceRetirement, '_serialized', side_effect=RuntimeError('stop')), \
+                    self.assertRaisesRegex(RuntimeError, 'stop'):
+                self.retirement.retire(asset)
+            self.assertEqual(self.availability(asset), ['retiring'])
+        runtime = StageRuntime(self.catalog.directory.parent, self.reception, self.base / 'collector',
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+        self.assertEqual(runtime.business.catalog.directory, self.catalog.directory)
+        now = datetime.now(timezone.utc)
+        reading = self.service(sources=False)
+        opened = AssertionError('source opened')
+        before = {path: path.read_bytes() for path in self.base.rglob('*.cbz')}
+        with patch.object(runtime, 'queue_gate', return_value=''), \
+                patch('library.origins.archive_source_stamp', side_effect=opened) as stamp, \
+                patch('library.origins.verify_source_identity', side_effect=opened) as verify:
+            for asset in self.assets:
+                for stage in ('evidence', 'metadata', 'copies', 'reading'):
+                    with self.subTest(stage=stage, asset=self.assets.index(asset)):
+                        reads = stage == 'reading'
+                        work = reading.work if reads else self.work
+                        with self.catalog.backend()._database.connection(write=True) as db:
+                            db.execute('DELETE FROM work_items WHERE stage=%s', (stage,))
+                        work.add(stage, asset, input_rev='late', method=reading.method if reads else METHODS[stage],
+                                 now=now)
+                        actor = reading.actor if reads else runtime.actor(stage)
+                        self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
+            self.assertEqual((stamp.call_count, verify.call_count), (0, 0))
+        self.assertEqual({path: path.read_bytes() for path in self.base.rglob('*.cbz')}, before)
+        for asset in self.assets:
+            self.assertEqual(self.retirement.retire(asset)['kept'], 0)
 
     def test_disabled_setting_holds_queued_work_until_it_returns(self):
         asset = self.retired_private()
@@ -564,10 +701,11 @@ class SourceRetirementTests(unittest.TestCase):
             self.assertEqual([item['asset'] for item in report['eligible']], [first])
             self.assertEqual(report['refused'], {'private_copy_present': [second]})
         self.assertEqual(self.catalog.revision, revision)
-        for options in ({}, {'limit': 0}, {'limit': 1, 'quick': True}):
+        listed = self.base / 'lot.txt'
+        listed.write_text(first + '\n')
+        for options in ({}, {'limit': 1}, {'assets': listed, 'limit': 1}, {'assets': listed, 'quick': True}):
             with self.assertRaises(LibraryError):
                 retire_sources(self.catalog, self.library, apply_changes=True, **options)
-        listed = self.base / 'lot.txt'
         listed.write_text(second + '\n')
         self.assertEqual(retire_sources(self.catalog, self.library, assets=listed, apply_changes=True)['retired'], [])
         self.assertTrue(self.files[0].exists())

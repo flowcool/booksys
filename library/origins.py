@@ -102,8 +102,12 @@ def verify_source_parts(reception: Path, parent: dict[str, Any], manifest: dict[
 
 
 def resolve_verified_origin(store: Catalog, reception: Path, state: dict[str, Any], asset_id: str, *,
-                            reuse_intake_digest: bool = True) -> tuple[str, Path, FileIdentity]:
+                            reuse_intake_digest: bool = True,
+                            allow_retired: bool = False) -> tuple[str, Path, FileIdentity]:
     from library.bundles import same_members, verify_directory
+    # The same bytes from another message do not make a retired asset usable again.
+    if source_retired(state['assets'][asset_id]) and not allow_retired:
+        raise LibraryError('The source was deleted after its publication or exclusion')
     errors = []
     for oid in state['assets'][asset_id]['origins']:
         origin = state['origins'][oid]
@@ -158,8 +162,6 @@ def resolve_verified_origin(store: Catalog, reception: Path, state: dict[str, An
             return oid, path, verify_source_identity(path, asset_id, retained)
         except (LibraryError, OSError, KeyError) as exc:
             errors.append(str(exc))
-    if not errors and source_retired(state['assets'][asset_id]):
-        raise LibraryError('The source was deleted after its publication or exclusion')
     raise LibraryError('; '.join(errors) if errors else 'No validated origin with matching asset hash is available')
 
 

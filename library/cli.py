@@ -61,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
     sources = commands.add_parser('retire-sources', help='Delete adult source files that are no longer needed')
     sources.add_argument('--library', type=Path, required=True)
     sources.add_argument('--assets', type=Path, help='File with the exact asset SHA-256 values, one on each line')
-    sources.add_argument('--limit', type=int, help='Stop after this many eligible assets')
+    sources.add_argument('--limit', type=int, help='Stop the preview after this many eligible assets')
     sources.add_argument('--quick', action='store_true', help='Preview without file hashes')
     sources.add_argument('--apply', action='store_true', help='Delete; the default only previews')
     recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from typing import Any
 
@@ -126,6 +127,48 @@ def _absent(path: Path) -> bool:
     return False
 
 
+def _gone(path: Path, root: Path) -> bool:
+    """Prove a deletion before its receipt. Sync the directory that held the file."""
+    if os.path.lexists(path):
+        return False
+    parent = path.parent
+    while not parent.is_dir() and parent != root:
+        parent = parent.parent
+    if not parent.is_dir():
+        raise WorkWait('Source directory is unavailable', reason='nas_unavailable')
+    sync_dir(parent)
+    return True
+
+
+@contextmanager
+def _directory(path: Path) -> Iterator[int]:
+    """Open an absolute directory. Refuse a link in each component."""
+    descriptor = os.open('/', os.O_PATH | os.O_DIRECTORY)
+    try:
+        for name in path.parts[1:]:
+            try:
+                child = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+            except NotADirectoryError as exc:
+                raise SourceHeld('unsafe_path') from exc
+            except FileNotFoundError as exc:
+                raise WorkWait('Source directory is unavailable', reason='nas_unavailable') from exc
+            os.close(descriptor)
+            descriptor = child
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _entry(name: str, directory: int) -> FileIdentity | None:
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise SourceHeld('unsafe_path')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class SourceRetirement:
     def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher):
         self.catalog, self.root, self.reading = catalog, library.resolve(), reading
@@ -166,10 +209,10 @@ class SourceRetirement:
         if row != (1, 1, 0):
             raise SourceHeld('source_shared')
 
-    def _unpublished(self, key: str) -> None:
-        """A duplicate with a reading receipt, even a pending one, is not redundant."""
+    def _unpublished(self, key: str, reason: str) -> None:
+        """An excluded asset with a reading receipt, even a pending one, needs an operator decision."""
         if any(row['asset'] == key for row in self.reading.records().values()):
-            raise SourceHeld('duplicate_published')
+            raise SourceHeld('blocked_but_published' if reason == BLOCKED else 'duplicate_published')
 
     def _published(self, asset: str, *, hashes: bool) -> tuple[dict[str, str], tuple[Path, FileIdentity]]:
         self.reading.publication_guard()
@@ -316,8 +359,7 @@ class SourceRetirement:
         if plan.reason == PUBLISHED:
             self._private_retired(key, asset)
         else:
-            if plan.reason == DUPLICATE:
-                self._unpublished(key)
+            self._unpublished(key, plan.reason)
             private_tree(self.root)
             self._private(plan, key, pending, hashes=hashes)  # Before the sources, so that they go last.
         self._sources(plan, key, pending, hashes=hashes)
@@ -352,10 +394,10 @@ class SourceRetirement:
                 raise SourceHeld('inputs_changed')
             if self.operations.has_nonterminal(key):
                 raise SourceHeld('copy_recovery_pending')
-            if plan.reason == DUPLICATE:
-                self._unpublished(key)
-                if self._kept(state['assets'][key], db) != plan.reading['asset']:
-                    raise SourceHeld('inputs_changed')
+            if plan.reason != PUBLISHED:
+                self._unpublished(key, plan.reason)
+            if plan.reason == DUPLICATE and self._kept(state['assets'][key], db) != plan.reading['asset']:
+                raise SourceHeld('inputs_changed')
             # A stage that claimed the asset before the intent can still read the source.
             self._idle(db, key, state['assets'][key]['origins'], plan.reason)
             for row in plan.sources:
@@ -366,25 +408,26 @@ class SourceRetirement:
     def _remove(self, key: str, plan: Plan, intent: dict[str, Any]) -> None:
         with self._serialized(key, plan, intent):
             for path, identity in plan.files.items():
-                if identity is not None:
-                    if plan.public is not None:
-                        self.reading.publication_guard()
-                        try:
-                            unchanged = fingerprint(plan.public[0]) == plan.public[1]
-                        except FileNotFoundError:
-                            unchanged = False
-                        if not unchanged:
-                            raise SourceHeld('reading_changed')
-                    if any(parent.is_symlink() for parent in path.parents) or fingerprint(path) != identity:
+                if identity is None:
+                    continue
+                if plan.public is not None:
+                    self.reading.publication_guard()
+                check_effect()
+                # The check and the deletion use one open directory. A changed path has no effect on them.
+                with _directory(path.parent) as directory:
+                    if _entry(path.name, directory) != identity:
                         raise SourceHeld('file_changed')
-                    check_effect()
+                    if plan.public is not None:
+                        shown, expected = plan.public
+                        with _directory(shown.parent) as public:
+                            if _entry(shown.name, public) != expected:
+                                raise SourceHeld('reading_changed')
                     try:
-                        path.unlink()
+                        os.unlink(path.name, dir_fd=directory)
                     except FileNotFoundError:
                         pass  # NFS can report a completed deletion as a missing file.
-                    if not _absent(path):
+                    if _entry(path.name, directory) is not None:
                         raise LibraryError('Deleted source is still present')
-                sync_dir(path.parent)
 
     def _settle(self, key: str) -> dict[str, Any] | None:
         """Turn the intent into receipts for the absent files. Give the other files back."""
@@ -398,14 +441,17 @@ class SourceRetirement:
         proof = {'reason': pending['reason'], 'reading': pending['reading'], 'at': at}
         for row in pending['sources']:
             origin = state['origins'][row['origin']]
-            gone = _absent(external_source_path(origin))
+            path = external_source_path(origin)
+            gone = _gone(path, path.parent)
             origin['availability'] = 'retired' if gone else 'validated'
             if gone:
                 record['sources'].append({**row, **proof})
                 size['source'] += row['size']
             kept += not gone
+        if pending['private']:
+            private_tree(self.root)
         for row in pending['private']:
-            if os.path.lexists(self.root / row['path']):
+            if not _gone(self.root / row['path'], self.root):
                 kept += 1
             else:
                 record['private'].append({**row, **proof})
@@ -464,8 +510,8 @@ def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = Non
     """Preview or apply one lot of adult sources. The automatic setting has no effect here."""
     if limit is not None and limit < 1:
         raise LibraryError('Source limit must be positive')
-    if apply_changes and (quick or (assets is None and limit is None)):
-        raise LibraryError('Applying source retirement needs --assets or --limit, and file hashes')
+    if apply_changes and (quick or assets is None or limit is not None):
+        raise LibraryError('Applying source retirement needs an exact --assets list, without --limit or --quick')
     reading = configured(catalog.directory)
     if reading is None:
         raise LibraryError('Source retirement requires the reading root and its journal')

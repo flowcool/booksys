@@ -18,7 +18,6 @@ from library.operator_names import duplicate
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library import content_screen, source_retirement
-from library.origins import source_retired
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reader_selection import (
     READING_ORIGIN, identity, output_pages, same_scan_work, scan_resolution)
@@ -310,9 +309,6 @@ class ReadingContinuous:
             return StepResult('done', diagnostic={'detail': 'Reading handoff is not complete'})
         state = self.catalog.result_set('admit', {'assets': [task.entity]}, media=False)
         admission = state['assets'].get(task.entity, {}).get('admission', {})
-        if content_screen.operator_blocked(state['assets'].get(task.entity, {})) and source_retired(
-                state['assets'][task.entity]):
-            return StepResult('done', diagnostic={'detail': 'Private copies were deleted with the source'})
         if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
             return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
         result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],

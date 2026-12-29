@@ -228,8 +228,10 @@ class ReadingRetirement:
             if action == 'restore':
                 sync_dir(path)
             return {**result, 'status': 'restored', 'retained_bytes': 0}
-        if action == 'retire-and-reclaim' and seal is not None and not retained.exists():
-            sync_dir(directory)
+        if (action in ('reclaim', 'reclaim-preview', 'retire-and-reclaim') and seal is not None
+                and not retained.exists()):
+            if action != 'reclaim-preview':
+                sync_dir(directory)
             return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
         origin_id, source, source_identity = resolve_verified_origin(
             self.store, self.reception, state, asset, reuse_intake_digest=public is None)
@@ -246,10 +248,6 @@ class ReadingRetirement:
 
         result['origin'] = origin_id
         if action in ('reclaim', 'reclaim-preview'):
-            if not retained.exists():
-                if action == 'reclaim':
-                    sync_dir(directory)
-                return {**result, 'status': 'reclaimed', 'retained_bytes': 0, 'reclaimed_bytes': size}
             result['potential_reclaim_bytes'] = retained.stat().st_blocks * 512
         if action == 'retire' and seal is not None:
             return {**result, 'status': 'reclaimed' if not retained.exists() else 'reclaim_pending'}

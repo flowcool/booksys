@@ -278,6 +278,7 @@ A refused asset keeps all its files. Its `reading-retire` item is `blocked` and
 | `reading_not_published`, `reading_unconfirmed` | No committed reading receipt. |
 | `private_copy_present`, `private_copy_unproven` | The private CBZ is not retired. |
 | `duplicate_published` | The duplicate has a reading receipt of its own. |
+| `blocked_but_published` | An operator series rule blocks an asset that has a reading receipt. All files stay. Decide on the public file first. |
 | `kept_copy_not_eligible` | The kept copy is excluded, or is a duplicate. |
 | `source_work_pending`, `copy_recovery_pending` | Other work uses the asset. |
 | `source_shared`, `source_unsupported`, `source_not_validated` | The file or its feed is not eligible. |
@@ -310,9 +311,9 @@ python -m library.cli --state STATE retire-sources --library LIBRARY --assets lo
 python -m library.cli --state STATE retire-sources --library LIBRARY --assets lot.txt --apply
 ```
 
-`--apply` needs `--assets` or `--limit`. It repeats all checks for each asset. It
-stops at the first unexpected error and reports the completed assets. Run
-the same command again to resume. `busy` means that a worker held a lock.
+`--apply` needs an exact `--assets` list. `--limit` is for the preview only. The
+apply repeats all checks for each asset. It stops at the first unexpected error
+and reports the completed assets. Run the same command again to resume. `busy` means that a worker held a lock.
 
 ### Recovery and rollback
 
@@ -326,5 +327,10 @@ this function reads these records. It ignores origins that are not `validated`, 
 it schedules no evidence or copy. It does not resume an intent: finish the
 pending assets before the rollback. Its manual `reconcile` and `admit` commands
 stop on an operator duplicate whose private CBZ was deleted. Its workers check
-one asset at a time and do not read that duplicate. A command that needs the source, such as
-`rebuild-check` or `restore` after a reclaim, fails with a clear error.
+one asset at a time and do not read that duplicate. A blocked asset loses its
+private CBZ only when it has no reading receipt, so the older retirement queue
+never needs that file.
+
+A command that needs the source, such as `rebuild-check` or `restore` after a
+reclaim, fails with a clear error. This is also true when another message brings
+the same bytes again.
