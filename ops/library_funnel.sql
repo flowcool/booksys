@@ -107,6 +107,13 @@ reason_rows AS (
     FROM unresolved GROUP BY 1, 2, 3) ranked
   WHERE rank <= 12
 ),
+pivot_rows AS (
+  SELECT source, reason_code, reason, work_status, last_attempt,
+    CASE bdnex_candidates WHEN 0 THEN 'none' WHEN 1 THEN 'one' ELSE 'multiple' END AS bdnex_candidates,
+    printed, has_isbn, admission, count(*) AS n
+  FROM unresolved
+  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+),
 stage_rows AS (
   SELECT stage, state, count(*) AS items FROM work_items
   WHERE state NOT IN ('done', 'superseded') GROUP BY 1, 2
@@ -136,5 +143,8 @@ SELECT jsonb_build_object(
   'asset_totals', (SELECT to_jsonb(t) FROM totals t),
   'unresolved', coalesce((SELECT jsonb_agg(to_jsonb(u) ORDER BY u.assets DESC, u.source) FROM unresolved_rows u), '[]'),
   'unresolved_reasons', coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.source, r.n DESC, r.reason, r.last_attempt) FROM reason_rows r), '[]'),
+  'unresolved_pivot', coalesce((SELECT jsonb_agg(to_jsonb(p)
+    ORDER BY p.source, p.n DESC, p.reason_code, p.reason, p.work_status, p.last_attempt,
+             p.bdnex_candidates, p.printed, p.has_isbn, p.admission) FROM pivot_rows p), '[]'),
   'open_work', coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.stage, s.state) FROM stage_rows s), '[]')
 )::text;
