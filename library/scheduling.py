@@ -37,7 +37,8 @@ def routing_candidates(queue: list[dict[str, Any]], submissions: dict[str, Any],
                 continue
         origins = {o['fid']: {**o, '_id': oid} for oid, o in state['origins'].items()
                    if o.get('source') == source and o.get('pid') == entry['package_id'] and not o.get('parent_origin')}
-        if links and (any(download_failed(item.get('status'), native=native) or technical(origins.get(item['fid']), state) == 'failed' for item in links)
+        if links and (any(download_failed(item.get('status'), native=native)
+                          or (item.get('status') == 0 and technical(origins.get(item['fid']), state) == 'failed') for item in links)
                 or (all(item.get('status') == 0 and technical(origins.get(item['fid']), state) == 'valid' for item in links)
                     if primary else any(item.get('status') == 0 and technical(origins.get(item['fid']), state) == 'valid' for item in links))):
             result.append(source)
