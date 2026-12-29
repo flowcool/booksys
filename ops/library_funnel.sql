@@ -21,9 +21,11 @@ WITH origin_source AS MATERIALIZED (
 ),
 asset_record AS MATERIALIZED (
   SELECT a.id, a.identity_status, a.work_result_status, d.work_result::jsonb AS work,
-         d.details::jsonb AS decision, e.details::jsonb AS evidence
+         d.details::jsonb AS decision, e.details::jsonb AS evidence,
+         coalesce(a.disposition, '') AS disposition, m.outcome AS search_outcome
   FROM assets a LEFT JOIN asset_decision d ON d.asset=a.id
   LEFT JOIN asset_evidence e ON e.asset=a.id
+  LEFT JOIN asset_metadata m ON m.asset=a.id
 ),
 asset_fact AS MATERIALIZED (
   SELECT ar.id AS asset,
@@ -33,6 +35,11 @@ asset_fact AS MATERIALIZED (
     ar.work ->> 'reason_code' AS reason_code,
     EXISTS (SELECT 1 FROM work_items m WHERE m.stage = 'metadata' AND m.item = ar.id
             AND m.input_rev LIKE 'identification-replay:%') AS identification_replay_scheduled,
+    -- Same rule as library/identification_limit.py. A file without a count was searched by an older worker.
+    ar.work_result_status IN ('review', 'no_match') AND ar.disposition NOT IN ('exclude', 'defer')
+      AND coalesce(CASE WHEN ar.evidence -> 'identification_failures' IS NULL THEN ar.search_outcome = 'done'
+                        ELSE ar.evidence #> '{identification_failures,manual}' IS NOT NULL END, false)
+      AS manual_treatment,
     coalesce(ar.work ->> 'reason', '(no work result)') AS reason,
     coalesce(ar.work -> 'attempts' -> -1 ->> 'status', '(no attempt)') AS last_attempt,
     coalesce(jsonb_path_exists(ar.evidence, '$.barcode.codes[*].isbn'), false) AS has_isbn,
@@ -78,6 +85,7 @@ asset_rows AS (
     count(*) FILTER (WHERE f.work_status = 'private' AND f.reason_code = 'extract') AS private_extract,
     count(*) FILTER (WHERE f.work_status = 'identified' AND f.reason_code = 'printed_isbn_match') AS printed_isbn_resolved,
     count(*) FILTER (WHERE f.identification_replay_scheduled) AS identification_replay_scheduled,
+    count(*) FILTER (WHERE f.manual_treatment) AS manual_treatment,
     count(*) FILTER (WHERE f.reading_outcome = 'published') AS reading_published,
     count(*) FILTER (WHERE f.reading_outcome = 'already_published') AS reading_already_published,
     count(*) FILTER (WHERE f.reading_outcome = 'out_of_scope') AS reading_out_of_scope,
@@ -129,6 +137,7 @@ totals AS (
     count(*) FILTER (WHERE work_status = 'private' AND reason_code = 'extract') AS private_extract,
     count(*) FILTER (WHERE work_status = 'identified' AND reason_code = 'printed_isbn_match') AS printed_isbn_resolved,
     count(*) FILTER (WHERE identification_replay_scheduled) AS identification_replay_scheduled,
+    count(*) FILTER (WHERE manual_treatment) AS manual_treatment,
     count(*) FILTER (WHERE reading_outcome = 'published') AS reading_published,
     count(*) FILTER (WHERE reading_outcome = 'already_published') AS reading_already_published,
     count(*) FILTER (WHERE reading_outcome = 'out_of_scope') AS reading_out_of_scope,

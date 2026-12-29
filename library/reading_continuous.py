@@ -12,12 +12,12 @@ from typing import TypeVar, cast
 import psycopg
 
 from library.catalog import Catalog
+from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.operator_names import duplicate
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
-from library import content_screen, source_retirement
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reader_selection import (
     READING_ORIGIN, identity, output_pages, same_scan_work, scan_resolution)
@@ -681,7 +681,9 @@ class ReadingContinuous:
                     return StepResult('done', prepared=self.catalog.prepare(state),
                                       diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
             status = reservation_status(receipt)
-        except (ScreenedPublication, PublicationWithdrawn) as exc:
+        except ScreenedPublication as exc:
+            return self.record_series_block(task.entity, str(exc))
+        except PublicationWithdrawn as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:
             raise WorkHeld(str(exc), reason='conflict_wait') from exc
@@ -696,8 +698,19 @@ class ReadingContinuous:
             raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
+    def record_series_block(self, key: str, detail: str) -> StepResult:
+        """Exclude a classified copy that a series rule names before its first publication."""
+        state = self.catalog.result_set('publish', {'assets': [key]}, media=False)
+        asset = state['assets'][key]
+        rule = series_blocks.match(series_blocks.current(), content_screen.linked_origins(state, key))
+        if not rule or asset.get('disposition') == 'exclude':
+            return StepResult('done', diagnostic={'detail': detail})
+        content_screen.exclude(asset, rule)
+        return StepResult('done', prepared=self.catalog.prepare(state), diagnostic={'detail': detail})
+
     def step(self) -> str:
         now = datetime.now(timezone.utc)
+        series_blocks.refresh()
         try:
             closed, records = self.publication_view(now)
             if not closed:

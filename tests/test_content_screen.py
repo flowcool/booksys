@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from library.admission import AdmissionPublisher
 from library.business_stages import BusinessStages
-from library.content_screen import matches
+from library.content_screen import contains_indicator, matches
 from library.metadata import prepare_enrichment
 from library.primitives import LibraryError, empty, telegram_origin_folder, telegram_origin_id
 from library.stage_model import Task
@@ -25,6 +25,11 @@ class NoProviders:
 
 
 class ContentScreenTests(unittest.TestCase):
+    def test_compatibility_letters_are_compared_as_ordinary_letters(self):
+        with patch("library.content_screen.LATIN", re.compile(r"\bsample marker\b")):
+            for text in ("Sample Marker", "𝗦𝗮𝗺𝗽𝗹𝗲 𝗠𝗮𝗿𝗸𝗲𝗿", "ＳＡＭＰＬＥ ＭＡＲＫＥＲ"):
+                self.assertTrue(contains_indicator([text]), text)
+
     def test_existing_adult_issue_is_excluded_before_copy_or_identification(self):
         key = "a" * 64
         oid = telegram_origin_id(1235693416, 1)

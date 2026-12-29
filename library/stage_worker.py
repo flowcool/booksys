@@ -269,7 +269,7 @@ def main() -> None:
                                 except (CollectionError, LibraryError, OSError) as exc:
                                     emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded', **exception_details(exc))
                             outcome = actor.step(now=stamp)  # Run one synchronous step per stage worker; independent stages may proceed in parallel.
-                        if outcome == 'nas_unavailable':
+                        if outcome in ('nas_unavailable', 'schema_invalid'):
                             next_check[actor.queue] = time.monotonic()+30  # Cache successful NAS sentinel checks for thirty seconds and back off unavailable stages for thirty seconds.
                             break
                         if outcome == 'idle':

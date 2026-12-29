@@ -243,7 +243,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     asset = state['assets'].get(asset_id)
     if asset is None:
         raise WorkRefused('Asset is not eligible for reading publication')
-    if content_screen.blocked(state, asset_id):
+    if content_screen.publication_blocked(state, asset_id):
         raise content_screen.ScreenedPublication()
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
@@ -280,7 +280,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     identity = fingerprint(source)
     recorded = admission.get('transformation', {}).get('installed_file_identity')
     return replace(book, sha256=artifact, source=source, source_identity=identity if list(identity) == recorded else None,
-                   exposure=lambda: content_screen.publication_clear(catalog, asset_id))
+                   exposure=lambda: content_screen.publication_clear(catalog, asset_id, first=True))
 
 
 def is_adult_asset(catalog: Catalog, asset: dict[str, Any]) -> bool:

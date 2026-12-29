@@ -184,6 +184,9 @@ it cannot change the accepted primary number or catalogue identity.
 Published periodicals retain their private admission files. Automatic private
 retirement still applies to classified book admissions only.
 
+Set `BOOKSYS_SERIES_BLOCKS_FILE` to a read-only YAML file to block series on
+arrival. See [blocked series](operations.md#blocked-series).
+
 Keep both historical relocation journals under `.booksys/`.
 Require `phase: complete` or `phase: rolled-back` in each existing journal before upgrading.
 Keep the original reader-facing files and recovery proof.

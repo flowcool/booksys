@@ -134,8 +134,7 @@ class SourceRetirementTests(unittest.TestCase):
 
     def block(self, asset):
         def change(state):
-            content_screen.exclude(state['assets'][asset])
-            state['assets'][asset]['operator_block'] = {'rule': 'rule-1', 'at': self.cutoff.isoformat()}
+            content_screen.exclude(state['assets'][asset], 'rule-1')
         self.save(change)
 
     def test_worker_deletes_the_source_after_the_private_copy(self):
@@ -180,6 +179,8 @@ class SourceRetirementTests(unittest.TestCase):
 
     def test_no_stage_works_on_a_retired_source(self):
         from library.evidence_stage import obligation
+        from library.identification_limit import FIELD
+        from library.metadata import enrich
         from library.stage_model import METHODS, Obligation, Task
         from library.stage_runtime import StageRuntime
 
@@ -211,6 +212,10 @@ class SourceRetirementTests(unittest.TestCase):
                     revision = self.catalog.revision
                     self.assertEqual(business.execute(task, now=now).outcome, 'done')
                     self.assertEqual(self.catalog.revision, revision)
+        self.assertEqual(providers.mock_calls, [])
+        # A manual search reads nothing and is not a failed search.
+        enrich(self.catalog, asset, providers, [])
+        self.assertNotIn(FIELD, self.record(asset))
         self.assertEqual(providers.mock_calls, [])
         # The manual admission returns the retained operation and converts nothing.
         self.assertEqual(self.admit(asset)['id'], self.record(asset)['admission']['operation'])

@@ -15,6 +15,7 @@ from library.decode import run
 from library.file_evidence import (VisionReader, configured_key, configured_model, configured_provider,
                                   has_barcode_isbn, image_digest, printed_evidence, vision_payload)
 from library.file_pages import BARCODE_METHOD
+from library.identification_limit import manual_reason
 from library.mistral_batch import Batch, RETRY_SECONDS
 from library.origins import resolve_asset, source_retired
 from library.primitives import LibraryError, digest, lock
@@ -52,7 +53,8 @@ def accepted_identity(asset: dict[str, Any]) -> bool:
 
 
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
-    if content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset):
+    if (content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset)
+            or manual_reason(asset)):
         return None
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None
@@ -214,7 +216,7 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
         # The reading has served its protective purpose. Retain the prior evidence.
         asset.clear()
         asset.update(previous)
-        content_screen.exclude(asset)
+        content_screen.exclude(asset, content_screen.operator_rule(state, pending.entity))
         return StepResult('done', prepared=catalog.prepare(state))
     successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
                   if item.stage == 'metadata']
@@ -247,7 +249,9 @@ def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
                  message=f'Mistral batch {batch.receipt} has {len(missing)} removed assets')
         batch.acknowledge(missing | {key for key, asset in assets.items()
                           if (asset.get('file_evidence', {}).get('batch_receipt') == batch.receipt
-                              or batch.receipt in asset.get('file_evidence_batch_history', {}))})
+                              or batch.receipt in asset.get('file_evidence_batch_history', {})
+                              # An excluded file keeps no reading, so its saved result has no other use.
+                              or content_screen.excluded(asset))})
     batch.advance(needed)
 
 
@@ -325,7 +329,8 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
 
     def verify_unresolved() -> None:
         current = catalog.backend().get('assets', task.entity, media=False)
-        if current is None or accepted_identity(current) or content_screen.excluded(current):
+        if (current is None or accepted_identity(current) or content_screen.excluded(current)
+                or manual_reason(current)):
             raise ResultInputsChanged('Evidence asset identity changed before a provider read')
 
     reader = VisionReader(catalog.directory, before_request=verify_unresolved)

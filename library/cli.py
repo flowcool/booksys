@@ -16,6 +16,7 @@ from library.metadata import Providers, enrich
 from library.admission import AdmissionPublisher
 from library.publication import Capacity
 from library.runtime import lab_preflight
+from library.telegram_paths import ADULT_SCOPES
 
 
 def load(path: Path) -> Any:
@@ -47,6 +48,7 @@ def parser() -> argparse.ArgumentParser:
     enrich_cmd = commands.add_parser('enrich')
     enrich_cmd.add_argument('--asset', required=True)
     enrich_cmd.add_argument('--source', action='append', default=[], help='provider:reference')
+    enrich_cmd.add_argument('--reception', type=Path, help='Read the file for the cover check')
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
@@ -55,6 +57,9 @@ def parser() -> argparse.ArgumentParser:
     approve.add_argument('--label', required=True, help='Operator reference for this approval')
     approve.add_argument('--limit', type=int, help='Stop after this many approvals')
     approve.add_argument('--apply', action='store_true', help='Commit; the default only previews')
+    names = commands.add_parser('export-names', help='Write the adult files that wait for a name as a review CSV')
+    names.add_argument('--source', action='append', required=True, choices=ADULT_SCOPES, help='Adult Telegram source')
+    names.add_argument('--output', type=Path, required=True, help='New CSV file; an existing file is refused')
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
@@ -64,6 +69,11 @@ def parser() -> argparse.ArgumentParser:
     sources.add_argument('--limit', type=int, help='Stop the preview after this many eligible assets')
     sources.add_argument('--quick', action='store_true', help='Preview without file hashes')
     sources.add_argument('--apply', action='store_true', help='Delete; the default only previews')
+    blocks = commands.add_parser('preview-series-blocks', help='Show the recorded files that a series block file names')
+    blocks.add_argument('rules', type=Path, help='YAML rule file')
+    reset = commands.add_parser('reset-identification', help='Search files in manual treatment again')
+    reset.add_argument('assets', nargs='+', metavar='ASSET')
+    reset.add_argument('--apply', action='store_true', help='Commit; the default only previews')
     recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')
     recheck.add_argument('--scan-pair', nargs=2, metavar=('ASSET', 'PEER'),
                          help='Check one exact pair for the existing scan-choice rule')
@@ -143,12 +153,16 @@ def run(args: argparse.Namespace) -> Any:
                 raise LibraryError('Source reference must be provider:reference')
             refs.append(tuple(source.split(':', 1)))
         providers = Providers(args.state / 'library-provider-cache')
-        state = enrich(store, args.asset, providers, refs)
+        state = enrich(store, args.asset, providers, refs, reception=args.reception)
         from library.content_screen import REASON, excluded
 
         asset = state['assets'][args.asset]
         if excluded(asset):
             return {'status': 'excluded', 'reason': REASON}
+        from library.identification_limit import manual_reason
+
+        if not refs and (reason := manual_reason(asset)):
+            return {'status': 'manual', 'reason': reason}
         return {'status': 'enriched', 'identity': asset.get('work_result')}
     if args.command == 'requeue-series':
         from library.series_evidence import requeue_series
@@ -158,6 +172,14 @@ def run(args: argparse.Namespace) -> Any:
         from library.operator_names import approve_names
 
         return approve_names(store, args.list, args.label, limit=args.limit, apply_changes=args.apply)
+    if args.command == 'export-names':
+        from library.name_review import export_names
+
+        return export_names(store, args.source, args.output)
+    if args.command == 'preview-series-blocks':
+        from library.series_blocks import preview
+
+        return preview(store, args.rules)
     if args.command == 'restore-duplicate':
         from library.operator_names import restore_duplicate
 
@@ -167,6 +189,10 @@ def run(args: argparse.Namespace) -> Any:
 
         return retire_sources(store, args.library, assets=args.assets, limit=args.limit, quick=args.quick,
                               apply_changes=args.apply)
+    if args.command == 'reset-identification':
+        from library.operator_names import reset_identification
+
+        return reset_identification(store, args.assets, apply_changes=args.apply)
     if args.command == 'recheck-reviews':
         from library.reader_selection import recheck_reviews, recheck_scan_pair
 
@@ -201,13 +227,14 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
-                                                               'restore-duplicate', 'retire-sources', 'recheck-reviews') and not args.apply):
+        if args.command in ('status', 'preflight', 'export-names', 'preview-series-blocks') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
+                                                               'restore-duplicate', 'reset-identification', 'retire-sources',
+                                                               'recheck-reviews') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.
             # Name decisions check each asset and its own copy journal, so discovery and the workers can run.
-            live = args.command in ('approve-names', 'restore-duplicate', 'retire-sources')
+            live = args.command in ('approve-names', 'restore-duplicate', 'reset-identification', 'retire-sources')
             with (lock(args.state / 'library-cycle.lock', blocking=False, shared=live),
                   lock(args.state / 'operator-names.lock', blocking=False) if live else nullcontext()):
                 if args.command not in ('admit', 'reconcile', 'recheck-reviews') and not live:

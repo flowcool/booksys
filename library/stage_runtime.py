@@ -15,6 +15,7 @@ from library.native_stages import NativeStages
 from library.primitives import LibraryError
 from library.nas_storage import require_nas
 from library.publication import Capacity
+from library import series_blocks
 from library.source_tasks import SourcePolicy
 from library.stage_model import Task, StepResult
 from library.stage_tasks import StageTasks
@@ -44,6 +45,7 @@ class StageRuntime:
         """Visit changed closures, due inputs and one bounded page of the safety pass."""
         from library.operational_state import OperationalState
 
+        series_blocks.refresh()  # A bad rule file stops discovery with its reason.
         store = self.tasks.store
         state = OperationalState(store._database)
         if self._business_checkpoint is None:
@@ -178,6 +180,11 @@ class StageRuntime:
     def queue_gate(self, stage: str, stamp: datetime) -> str:
         """Waits that hold for every task of the stage: NAS and the shared pyLoad budget."""
         from booksys_core.errors import CollectionError
+        if stage in ('intake', 'evidence', 'metadata', 'copies'):
+            try:
+                series_blocks.refresh()
+            except LibraryError:
+                return 'schema_invalid'  # Never treat an unreadable rule file as an absence of rules.
         if stage in ('collection', 'intake', 'copies', 'retirement'):
             try:
                 require_nas()
@@ -194,7 +201,7 @@ class StageRuntime:
     def ready(self, task: Task, stamp: datetime) -> str:
         from booksys_core.errors import CollectionError
         closed = self.queue_gate(task.stage, stamp)
-        if closed and task.stage != 'copies':
+        if closed and (task.stage != 'copies' or closed == 'schema_invalid'):
             return closed
         if task.stage == 'evidence':
             return ''
@@ -224,7 +231,11 @@ class StageRuntime:
                     return closed
             if not eligible_asset(asset):
                 return 'domain_prerequisites'
+            from library.identification_limit import manual_reason
             from library.webtoons import webtoon_origins
+            manual = bool(manual_reason(asset))
+            if task.stage == 'metadata' and manual:
+                return ''  # Settle the queued task without a provider.
             webtoon = bool(webtoon_origins(current, task.entity))
             if task.stage == 'metadata' and not webtoon:
                 from library.evidence_stage import waiting_for_evidence
@@ -241,7 +252,7 @@ class StageRuntime:
                 if not any(current['origins'][oid].get('availability') == 'validated' and
                            current['origins'][oid].get('sha256') == task.entity for oid in current['assets'][task.entity]['origins']):
                     return 'intake_pending'
-                if webtoon and (asset.get('stage_metadata', {}).get('evidence') != evidence_version(asset)
+                if webtoon and not manual and (asset.get('stage_metadata', {}).get('evidence') != evidence_version(asset)
                                 or asset.get('work_result', {}).get('collection') != 'webtoon'):
                     return 'inputs_changed'
         return self.native.ready(task, now=stamp) if task.stage not in ('metadata', 'copies') else ''

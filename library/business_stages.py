@@ -10,7 +10,8 @@ from library.admission import AdmissionPublisher, eligible, projection
 from library.reader_selection import copies_signature
 from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
-from library import content_screen, operator_names
+from library import content_screen, operator_names, series_blocks
+from library.identification_limit import manual_reason
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
 from library.origins import source_retired
@@ -52,7 +53,7 @@ class BusinessStages:
         methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
                        content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
-                       self._reference_digest])
+                       self._reference_digest, *([rules.source] if (rules := series_blocks.current()).rules else [])])
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
@@ -145,6 +146,9 @@ class BusinessStages:
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         if operator_names.duplicate(asset) or source_retired(asset):
             return result
+        if rule := content_screen.operator_rule(state, key):
+            revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
+            return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:
@@ -171,9 +175,10 @@ class BusinessStages:
             due = datetime.fromtimestamp(legacy.get('next_attempt', 0), timezone.utc)
             changed = False
         status = recorded.get('status')
+        manual = bool(manual_reason(asset))
         webtoon = bool(webtoon_origins(state, key))
         webtoon_classified = recorded.get('collection') == 'webtoon'
-        method_changed = (has_valid_origin and not changed and prior.get('method') != METHODS['metadata']
+        method_changed = (has_valid_origin and not manual and not changed and prior.get('method') != METHODS['metadata']
                           and identification_replay(state, key))
         metadata_due = has_valid_origin and ((changed or not webtoon_classified) if webtoon else (
             status != 'identified' and (changed or due <= now or method_changed)))
@@ -200,7 +205,7 @@ class BusinessStages:
                                                         'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, without_telegram_family(recorded)))
-        if operator_names.approved(asset):
+        if manual or operator_names.approved(asset):
             metadata_due = False
         if metadata_due:
             if status == 'private' and not webtoon:
@@ -235,33 +240,25 @@ class BusinessStages:
                 if task.entity in state['assets'] and content_screen.apply(state, task.entity):
                     return StepResult('done', prepared=self.catalog.prepare(state))
                 return StepResult('done')
-            start = len(self.providers.events)
-            from library.metadata import prepare_enrichment
-            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
-            state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
-                                       family_only=family_only)
+            from library.metadata import prepare_enrichment, search
+            if task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':'):
+                state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
+                                           family_only=True)
+                successors = ([] if content_screen.excluded(state['assets'][task.entity])
+                              else self.obligations(state, task.entity, now=now))
+                return StepResult('done', prepared=self.catalog.prepare(state), successors=successors)
+            state, found = search(self.catalog, task.entity, self.providers, [], reception=self.reception, now=now)
             asset = state['assets'][task.entity]
             if content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset):
                 return StepResult('done', prepared=self.catalog.prepare(state))
-            if family_only:
-                return StepResult('done', prepared=self.catalog.prepare(state),
-                                  successors=self.obligations(state, task.entity, now=now))
-            # An invalid BDneX request belongs to this asset and stays in its receipt.
-            events = [event for event in self.providers.events[start:]
-                      if not (event.get('dependency') == 'bdnex'
-                              and (event.get('reason') == 'BDneX request invalid'
-                                   or asset.get('work_result', {}).get('status') == 'identified'))]
-            cooldowns = [event for event in events if event.get('reason') == 'BDneX cooldown']
-            other_events = [event for event in events if event.get('reason') != 'BDneX cooldown']
-            temporary = any(event.get('status') == 'unavailable' and (event.get('http_status', 0) == 429
-                or event.get('http_status', 0) >= 500 or 'reason' in event and event['reason'] != 'Request budget exhausted')
-                for event in other_events)
-            budget_exhausted = any(event.get('reason') == 'Request budget exhausted' for event in other_events)
-            outcome = ('defer' if budget_exhausted else 'retry' if temporary
-                       else 'defer' if cooldowns else 'done')
+            if not found.outcome:
+                # The file was already in manual treatment, so this older task did not search it.
+                return StepResult('done', successors=self.obligations(state, task.entity, now=now))
+            outcome, cooldowns, other_events = found.outcome, found.cooldowns, found.events
+            budget_exhausted = found.budget_exhausted
             from booksys_core.diagnostics import provider_diagnostic
             diagnostic_events = cooldowns if outcome == 'defer' and not budget_exhausted else other_events
-            diagnostic = provider_diagnostic(diagnostic_events, deferred=budget_exhausted) if outcome != 'done' else {}
+            diagnostic = provider_diagnostic(list(diagnostic_events), deferred=budget_exhausted) if outcome != 'done' else {}
             consumed_recovery = (task.input_revision.removeprefix('recovery:')
                                  if task.input_revision.startswith('recovery:')
                                  else asset.get('stage_metadata', {}).get('recovery_proof'))

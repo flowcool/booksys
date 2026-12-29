@@ -354,6 +354,45 @@ kept copy must have a confirmed reading publication, otherwise the report says
 gets no new evidence, metadata, copy or reading work. Its row stays. Its files
 stay unless [source retirement](runtime.md#retirement-of-adult-sources) is on.
 
+### Review list of new files
+
+`export-names` writes the files that wait for a name in the format that
+`approve-names` reads. It changes no record and approves nothing. It needs the
+same reading root as `approve-names`. It refuses an output file that exists,
+so it never replaces a list that the operator edited.
+
+```bash
+python -m library.cli --state <state-directory> export-names --source BD_X18 --source BD_Adults --output <new-list.csv>
+```
+
+A row gets a proposed name only when the file name, and the first caption line
+if it has a name, give one series and one volume or chapter without a conflict.
+Each word of the file name must be in the proposed name. The command checks
+the name against the reading library and the earlier rows. A row with a
+proposal has an empty `decision`. All other rows have `A VOIR` and a reason in
+`motif`:
+
+- `no_number`: the file name and the caption give no volume or chapter.
+- `doubtful_name`: a range, an extract, extra words, or a conflict between names.
+- `same_work_in_list`, `work_already_published`, `series_conflict` and
+  `path_differs`: see above. `note` gives the existing path.
+
+The extra columns are `canal`, `message`, `etat` and `legende`. `etat` is the
+reason for manual treatment, or `automatic` while Booksys can still search the
+file. `legende` is the first caption line. A text cell that a spreadsheet can
+read as a formula starts with an apostrophe.
+
+Check each row. Write `OUI` in `decision` to accept a name. For a row without
+a proposal, also fill in the name fields and `nom_final`. Then run
+`approve-names`. The report counts the files that the list does not contain:
+screened, identified, published, excluded or duplicate files. If another
+channel sent the same file, the list uses only the names and captions of the
+requested sources. The report also counts
+`bundle_member` files, because `approve-names` accepts only a file with its own
+Telegram receipt.
+
+### Reverse a duplicate
+
 To reverse one exclusion, remove its row from the list, then run:
 
 ```bash
@@ -372,6 +411,107 @@ is not seen either. Only Booksys and its Telegram producer write there.
 
 Review the `operator_duplicate` class in the `retire-sources` preview before the
 first lot.
+
+## Files in manual treatment
+
+Booksys stops the automatic identification of a file after three completed
+searches without an accepted identity. See decision 26 in spec 0003. The
+funnel column `manual_treatment` counts these files per source. No migration
+and no catalogue pass is necessary: the workers derive the state of existing
+files when they read them.
+
+To resolve a file, approve its name with `approve-names`, or give an exact
+catalogue reference with `enrich --asset <asset-sha256> --source <provider>:<reference>`.
+`enrich` without `--source` is a search like the others: it counts, and it does
+not search a file in manual treatment. Add `--reception <directory>` to let it
+compare the cover. Without this option, a search that needs the cover does not count. To search exact files again, use:
+
+```bash
+python -m library.cli --state <state-directory> reset-identification <asset-sha256>...
+python -m library.cli --state <state-directory> reset-identification <asset-sha256>... --apply
+```
+
+The command previews by default. It changes only files in manual treatment and
+gives them three new searches. The other outcomes write nothing: `not_manual`,
+`content_screen`, `unknown_asset`, `in_progress` and `inputs_changed`. The
+workers can run during the command. Discovery schedules the search.
+
+The count is in the asset record as `identification_failures`. The database
+schema does not change. A release up to v0.4.11 keeps this field but ignores
+it: after a rollback, that release searches the files in manual treatment
+again, each week and after each method change. It does not count those
+searches. When this release returns, a recorded count continues where it
+stopped. A file without a count and with a completed search is manual.
+
+The record of an earlier search is its last outcome. If the last search of an
+existing file ended with a provider fault, its record does not prove an
+earlier completed search. That file starts at zero.
+
+## Blocked series
+
+Set `BOOKSYS_SERIES_BLOCKS_FILE` to a read-only YAML file to block series on
+arrival. See decision 27 in spec 0003. Without the variable there is no rule.
+Mount the same file and set the same value on discovery, intake, evidence,
+metadata and copies.
+
+```yaml
+schema: 1
+rules:
+  - id: rule-1
+    sources: [BD_X18, BD_Adults]
+    names: ["Example Series"]
+  - id: rule-2
+    sources: [BD_X18]
+    patterns: ['^example saga( part \d+)?$']
+```
+
+- `sources` are Telegram source names, such as the funnel shows.
+- `names` ignore case, accents and punctuation. `Example Series` matches
+  `Example_Series T03.cbz`, `Example Series - 03.cbz` and `example series ch 4.cbz`.
+  A final channel signature is not part of the name: a known handle, such as
+  `@BD_X18`, or an `@handle` after a space or in brackets. `Example Series@Home` is
+  another name and does not match. The rule also does not match
+  `Example Series 3.cbz` or `[Author] Example Series T03.cbz`:
+  a bare number or a prefix can belong to another series. Use a pattern for these.
+- `patterns` are regular expressions for the same text. The text has lower
+  case letters without accents and one space between words. A pattern must start
+  with `^` and end with `$`. Do not nest repetitions, such as `(a+)+`: they can
+  take a very long time on some names.
+
+Check the file before you activate it. This command reads the catalogue and
+the reading journal, and changes nothing. It needs the reading root:
+
+```bash
+python -m library.cli --state <state-directory> preview-series-blocks <rules.yaml>
+```
+
+It lists the recorded files that each rule names:
+
+| Result | Meaning |
+|---|---|
+| `would_block` | The rule blocks this file at the next stage. |
+| `already_blocked` | An operator rule blocked this file. |
+| `already_screened` | The text screen excluded this file before. The rule changes nothing. |
+| `published` | The file is in the reading library. The rule does not change its record or its file. `path` gives its path. |
+| `not_changed` | The file is or was classified without a publication, or is excluded for another reason. Reading excludes a classified file when it tries to publish it. |
+
+If [source retirement](runtime.md#retirement-of-adult-sources) is on, a block
+also deletes the source and private CBZ of a file without a reading receipt.
+This cannot be reversed. Run the preview before you activate a rule.
+
+A block is permanent. If you remove a rule, its files stay blocked. The workers
+read a changed file at their next step. A changed rule starts one discovery
+pass. If the file is missing or invalid, intake, evidence, metadata and
+copies wait with the reason `schema_invalid`, reading waits, and the discovery
+process stops with the error. No task loses an attempt. Correct the file to
+continue.
+
+The database schema does not change. A release up to v0.4.11 keeps
+`operator_block` and treats the file as an ordinary screened file. It does not
+read the rule file, so it does not block new files. That release can also
+complete a queued block task without a block. When this release returns, save
+the rule file again: its new modification time gives each block task a new
+revision, and discovery visits the files again.
 
 ## Library funnel
 
