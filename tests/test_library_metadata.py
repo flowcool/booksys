@@ -182,6 +182,7 @@ class ProviderTests(unittest.TestCase):
         credited = own.replace('Les Étoiles', 'Les Étoiles (Dupont/Martin)') + (
             '<div class="liste-auteurs"><span><a>Jeanne Dupont</a><small>Scénario</small></span>'
             '<span><a>Louis Martin</a><small>Dessin</small></span></div>')
+        plain = credited.replace(' (Dupont/Martin)', '')
         related = ('<input id="EAN" value="9782800140964"><dl class="bdt-sheet--compact">'
                    '<dt>Identifiant</dt><dd>1</dd><dt>EAN/ISBN</dt><dd>9782800159454</dd></dl>')
         policy = 'https://www.bedetheque.com/robots.txt'
@@ -198,6 +199,12 @@ class ProviderTests(unittest.TestCase):
                 ({}, None, {}, 'no_match', 'review'),
                 ({first: own}, 'Étoiles - T01.cbz', {}, 'ok', 'identified'),
                 ({first: own}, 'Étoiles - T02.cbz', {}, 'ok', 'review'),
+                ({first: plain}, 'Jeanne Dupont - Les Étoiles - T01 - Le départ.cbz', {}, 'ok', 'identified'),
+                ({first: plain}, 'Dupont - Les Étoiles - T01 - Le départ.cbz', {}, 'ok', 'review'),
+                ({first: plain}, 'Jeanne Dupont - Les Étoiles - T01 - Autre titre.cbz', {}, 'ok', 'review'),
+                ({first: plain}, 'Jeanne Dupont - Autre série - T01 - Le départ.cbz', {}, 'ok', 'review'),
+                ({first: plain}, 'Jeanne Dupont - Les Étoiles - T02 - Le départ.cbz', {}, 'ok', 'review'),
+                ({first: plain}, 'Étoiles - T01.cbz', {'Series': 'Jeanne Dupont - Les Étoiles'}, 'ok', 'review'),
                 ({first: credited}, 'Étoiles - T01.cbz', {}, 'ok', 'identified'),
                 ({first: credited}, 'Étoiles - T02.cbz', {}, 'ok', 'review'),
                 ({first: credited}, 'Étoiles.cbz', {'Series': 'Les Étoiles'}, 'ok', 'review'),

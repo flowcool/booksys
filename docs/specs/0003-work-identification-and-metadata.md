@@ -204,6 +204,10 @@ The running implementation is not evidence that this accepted change is delivere
     Keep the asset in review if identity evidence conflicts or its series label
     differs from the album series. A final parenthesis with only credited names
     can qualify as the same series when the file confirms the issue number.
+    For a file name that starts with `Creator - Series`, ignore the prefix
+    only when it matches the full normalized name of a credited writer or
+    artist with at least two words. The same file name must confirm the album
+    series and number. Keep the original label and all other conflict checks.
     This rule uses no cover check or network request.
     When the metadata method changes, make held files with one valid printed
     ISBN and no stored Bedetheque album reference due immediately.
