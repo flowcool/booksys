@@ -359,9 +359,9 @@ publication. Keep the asset and issue in the durable reading journal. A later
 identification or admission can improve Booksys metadata and its private copy.
 It leaves the reader-facing CBZ and its path alone. Komga owns subsequent
 changes in `reading`. Its changes and removals require no action in Booksys.
-The [one-time relocation](0001-portable-comic-library.md#relocate-existing-reading-copies-once)
-moves existing bytes under explicit operator approval and preserves the
-original publication receipt.
+The [historical relocation maps](0001-portable-comic-library.md#retained-reading-relocation-maps)
+reserve paths and keep the original relocation proof. The one-time adult rating
+repair records the SHA-256 of the current installed bytes in the reading journal.
 
 Export the accepted issue as `Number`. Omit `Volume` because source files use it
 for several different values, including years and issue numbers.
@@ -554,7 +554,7 @@ continues to use its existing separate scope.
   evidence required to enter the periodical pipeline.
 
 Keep the accepted work data and the ComicInfo `Volume` rule when moving a copy.
-Apply the adult rating during the approved adult relocation. The
+The historical approved adult relocation applied the adult rating. The
 [Komga community discussion](https://github.com/gotson/komga/discussions/1295)
 illustrates possible grouping. These rules define the Booksys layout.
 
