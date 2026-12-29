@@ -544,6 +544,18 @@ class ReadingPublisher:
         check_effect()
         atomic_yaml(self.journal, {'schema': 1, 'issues': records}, max_bytes=MAX_READING_JOURNAL_BYTES)
 
+    @staticmethod
+    def check_integral(book: Candidate, relative_path: Path, records: dict[str, Record],
+                       locations: dict[str, tuple[str, str]]) -> None:
+        if book.integral:
+            series = target_series(relative_path)
+            integral_suffix = ':' + book.issue_key.partition(':')[2]
+            if any(key.endswith(integral_suffix)
+                   and target_series(Path(locations.get(key, (record['target'], ''))[0])) == series
+                   for key, record in records.items()):
+                raise WorkHeld('Reading publication contains multiple integrals for a series', reason='conflict_wait',
+                               hold='reading_integral_conflict')
+
     def publish(self, book: Candidate, expected_target: str | None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
@@ -559,14 +571,7 @@ class ReadingPublisher:
             if expected_target is not None and relative != expected_target:
                 raise WorkHeld('Reading target differs from the approved path', reason='conflict_wait')
             relative_path = target_path(relative)
-            if book.integral and expected_target is None:
-                series = target_series(relative_path)
-                integral_suffix = ':' + book.issue_key.partition(':')[2]
-                if any(key.endswith(integral_suffix)
-                       and target_series(Path(locations.get(key, (record['target'], ''))[0])) == series
-                       for key, record in records.items()):
-                    raise WorkHeld('Reading publication contains multiple integrals for a series', reason='conflict_wait',
-                                   hold='reading_integral_conflict')
+            self.check_integral(book, relative_path, records, locations)
             target = self.root / relative_path
             try:
                 ReadingRelocation(self).collision(target)
@@ -680,13 +685,30 @@ def configured(state: Path) -> ReadingPublisher | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description='Plan reading publication without writing files')
+    parser = argparse.ArgumentParser(description='Preview reading publication or apply an approved historical list')
     parser.add_argument('--state', type=Path, required=True)
     parser.add_argument('--library', type=Path, required=True)
     parser.add_argument('--include-integrals', action='store_true', help='Preview integral candidates for an exact list')
+    parser.add_argument('--exact-manifest', type=Path, help='Preview an approved historical publication list')
+    parser.add_argument('--manifest-sha256', help='SHA-256 of the approved exact manifest')
+    parser.add_argument('--apply-exact', action='store_true', help='Publish the approved manifest once')
     parser.add_argument('asset', nargs='*')
     args = parser.parse_args()
     publisher = configured(args.state)
+    if args.exact_manifest is not None:
+        from library.reading_exact import exact_manifest, publish_exact
+
+        if args.asset or args.include_integrals or not args.manifest_sha256 or publisher is None:
+            parser.error('Exact publication requires the reading mount, manifest digest, and no separate assets')
+        try:
+            entries = exact_manifest(args.exact_manifest, args.manifest_sha256)
+            for receipt in publish_exact(Catalog(args.state), args.library, publisher, entries, apply=args.apply_exact):
+                print(json.dumps(receipt, ensure_ascii=False), flush=True)
+        except (LibraryError, OSError) as exc:
+            parser.exit(1, str(exc) + '\n')
+        return
+    if args.apply_exact or args.manifest_sha256:
+        parser.error('Exact publication options require an exact manifest')
     if not args.asset:
         parser.error('Provide at least one asset to preview')
     catalog = Catalog(args.state)
