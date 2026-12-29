@@ -407,12 +407,14 @@ class WorkItems:
                 "SELECT * FROM upd", {'s': stage, 'i': item, 'w': worker, 'n': at}).fetchone()
         return Item(*row) if row else None
 
-    def release(self, stage: str, item: str, *, now: datetime | None = None) -> bool:
+    def release(self, stage: str, item: str, *, now: datetime | None = None, reason: str | None = None) -> bool:
         """Clear a block (operator or recovery proof). The item keeps its age."""
         at = _instant(now)
         with self._tx() as db:
             row = db.execute("UPDATE work_items SET state='ready', wait_reason='', state_at=%s, next_at=%s "
-                             "WHERE stage=%s AND item=%s AND state='blocked' RETURNING 1", (at, at, self._stage(stage), item)).fetchone()
+                             "WHERE stage=%s AND item=%s AND state='blocked' "
+                             "AND (%s::text IS NULL OR wait_reason=%s) RETURNING 1",
+                             (at, at, self._stage(stage), item, reason, reason)).fetchone()
             if row is None:
                 return False
             db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,'blocked','ready','released')", (stage, item, at))

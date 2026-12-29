@@ -45,6 +45,15 @@ class WorkItemsTests(unittest.TestCase):
         with self.database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
 
+    def test_release_can_require_the_exact_hold_reason(self) -> None:
+        work = self.make()
+        work.add('reading-retire', 'asset', input_rev='r', method='m', blocked='reading_changed', now=T0)
+        self.assertFalse(work.release('reading-retire', 'asset', reason='file_changed', now=T0))
+        self.assertEqual(self.state('reading-retire', 'asset'), 'blocked')
+        self.assertTrue(work.release('reading-retire', 'asset', reason='reading_changed', now=T0))
+        self.assertEqual(self.state('reading-retire', 'asset'), 'ready')
+        self.assertFalse(work.release('reading-retire', 'asset', reason='reading_changed', now=T0))
+
     def test_long_running_claims_outlast_their_supervisor_hard_stop(self) -> None:
         from library.work_stages import work_items_for
         work = work_items_for(self.database)

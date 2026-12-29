@@ -207,8 +207,18 @@ class ReadingRetirement:
             raise LibraryError('Admission recovery is pending for this asset')
         path = admission_path(self.root, admission['target'])
         receipt = receipt_for(self.root, admission)
-        if receipt is not None and receipt.get('reading') != reading:
-            raise LibraryError('Retirement receipt differs from the reading handoff')
+        if receipt is not None and receipt['reading'] != reading:
+            # The sealed receipt describes the earlier handoff. A completed adult
+            # rating move can change its digest without changing that handoff.
+            historical = receipt['reading']
+            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache)
+            relocated = relocation.state()
+            if (historical != {**reading, 'sha256': historical['sha256']}
+                    or relocated is None or relocated['phase'] != 'complete'
+                    or not any(move.issue == issue and move.tag_adult
+                               and move.receipt_sha256 == historical['sha256']
+                               for move in relocation.verify_plan(relocated['plan'], reservations))):
+                raise LibraryError('Retirement receipt differs from the reading handoff')
         current, retained = path / 'book.cbz', directory / 'book.cbz'
         public = (self._public_copy(issue, reservations)
                   if action == 'retire-and-reclaim' and receipt is None and sha == published_sha else None)

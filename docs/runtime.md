@@ -192,13 +192,16 @@ Require `phase: complete` or `phase: rolled-back` in each existing journal befor
 Keep the original reader-facing files and recovery proof.
 Use `reading/adult/` as a separate Komga library root.
 
-The original publication ledger stays immutable. The relocation journal
-reserves verified effective paths and issue aliases. Future qualified names
+The publication ledger keeps its asset, issue and original path reservations.
+Its SHA-256 records the current bytes installed by Booksys. The historical
+relocation journal reserves verified effective paths and issue aliases. Its
+hashes describe the relocation at that time. Future qualified names
 keep their fallback keys in a separate `reading-name-keys.yaml`. Keep all
 journals. Reverting code that cannot read the active relocation journals requires
 pausing its reading publisher until the effective paths and reservations have
 been reconciled.
-Private retirement still uses the original published digest and receipt.
+Private retirement keeps its sealed original handoff and uses the current
+publication SHA-256 for new handoff checks. See the [historical hash repair](operations.md#repair-historical-adult-reading-hashes).
 
 ## Automatic retirement of private reading CBZs
 

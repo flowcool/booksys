@@ -202,6 +202,86 @@ class ReadingPublicationTests(unittest.TestCase):
         next_book = replace(book, asset='b' * 64, issue='2')
         self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - The first.cbz')
 
+    def test_repair_adult_hash_keeps_both_relocation_maps(self) -> None:
+        from dataclasses import replace
+        from reading_relocation_fixture import record_move, tag_move
+        from library.reading_hash_repair import repair_hash
+        from library.reading_relocation import ReadingRelocation
+        from library.reader_inputs import sha256
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        old = self.publisher.records()[book.issue_key]
+        named = 'bd/Series/Series v01 - New title.cbz'
+        (self.root / old['target']).rename(self.root / named)
+        record_move(self.publisher, book.issue_key, old['target'], named)
+        adult = 'adult/Series/Series v01 - New title.cbz'
+        tag_move(self.publisher, book.issue_key, named, adult, b'tagged')
+        maps = [ReadingRelocation(self.publisher, adult=flag).journal for flag in (False, True)]
+        historical = [path.read_bytes() for path in maps]
+        expected = sha256(self.root / adult)
+        before = self.publisher.journal.read_bytes()
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=False)['status'], 'would_repair')
+        self.assertEqual(self.publisher.journal.read_bytes(), before)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+        self.assertEqual(self.publisher.records()[book.issue_key], {**old, 'sha256': expected})
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], adult)
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
+        self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None), 'published')
+        self.assertEqual([path.read_bytes() for path in maps], historical)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
+        (self.root / adult).write_bytes(b'changed again')
+        with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
+            repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], expected)
+
+    def test_repair_refuses_wrong_proof_and_resumes_after_interruption(self) -> None:
+        from unittest.mock import patch
+        import yaml
+        from reading_relocation_fixture import tag_move
+        from library.primitives import LibraryLockBusy, atomic_yaml, lock
+        from library.reading_hash_repair import repair_hash
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = 'adult/' + row['target'].partition('/')[2]
+        tag_move(self.publisher, book.issue_key, row['target'], target, b'tagged')
+        proof = self.publisher.private / 'reading-adult-files' / (book.asset + '.yaml')
+        original = yaml.safe_load(proof.read_bytes())
+        journal = self.publisher.journal.read_bytes()
+        for field, value in (('asset', 'b' * 64), ('issue', 'b' * 64 + ':' + 'c' * 64),
+                             ('target', 'adult/Series/Series v02.cbz')):
+            with self.subTest(field=field):
+                atomic_yaml(proof, {**original, 'tagged': {**original['tagged'], field: value}})
+                with self.assertRaises(LibraryError):
+                    repair_hash(self.publisher, book.asset, apply=True)
+                self.assertEqual(self.publisher.journal.read_bytes(), journal)
+        atomic_yaml(proof, original)
+        with lock(self.publisher.state / 'reading-copy.lock'):
+            with self.assertRaises(LibraryLockBusy):
+                repair_hash(self.publisher, book.asset, apply=True)
+        with patch.object(self.publisher, 'save', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.journal.read_bytes(), journal)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+
+    def test_repair_accepts_in_place_adult_periodical(self) -> None:
+        from reading_relocation_fixture import tag_move
+        from library.reading_hash_repair import repair_hash
+        from library.reader_inputs import sha256
+
+        book = self.candidate(family='Periodical', series='Journal')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = row['target']
+        tag_move(self.publisher, book.issue_key, target, target, b'tagged')
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(self.root / target))
+        self.assertEqual(self.publisher.locations(), {})
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
+
     def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
         from unittest.mock import Mock
 
