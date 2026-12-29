@@ -67,7 +67,7 @@ def technical(origin: dict[str, Any] | None, state: dict[str, Any]) -> str:
     # resources, source drift, missing files and policy errors need recovery.
     intrinsic = ('crc', 'encrypted', 'cannot be validated', 'image decoding', 'broken data',
                  'not a pdf', 'trailer dictionary', 'invalid pdf', 'invalid image', 'badzipfile',
-                 'bad archive', 'password', 'syntax error')
+                 'bad archive', 'password', 'syntax error', 'image file is truncated')
     local = ('limit', 'timeout', 'timed out', 'isolated', 'changed', 'policy', 'permission', 'reserve')
     if origin.get('availability') == 'rejected' and not any(word in reason for word in local) and any(word in reason for word in intrinsic):
         return 'failed'
@@ -148,7 +148,8 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                    if item.get('source') == source and item.get('pid') == pid and not item.get('parent_origin')}
         outcomes = [technical(origins.get(by_url[url]['fid']), state) for url in primary]
         complete = all(by_url[url]['status'] == 0 and outcome == 'valid' for url, outcome in zip(primary, outcomes))
-        failed = any(outcome == 'failed' or download_failed(by_url[url]['status'], native=configured_hosts is not None)
+        failed = any((by_url[url]['status'] == 0 and outcome == 'failed')
+                     or download_failed(by_url[url]['status'], native=configured_hosts is not None)
                      for url, outcome in zip(primary, outcomes))
         if not operation and not (complete or failed):
             return {'outcome': 'pending', 'reason': 'Every primary member needs technical proof; identity is irrelevant'}
