@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
@@ -49,7 +50,7 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
-    approve = commands.add_parser('approve-names', help='Record operator-approved BD_X18 names and duplicates')
+    approve = commands.add_parser('approve-names', help='Record operator-approved adult names and duplicates')
     approve.add_argument('list', type=Path, help='Reviewed CSV; only OUI and DOUBLON rows apply')
     approve.add_argument('--label', required=True, help='Operator reference for this approval')
     approve.add_argument('--limit', type=int, help='Stop after this many approvals')
@@ -194,8 +195,11 @@ def main() -> int:
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.
-            with lock(args.state / 'library-cycle.lock', blocking=False):
-                if args.command not in ('admit', 'reconcile', 'recheck-reviews'):
+            # Name decisions check each asset and its own copy journal, so discovery and the workers can run.
+            live = args.command in ('approve-names', 'restore-duplicate')
+            with (lock(args.state / 'library-cycle.lock', blocking=False, shared=live),
+                  lock(args.state / 'operator-names.lock', blocking=False) if live else nullcontext()):
+                if args.command not in ('admit', 'reconcile', 'recheck-reviews') and not live:
                     from library.operational_state import CopyOperations
                     operations = CopyOperations(Catalog(args.state).backend()._database, 'admission')
                     if operations.has_nonterminal():

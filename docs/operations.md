@@ -287,7 +287,7 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
-## Operator-approved BD_X18 names and duplicates
+## Operator-approved adult names and duplicates
 
 See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
 and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
@@ -304,7 +304,7 @@ nothing. A preview and an apply report the same outcomes, unless the catalogue
 or the journal changes between them.
 
 When another family already owns the series folder, the approval adopts that
-family. The adult marking, the `BD_X18` origin check and the content screen do
+family. The adult marking, the adult source check and the content screen do
 not change. Four outcomes write nothing:
 
 - `series_conflict`: several families, another series or a year-qualified run
@@ -327,14 +327,18 @@ python -m library.cli --state <state-directory> approve-names <list.csv> --label
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>' --limit 20 --apply
 ```
 
-Before `--apply`, back up the database and stop the `discovery`, `copies`,
-`metadata` and `evidence` workers. The command reads the reading journal once, so
-a publication during the run could conflict with an exclusion. Start the workers
-again after the report.
+Before `--apply`, back up the database. The workers can run during the command.
+Each row is one write that checks the inputs of its own asset, against the
+current reading journal. An exclusion and a publication use the same lock. A row
+whose asset a worker uses gets `in_progress` or `inputs_changed` and is not written: run the same list
+again later. A manual cycle still excludes this command.
 
 Do not return to a release before this command after the first applied row: it
 does not know chapter numbers with a `c` mark, approved one-shots or a replaced
-duplicate link. Correct forward with a new release. Otherwise restore the backup
+duplicate link. A release before the 16 MiB journal limit also cannot read a
+`reading.yaml` above 4 MiB, and then publishes nothing: check the size before a
+rollback, and never shorten the journal, because it holds the receipts. Correct
+forward with a new release. Otherwise restore the backup
 before any worker runs. If workers already ran, the restored catalogue does not
 know the files that they published: reconcile the journals first.
 

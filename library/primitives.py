@@ -70,7 +70,8 @@ def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False, max_bytes: i
 
 
 @contextmanager
-def lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
+def lock(path: Path, *, blocking: bool = True, shared: bool = False) -> Iterator[None]:
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     path.parent.mkdir(parents=True, exist_ok=True)
     from library.locking import acquisition_deadline
     deadline = acquisition_deadline.get()
@@ -80,7 +81,7 @@ def lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
             stop = min(deadline, time.monotonic() + .5)
             while True:
                 try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(handle, mode | fcntl.LOCK_NB)
                     break
                 except BlockingIOError as exc:
                     if time.monotonic() >= stop:
@@ -89,7 +90,7 @@ def lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
             yield
             return
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            fcntl.flock(handle, mode | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError as exc:
             raise LibraryLockBusy('Another library operation is active') from exc
         yield

@@ -40,7 +40,7 @@ UNCONFIRMED_NUMBER = 'Reading issue number is missing or ambiguous'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
-MAX_READING_JOURNAL_BYTES = 4 * 1024**2
+MAX_READING_JOURNAL_BYTES = 16 * 1024**2
 MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
 
 
@@ -49,6 +49,10 @@ class ReadingFamilyUnconfirmed(LibraryError):
 
 
 UNRESOLVED_ALTERNATE_COPY = 'Reading issue has an unresolved alternate copy'
+
+
+class PublicationWithdrawn(LibraryError):
+    """The selected copy lost its right to publish after the selection."""
 
 
 class ReadingSelectionPending(LibraryError):
@@ -580,9 +584,13 @@ class ReadingPublisher:
                 raise WorkHeld('Reading publication contains multiple integrals for a series', reason='conflict_wait',
                                hold='reading_integral_conflict')
 
-    def publish(self, book: Candidate, expected_target: str | None) -> PublicationStatus:
+    def publish(self, book: Candidate, expected_target: str | None, *,
+                eligible: Callable[[], bool] | None = None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
+            # An operator exclusion takes the same lock, so this answer holds until the receipt.
+            if eligible is not None and not eligible():
+                raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
             # Start fresh under the lock. Reuse validation only for identical journal bytes.
             cache: JournalCache = {}
             records = self.records()

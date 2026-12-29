@@ -504,11 +504,12 @@ accepted family, series and number for each classified asset. When records
 lack separate volume, chapter, run-year or standalone proof, use only the
 qualified historical fields.
 
-### Operator-approved names (BD_X18 only)
+### Operator-approved names (adult sources only)
 
 This is an operator exception to catalogue proof. It applies only to assets
-with a validated origin in the `BD_X18` Telegram scope. No other source can
-use it. The operator reviews a list and marks each approved file name.
+with a validated origin in an adult Telegram scope: `BD_X18`,
+`Hentais_Scans_World` or `BD_Adults`. No other source can use it. The operator
+reviews a list and marks each approved file name.
 
 - The work result is `identified` with reason `operator_name` and method
   `operator-name-v1`. It has no candidates and claims no catalogue proof. It

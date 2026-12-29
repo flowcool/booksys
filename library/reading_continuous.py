@@ -14,6 +14,7 @@ import psycopg
 from library.catalog import Catalog
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
+from library.operator_names import duplicate
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError, LibraryLockBusy
@@ -22,7 +23,7 @@ from library.reader_selection import (
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, Record, ReadingAdultConflict, ReadingFamilyUnconfirmed,
+                             Candidate, PublicationWithdrawn, Record, ReadingAdultConflict, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate)
@@ -611,7 +612,8 @@ class ReadingContinuous:
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
-                    status = self.publisher.publish(selected, None)
+                    status = self.publisher.publish(selected, None, eligible=lambda: not duplicate(
+                        self.store.get('assets', task.entity, media=False, cold=False) or {}))
                     if status != 'already_published':
                         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
                     records = self.publisher.records(cache=self.journal_cache)
@@ -638,7 +640,7 @@ class ReadingContinuous:
                     return StepResult('done', prepared=self.catalog.prepare(state),
                                       diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
             status = reservation_status(receipt)
-        except ScreenedPublication as exc:
+        except (ScreenedPublication, PublicationWithdrawn) as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:
             raise WorkHeld(str(exc), reason='conflict_wait') from exc
