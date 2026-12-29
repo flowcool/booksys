@@ -105,6 +105,11 @@ Removal of a completed tracked acquisition's pyLoad records while retaining its
 downloaded files, bindings and processing history.
 _Avoid_: Source deletion, acquisition abandonment
 
+**Source retirement**:
+Deletion of a downloaded source file after a verified publication or an operator
+exclusion. The catalogue keeps a receipt. This state is final.
+_Avoid_: Package retirement, private CBZ retirement
+
 **Activity observation**:
 A dated report about a Booksys stage or element. It describes known work and
 does not authorize or schedule that work.

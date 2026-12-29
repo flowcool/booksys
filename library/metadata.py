@@ -430,13 +430,16 @@ def _search_bookys_heading(state: dict[str, Any], asset_id: str, client: BDneXCl
 def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]], *, reception: Path | None = None,
            family_only: bool = False) -> dict[str, Any]:
-    from library import content_screen
+    from library import content_screen, operator_names
+    from library.origins import source_retired
     from library.telegram_family import with_telegram_family, without_telegram_family
 
     state = store.result_set('identify', {'assets': [asset_id]}, media=False)
     if content_screen.apply(state, asset_id):
         return state
     asset = state['assets'][asset_id]
+    if operator_names.duplicate(asset) or source_retired(asset):
+        return state
     before = dict(asset)
     try:
         if not family_only:

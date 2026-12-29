@@ -48,7 +48,8 @@ Intake reads finished, tracked ZIP and RAR downloads. It sends a single volume
 of page images to the comic reader. One volume can contain contiguous numbered
 chapter folders. Intake records multiple volume groups as pending for review.
 Archives of complete PDF, CBZ or CBR files go through bundle intake. The copies
-stage publishes CBZ and keeps the original bytes in reception.
+stage publishes CBZ and keeps the original bytes in reception. If source
+retirement is on, the same worker deletes an adult source after its publication.
 
 Decision 17 sets the identification path to `intake` → `evidence` → `metadata`.
 Intake captures source information and decodes barcodes. If no barcode yields a

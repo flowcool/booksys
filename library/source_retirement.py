@@ -1,0 +1,477 @@
+"""Delete downloaded adult sources after a verified publication or an operator exclusion.
+
+The catalogue records the intent before the first deletion and one receipt for each deleted
+source. A source in either state is final: no stage reads it or asks for it again.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any
+
+from booksys_core.errors import LibraryLockBusy, ResultInputsChanged
+from library import content_screen, operator_names
+from library.admission import admission_path
+from library.catalog import Catalog
+from library.locking import check_effect
+from library.operational_state import CopyOperations
+from library.origins import external_source_path, is_archive_origin
+from library.postgres import DB_DEADLINE, DeadlineConnection, guards
+from library.primitives import LibraryError, lock, now, sync_dir, telegram_origin_folder
+from library.publication import private_tree, publication_lock
+from library.reader_inputs import FileIdentity, fingerprint, sha256
+from library.reading import HASH, ReadingPublisher, configured, target_path
+from library.reading_adult import adult_origin
+from library.reading_retirement import receipt_for, retirement_path, seal_for, verify_private_admission
+from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
+from library.work_items import WorkHeld, WorkWait
+
+SETTING = 'BOOKSYS_SOURCE_RETIREMENT'
+METHOD = ':sources-v1:'  # Suffix of the reading-retire method. The digest of the source set follows.
+PUBLISHED = 'published'
+DUPLICATE = operator_names.DUPLICATE_REASON
+BLOCKED = 'operator_block'
+STAGES = ['intake', 'evidence', 'metadata', 'copies', 'reading']
+ACTIVE = ('ready', 'claimed', 'waiting')
+WORK_PENDING = 'source_work_pending'
+SETTING_OFF = 'source_retirement_off'
+PAGE = 64
+MAX_LIST_BYTES = 8 * 1024**2
+
+# One digest for the adult Telegram sources that the asset can still lose.
+FILES = """(SELECT md5(string_agg(src.id, ',' ORDER BY src.id)) FROM asset_origin link
+            JOIN origins src ON src.id=link.target
+            WHERE link.source=a.id AND src.availability IN ('validated','retiring')
+              AND src.source_ref LIKE ANY(%(prefixes)s))"""
+# These holds clear without an operator. The other holds need a decision.
+RECHECK = """(w.state='blocked' AND (w.wait_reason=%(setting_off)s OR (w.wait_reason=%(work_pending)s
+              AND NOT EXISTS (SELECT 1 FROM work_items other WHERE other.stage=ANY(%(stages)s)
+                              AND other.item=a.id AND other.state=ANY(%(active)s)))))"""
+
+
+def automatic() -> bool:
+    value = os.environ.get(SETTING, 'off')
+    if value == 'all':
+        raise LibraryError(SETTING + '=all is refused: pyLoad packages, multipart sets and bundles '
+                           'still need their source files')
+    if value not in ('off', 'adult'):
+        raise LibraryError(SETTING + ' must be off or adult')
+    return value == 'adult'
+
+
+def parameters() -> dict[str, Any]:
+    prefixes = [prefix for scope in ADULT_SCOPES for prefix in (
+        f'external:{ARCHIVE_PREFIX}{scope}/', f'external:booksys/telegram/{SCOPES[scope][0]}_')]
+    return {'prefixes': [prefix.replace('_', r'\_') + '%' for prefix in prefixes], 'setting_off': SETTING_OFF,
+            'work_pending': WORK_PENDING, 'stages': STAGES, 'active': list(ACTIVE), 'duplicate': DUPLICATE,
+            'screen': content_screen.REASON, 'blocked': BLOCKED, 'page': PAGE}
+
+
+def operator_work(db: DeadlineConnection, method: str) -> list[tuple[str, str, str]]:
+    """Find operator exclusions whose files are still present. Return asset, revision and method."""
+    return db.execute(f"""
+        SELECT a.id, decision.reason, %(method)s || coalesce(sources.files, '')
+        FROM assets a
+        LEFT JOIN asset_evidence e ON e.asset=a.id
+        LEFT JOIN work_items w ON w.stage='reading-retire' AND w.item=a.id
+        CROSS JOIN LATERAL (SELECT CASE
+            WHEN a.disposition_reason=%(duplicate)s THEN %(duplicate)s
+            WHEN a.disposition_reason=%(screen)s
+                AND jsonb_typeof(e.details::jsonb->'operator_block')='object' THEN %(blocked)s
+            END AS reason) decision
+        CROSS JOIN LATERAL (SELECT {FILES} AS files) sources
+        WHERE a.disposition='exclude' AND decision.reason IS NOT NULL
+          AND EXISTS (SELECT 1 FROM asset_origin link JOIN origins src ON src.id=link.target
+                      WHERE link.source=a.id AND src.source_ref LIKE ANY(%(prefixes)s))
+          AND (sources.files IS NOT NULL OR decision.reason=%(blocked)s)
+          AND (w.input_rev IS DISTINCT FROM decision.reason
+               OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || sources.files)
+               OR {RECHECK})
+        ORDER BY a.id LIMIT %(page)s
+        """, {**parameters(), 'method': method}).fetchall()
+
+
+class SourceHeld(WorkHeld):
+    """Keep every file. The hold name is the refusal in the preview and in the queue."""
+
+    def __init__(self, hold: str):
+        super().__init__('Source retirement refused: ' + hold, hold=hold)
+
+
+@dataclass
+class Plan:
+    state: dict[str, Any]
+    reason: str
+    reading: dict[str, str] = field(default_factory=dict)
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    private: list[dict[str, Any]] = field(default_factory=list)
+    # An interrupted run already deleted a file whose identity is None.
+    files: dict[Path, FileIdentity | None] = field(default_factory=dict)
+    public: tuple[Path, FileIdentity] | None = None
+
+    @property
+    def size(self) -> int:
+        return sum(row['size'] for row in (*self.sources, *self.private))
+
+
+def _absent(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        # A missing mount must not look like a completed deletion.
+        if not path.parent.is_dir():
+            raise WorkWait('Source directory is unavailable', reason='nas_unavailable') from None
+        return True
+    return False
+
+
+class SourceRetirement:
+    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher):
+        self.catalog, self.root, self.reading = catalog, library.resolve(), reading
+        self.store = catalog.backend()
+        self.operations = CopyOperations(self.store._database, 'admission')
+
+    # -- checks. They never write --
+    @staticmethod
+    def _reason(state: dict[str, Any], key: str) -> str:
+        asset = state['assets'].get(key)
+        if asset is None:
+            raise SourceHeld('unknown_asset')
+        if content_screen.operator_blocked(asset):
+            return BLOCKED
+        if content_screen.blocked(state, key):
+            raise SourceHeld('content_screen')
+        if operator_names.duplicate(asset):
+            return DUPLICATE
+        if asset.get('disposition') in ('exclude', 'defer'):
+            raise SourceHeld('not_eligible')
+        return PUBLISHED
+
+    def _idle(self, db: DeadlineConnection, key: str, origins: list[str], reason: str) -> None:
+        rows = db.execute('SELECT state,wait_reason FROM work_items WHERE stage=ANY(%s) AND item=ANY(%s)',
+                          (STAGES, [key, *('external-' + oid for oid in origins)])).fetchall()
+        # An excluded asset can keep an old hold for ever. Nothing releases it.
+        if any(state in ACTIVE or (state == 'blocked' and (reason == PUBLISHED or wait == 'effect_uncertain'))
+               for state, wait in rows):
+            raise SourceHeld(WORK_PENDING)
+
+    @staticmethod
+    def _exclusive(db: DeadlineConnection, oid: str, origin: dict[str, Any]) -> None:
+        """Bundle members share the source reference of their parent, so they also stop here."""
+        row = db.execute("""SELECT (SELECT count(*) FROM origins WHERE source_ref=%s),
+                                (SELECT count(*) FROM asset_origin WHERE target=%s),
+                                (SELECT count(*) FROM origin_parent WHERE target=%s OR source=%s)""",
+                         (origin['source'], oid, oid, oid)).fetchone()
+        if row != (1, 1, 0):
+            raise SourceHeld('source_shared')
+
+    def _published(self, asset: str, *, hashes: bool) -> tuple[dict[str, str], tuple[Path, FileIdentity]]:
+        self.reading.publication_guard()
+        records = self.reading.records()
+        rows = [(issue, row) for issue, row in records.items() if row['asset'] == asset]
+        if not rows:
+            raise SourceHeld('reading_not_published')
+        if len(rows) != 1 or rows[0][1]['pending']:
+            raise SourceHeld('reading_unconfirmed')
+        issue, row = rows[0]
+        target = target_path(self.reading.locations(records).get(issue, (row['target'], ''))[0])
+        path = self.reading.root / target
+        try:
+            self.reading.directory(path.parent.parent)
+            self.reading.directory(path.parent)
+            self.reading.check_file(path)
+            identity = fingerprint(path)
+        except FileNotFoundError as exc:
+            raise SourceHeld('reading_missing') from exc
+        except LibraryError as exc:
+            raise SourceHeld('reading_changed') from exc
+        if hashes and (sha256(path) != row['sha256'] or fingerprint(path) != identity):
+            raise SourceHeld('reading_changed')
+        return {'asset': asset, 'target': str(target), 'sha256': row['sha256']}, (path, identity)
+
+    def _private_retired(self, key: str, asset: dict[str, Any], reason: str) -> None:
+        admission = asset.get('admission')
+        if (asset.get('reader_selection') or {}).get('journal'):
+            raise SourceHeld('private_copy_present')
+        if not admission:
+            if reason == PUBLISHED:
+                raise SourceHeld('private_copy_unproven')
+            return
+        path = admission_path(self.root, admission['target'])
+        directory = retirement_path(self.root, admission['operation'])
+        receipt = receipt_for(self.root, admission)
+        if (receipt is None or receipt['asset'] != key or seal_for(directory, receipt) is None
+                or not _absent(path / 'book.cbz') or not _absent(directory / 'book.cbz')):
+            raise SourceHeld('private_copy_present')
+        verify_private_admission(self.root, path, admission)
+
+    def _check(self, path: Path, digests: set[str] | None, *, hashes: bool) -> FileIdentity:
+        """Refuse a link, a special file and changed bytes. Partial output has no digest."""
+        if any(parent.is_symlink() for parent in (path, *path.parents)):
+            raise SourceHeld('unsafe_path')
+        identity = fingerprint(path)
+        if hashes and digests is not None and (sha256(path) not in digests or fingerprint(path) != identity):
+            raise SourceHeld('file_changed')
+        return identity
+
+    def _sources(self, plan: Plan, key: str, pending: dict[str, Any], *, hashes: bool) -> None:
+        origins = plan.state['origins']
+        started = {row['origin'] for row in pending.get('sources', ())}
+        for oid in plan.state['assets'][key]['origins']:
+            origin = origins[oid]
+            availability = origin.get('availability')
+            if availability == 'retired':
+                continue
+            if availability not in ('validated', 'retiring') or origin.get('sha256') != key:
+                raise SourceHeld('source_not_validated')
+            telegram = origin.get('telegram')
+            if (not isinstance(telegram, dict) or telegram.get('sha256') != key or origin.get('parent_origin')
+                    or any(origin.get(name) for name in ('bundle', 'source_parts'))
+                    or not adult_origin({oid: origin}, scopes=ADULT_SCOPES)
+                    or not (is_archive_origin(origin) or Path(origin['path']).parent == telegram_origin_folder(
+                        telegram['channel'], telegram['message']))):
+                raise SourceHeld('source_unsupported')
+            with self.store._database.connection() as db:
+                self._exclusive(db, oid, origin)
+            try:
+                path = external_source_path(origin)
+            except LibraryError as exc:
+                raise SourceHeld('unsafe_path') from exc
+            identity = None
+            if not _absent(path):
+                try:
+                    identity = self._check(path, {key}, hashes=hashes)
+                except SourceHeld:
+                    raise
+                except LibraryError as exc:
+                    raise SourceHeld('unsafe_path') from exc
+                if identity[2] != origin['size']:
+                    raise SourceHeld('file_changed')
+            elif oid not in started:
+                raise SourceHeld('source_missing')
+            plan.sources.append({'origin': oid, 'path': origin['path'], 'size': origin['size'], 'sha256': key})
+            plan.files[path] = identity
+
+    def _private(self, plan: Plan, key: str, pending: dict[str, Any], *, hashes: bool) -> None:
+        """List every private CBZ of a blocked asset. Its operations own all these directories."""
+        asset = plan.state['assets'][key]
+        operations = self.operations.for_asset(key, lambda op, owner: bool(op['asset'] == owner))
+        known = {sha for op in operations if (sha := op['manifest'].get('book.cbz'))}
+        recovery, staging = self.root / '.recovery', self.root / '.staging'
+        copies: dict[Path, set[str] | None] = {}
+        for op in operations:
+            ident = op['id']
+            if not re.fullmatch('[0-9a-f]{32}', ident) or '--' + key + '--' not in Path(op['target']).name:
+                raise SourceHeld('unsafe_path')
+            for directory in (admission_path(self.root, op['target']), recovery / ident,
+                              recovery / (ident + '-unadmitted'), retirement_path(self.root, ident)):
+                copies[directory / 'book.cbz'] = known
+            for directory in (staging / ident, staging / (ident + '-transform')):
+                copies[directory / 'book.cbz'] = None
+        if journal := (asset.get('reader_selection') or {}).get('journal'):
+            if not HASH.fullmatch(str(journal)):
+                raise SourceHeld('unsafe_path')
+            copies[recovery / 'reader-selection' / journal / 'copy' / 'book.cbz'] = known
+        plan.private = list(pending.get('private', ()))
+        listed = {self.root / row['path'] for row in plan.private}
+        for path in listed - copies.keys():
+            raise SourceHeld('unsafe_path')
+        for path, digests in copies.items():
+            if os.path.lexists(path):
+                identity = self._check(path, digests, hashes=hashes)
+                plan.files[path] = identity
+                if path not in listed:
+                    plan.private.append({'path': str(path.relative_to(self.root)), 'size': identity[2]})
+            elif path in listed:
+                plan.files[path] = None
+
+    def plan(self, key: str, *, hashes: bool = True) -> Plan:
+        """Check one asset without a write. Raise SourceHeld with the refusal."""
+        if not HASH.fullmatch(key):
+            raise SourceHeld('unknown_asset')
+        state = self.catalog.result_set('admit', {'assets': [key]}, media=False)
+        plan = Plan(state, self._reason(state, key))
+        asset = state['assets'][key]
+        pending = (asset.get('source_retirement') or {}).get('pending') or {}
+        with self.store._database.connection() as db:
+            self._idle(db, key, asset['origins'], plan.reason)
+        if self.operations.has_nonterminal(key):
+            raise SourceHeld('copy_recovery_pending')
+        if plan.reason == BLOCKED:
+            private_tree(self.root)
+            self._private(plan, key, pending, hashes=hashes)
+        else:
+            self._private_retired(key, asset, plan.reason)
+        self._sources(plan, key, pending, hashes=hashes)
+        if plan.reason != BLOCKED and plan.sources:
+            shown = key if plan.reason == PUBLISHED else str(
+                (asset.get('operator_duplicate') or {}).get('kept_asset') or '')
+            plan.reading, plan.public = self._published(shown, hashes=hashes)
+        return plan
+
+    # -- effects. The caller holds both copy locks --
+    def _intend(self, key: str, plan: Plan) -> dict[str, Any]:
+        for path, identity in plan.files.items():
+            if identity is not None and not os.access(path.parent, os.W_OK | os.X_OK):
+                raise WorkWait('Source directory is not writable', reason='nas_unavailable')
+        record = plan.state['assets'][key].setdefault('source_retirement', {'sources': [], 'private': []})
+        intent = {'reason': plan.reason, 'reading': plan.reading, 'sources': plan.sources, 'private': plan.private}
+        if record.get('pending') != intent:
+            record['pending'] = intent
+            for row in plan.sources:
+                plan.state['origins'][row['origin']]['availability'] = 'retiring'
+            self.catalog.save(plan.state, expected=plan.state['revision'])
+        return intent
+
+    @contextmanager
+    def _serialized(self, key: str, plan: Plan, intent: dict[str, Any]) -> Iterator[None]:
+        """Repeat the catalogue checks and keep the asset unchanged until the last deletion."""
+        with self.store._database.connection(write=True) as db:
+            guards(db, self.store._guard_keys(plan.state))
+            state = self.store.working_set('publish', {'assets': [key]}, media=False, _db=db)
+            if (self._reason(state, key) != plan.reason
+                    or (state['assets'][key].get('source_retirement') or {}).get('pending') != intent):
+                raise SourceHeld('inputs_changed')
+            # A stage that claimed the asset before the intent can still read the source.
+            self._idle(db, key, state['assets'][key]['origins'], plan.reason)
+            for row in plan.sources:
+                self._exclusive(db, row['origin'], state['origins'][row['origin']])
+            yield
+            db.deadline = time.monotonic() + DB_DEADLINE
+
+    def _remove(self, key: str, plan: Plan, intent: dict[str, Any]) -> None:
+        with self._serialized(key, plan, intent):
+            for path, identity in plan.files.items():
+                if identity is not None:
+                    if plan.public is not None:
+                        self.reading.publication_guard()
+                        try:
+                            unchanged = fingerprint(plan.public[0]) == plan.public[1]
+                        except FileNotFoundError:
+                            unchanged = False
+                        if not unchanged:
+                            raise SourceHeld('reading_changed')
+                    if any(parent.is_symlink() for parent in path.parents) or fingerprint(path) != identity:
+                        raise SourceHeld('file_changed')
+                    check_effect()
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass  # NFS can report a completed deletion as a missing file.
+                    if not _absent(path):
+                        raise LibraryError('Deleted source is still present')
+                sync_dir(path.parent)
+
+    def _settle(self, key: str) -> dict[str, Any] | None:
+        """Turn the intent into receipts for the absent files. Give the other files back."""
+        state = self.catalog.result_set('admit', {'assets': [key]}, media=False)
+        asset = state['assets'].get(key, {})
+        record = asset.get('source_retirement') or {}
+        if not (pending := record.pop('pending', None)):
+            return None
+        at, kept, size = now(), 0, 0
+        for row in pending['sources']:
+            origin = state['origins'][row['origin']]
+            gone = _absent(external_source_path(origin))
+            origin['availability'] = 'retired' if gone else 'validated'
+            if gone:
+                record['sources'].append({**row, 'reason': pending['reason'], 'reading': pending['reading'], 'at': at})
+                size += row['size']
+            kept += not gone
+        for row in pending['private']:
+            if os.path.lexists(self.root / row['path']):
+                kept += 1
+            else:
+                record['private'].append({**row, 'at': at})
+                size += row['size']
+        if not (record['sources'] or record['private']):
+            del asset['source_retirement']
+        self.catalog.save(state, expected=state['revision'])
+        return {'status': 'retired', 'reason': pending['reason'], 'bytes': size, 'kept': kept}
+
+    def retire(self, key: str) -> dict[str, Any]:
+        with (publication_lock(self.catalog.directory, self.root),
+              lock(self.reading.state / 'reading-copy.lock', blocking=False)):
+            try:
+                plan = self.plan(key)
+                if not plan.files:
+                    return {'status': 'retired', 'reason': plan.reason, 'bytes': 0, 'kept': 0}
+                self._remove(key, plan, self._intend(key, plan))
+            except SourceHeld:
+                settled = self._settle(key)
+                if settled is None or settled['kept']:
+                    raise
+                return settled  # The interrupted run had already deleted every file.
+            result = self._settle(key)
+            if result is None or result['kept']:
+                raise LibraryError('Source retirement is incomplete')
+            return result
+
+
+def candidates(catalog: Catalog, reading: ReadingPublisher) -> list[str]:
+    """List assets with a present adult source that have a publication or an operator exclusion."""
+    published = [row['asset'] for row in reading.records().values()]
+    with catalog.backend()._database.connection() as db:
+        return [key for key, in db.execute(f"""
+            SELECT a.id FROM assets a LEFT JOIN asset_evidence e ON e.asset=a.id
+            WHERE (a.id=ANY(%(published)s) OR (a.disposition='exclude' AND (a.disposition_reason=%(duplicate)s
+                    OR (a.disposition_reason=%(screen)s
+                        AND jsonb_typeof(e.details::jsonb->'operator_block')='object'))))
+              AND {FILES} IS NOT NULL
+            ORDER BY a.id
+            """, {**parameters(), 'published': published})]
+
+
+def read_assets(path: Path) -> list[str]:
+    with path.open('rb') as stream:
+        raw = stream.read(MAX_LIST_BYTES + 1)
+    keys = raw.decode('utf-8').split()
+    if len(raw) > MAX_LIST_BYTES or not keys or len(set(keys)) != len(keys) or not all(map(HASH.fullmatch, keys)):
+        raise LibraryError('Asset list needs one distinct SHA-256 on each line')
+    return keys
+
+
+def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = None, limit: int | None = None,
+                   quick: bool = False, apply_changes: bool = False) -> dict[str, Any]:
+    """Preview or apply one lot of adult sources. The automatic setting has no effect here."""
+    if limit is not None and limit < 1:
+        raise LibraryError('Source limit must be positive')
+    if apply_changes and (quick or (assets is None and limit is None)):
+        raise LibraryError('Applying source retirement needs --assets or --limit, and file hashes')
+    reading = configured(catalog.directory)
+    if reading is None:
+        raise LibraryError('Source retirement requires the reading root and its journal')
+    retirement = SourceRetirement(catalog, library, reading)
+    keys = read_assets(assets) if assets else candidates(catalog, reading)
+    accepted: list[dict[str, Any]] = []
+    refused: dict[str, list[str]] = {}
+    errors: dict[str, str] = {}
+    for key in keys:
+        if limit is not None and len(accepted) >= limit:
+            break
+        try:
+            if apply_changes:
+                result = retirement.retire(key)
+                accepted.append({'asset': key, 'reason': result['reason'], 'bytes': result['bytes']})
+            else:
+                plan = retirement.plan(key, hashes=not quick)
+                accepted.append({'asset': key, 'reason': plan.reason, 'bytes': plan.size,
+                                 'reading': plan.reading.get('target', ''),
+                                 'files': [row['path'] for row in (*plan.sources, *plan.private)]})
+        except SourceHeld as exc:
+            refused.setdefault(exc.hold, []).append(key)
+        except (LibraryLockBusy, ResultInputsChanged, WorkWait):
+            refused.setdefault('busy', []).append(key)
+        except (LibraryError, OSError) as exc:
+            errors[key] = str(exc)
+            if apply_changes:
+                break  # Report the completed deletions. The intent of this asset can resume.
+    return {'applied': apply_changes, 'scope': 'adult', 'hashes_checked': not quick, 'candidates': len(keys),
+            'examined': len(accepted) + len(errors) + sum(map(len, refused.values())),
+            'retired' if apply_changes else 'eligible': accepted, 'bytes': sum(row['bytes'] for row in accepted),
+            'refused_counts': {reason: len(rows) for reason, rows in refused.items()}, 'refused': refused, 'errors': errors}

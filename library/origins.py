@@ -19,6 +19,11 @@ class TelegramSourceUnavailable(OSError):
     """The archive source is temporarily unavailable."""
 
 
+def source_retired(asset: dict[str, Any]) -> bool:
+    """The source is deleted, or its deletion has started. This state is final for every stage."""
+    return bool(asset.get('source_retirement'))
+
+
 def is_archive_origin(origin: dict[str, Any]) -> bool:
     return "telegram" in origin and origin["path"].startswith(ARCHIVE_PREFIX)
 
@@ -153,6 +158,8 @@ def resolve_verified_origin(store: Catalog, reception: Path, state: dict[str, An
             return oid, path, verify_source_identity(path, asset_id, retained)
         except (LibraryError, OSError, KeyError) as exc:
             errors.append(str(exc))
+    if not errors and source_retired(state['assets'][asset_id]):
+        raise LibraryError('The source was deleted after its publication or exclusion')
     raise LibraryError('; '.join(errors) if errors else 'No validated origin with matching asset hash is available')
 
 

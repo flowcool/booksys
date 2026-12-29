@@ -137,6 +137,11 @@ def excluded(asset: dict[str, Any]) -> bool:
     return asset.get("disposition") == "exclude" and asset.get("disposition_reason") == REASON
 
 
+def operator_blocked(asset: dict[str, Any]) -> bool:
+    """An operator series rule excluded this asset. The automatic text screen alone does not."""
+    return excluded(asset) and isinstance(asset.get("operator_block"), dict)
+
+
 def blocked(state: dict[str, Any], key: str) -> bool:
     asset = state["assets"][key]
     return excluded(asset) or matches(asset, linked_origins(state, key))

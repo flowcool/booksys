@@ -13,6 +13,7 @@ from library.catalog import Catalog
 from library import content_screen, operator_names
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
+from library.origins import source_retired
 from library.primitives import LibraryError, digest
 from library.publication import Capacity
 from library.stage_model import Task, Obligation, StepResult, instant, METHODS
@@ -142,7 +143,7 @@ class BusinessStages:
         if content_screen.matches(asset, origins):
             revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
-        if operator_names.duplicate(asset):
+        if operator_names.duplicate(asset) or source_retired(asset):
             return result
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
@@ -240,7 +241,7 @@ class BusinessStages:
             state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
                                        family_only=family_only)
             asset = state['assets'][task.entity]
-            if content_screen.excluded(asset):
+            if content_screen.excluded(asset) or operator_names.duplicate(asset) or source_retired(asset):
                 return StepResult('done', prepared=self.catalog.prepare(state))
             if family_only:
                 return StepResult('done', prepared=self.catalog.prepare(state),

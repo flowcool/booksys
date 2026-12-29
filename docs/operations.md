@@ -219,6 +219,7 @@ Stage each completed file under
 `$BOOKSYS_ORIGINALS_ROOT/booksys/telegram/<channel>_<message>/`.
 Keep the path stable after submission. Booksys reads that exact file through
 the originals mount. Keep the archive and the retained trial files in place.
+Only [source retirement](runtime.md#retirement-of-adult-sources) deletes them.
 Use the size and SHA-256 from the producer's completed-file proof. A tdl
 export alone only establishes the message and original filename.
 
@@ -350,13 +351,16 @@ asset SHA-256 or its reading path. Leave it empty only when the asset already
 records `reader_selection.duplicate_of`. The
 kept copy must have a confirmed reading publication, otherwise the report says
 `kept_copy_not_published` and a later run applies the row. The excluded asset
-gets no new evidence, metadata, copy or reading work. Its row and files stay.
+gets no new evidence, metadata, copy or reading work. Its row stays. Its files
+stay unless [source retirement](runtime.md#retirement-of-adult-sources) is on.
 
 To reverse one exclusion, remove its row from the list, then run:
 
 ```bash
 python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
 ```
+
+The command refuses an asset whose source was deleted.
 
 ## Library funnel
 

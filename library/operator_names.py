@@ -13,6 +13,7 @@ import unicodedata
 from booksys_core.errors import LibraryLockBusy, ResultInputsChanged
 from library import content_screen
 from library.catalog import Catalog
+from library.origins import source_retired
 from library.primitives import LibraryError, lock
 from library.reader_selection import outside_reading_scope
 from library.reading_adult import adult_origin
@@ -380,6 +381,8 @@ def restore_duplicate(catalog: Catalog, key: str, *, apply_changes: bool) -> dic
     asset = state['assets'][key]
     if not duplicate(asset):
         raise LibraryError('Asset is not an operator duplicate')
+    if source_retired(asset):
+        raise LibraryError('The source of this duplicate was deleted')
     previous = (asset.pop('operator_duplicate', None) or {}).get('previous', {})
     del asset['disposition'], asset['disposition_reason']
     asset.update(previous)
