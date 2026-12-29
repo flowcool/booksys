@@ -154,7 +154,7 @@ class WebIdentityTests(unittest.TestCase):
         self.assertEqual(result['candidate_concordance']['mode'], 'none')
         providers.get_binary.assert_not_called()
 
-    def test_own_web_identifies_without_hydration_but_legacy_web_conflict_blocks(self):
+    def test_own_web_identity_survives_page_mismatch_but_legacy_web_conflict_blocks(self):
         for mode in ('web', 'canonical'):
             state, row, providers, response = self.route('https://www.bedetheque.com/BD-Series-Tome-2-123.html')
             state['assets']['a'*64]['embedded']['Title'] = 'Informative Album'
@@ -171,7 +171,7 @@ class WebIdentityTests(unittest.TestCase):
             else:
                 self.assertEqual(result['status'], 'identified', result)
                 self.assertEqual(result['candidate_concordance']['mode'], 'web')
-                self.assertEqual(result['exact_page_attempts'], [])
+                self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'album_identity_mismatch'}])
             providers.get_binary.assert_not_called()
 
     def test_unknown_slug_title_needs_confirmation_instead_of_a_title_veto(self):

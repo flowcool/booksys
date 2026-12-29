@@ -287,12 +287,13 @@ class CandidateConcordanceTests(unittest.TestCase):
                 return {'status': 'ok', 'decision': {'status': 'review', 'reason': self.reason},
                         'candidates': [candidate(family='BD')]}
             def get(self, *_):
-                raise AssertionError('Direct R3 must not require a page request')
+                return {'status': 'unavailable', 'reason': 'Offline page boundary'}
         for reason in ('insufficient', 'conflicting_file_evidence'):
             with self.subTest(reason=reason):
                 result = prepare_enrichment(Snapshot(), key, Provider(reason), [])['assets'][key]['work_result']
                 self.assertEqual(result['status'], 'identified', result)
                 self.assertEqual(result['candidate_concordance']['mode'], 'cov')
+                self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'unavailable'}])
 
     def test_cover_route_survives_parsed_title_conflicts_until_cover_gate(self):
         from library.work_enrichment import apply_bdnex_decision

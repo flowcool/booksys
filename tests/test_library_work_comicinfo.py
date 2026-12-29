@@ -27,6 +27,22 @@ class WorkComicInfoTests(unittest.TestCase):
         self.assertIsNone(root.find('PrivateUnknown'))
         self.assertEqual(base64.b64decode(asset['source_comicinfo_base64']), source)
 
+    def test_unknown_genres_keep_the_source_genre(self):
+        source = b'<ComicInfo><Genre>Source genre</Genre></ComicInfo>'
+        asset = {'source_comicinfo_base64': base64.b64encode(source).decode()}
+        for fields, overrides, expected in (
+            ({}, {}, 'Source genre'),
+            ({'genres': []}, {}, 'Source genre'),
+            ({'genres': None}, {}, 'Source genre'),
+            ({'genres': ['Adventure', 'Mystery']}, {}, 'Adventure, Mystery'),
+            ({'genres': []}, {'genres': []}, None),
+            ({'genres': []}, {'genres': ['Override']}, 'Override'),
+            ({'genres': [], 'field_conflicts': {'genres': ['disagreement']}}, {}, None),
+        ):
+            with self.subTest(fields=fields, overrides=overrides):
+                root = ET.fromstring(work_comicinfo({**asset, 'overrides': overrides}, fields))
+                self.assertEqual(root.findtext('Genre'), expected)
+
 
     def test_external_entities_are_rejected(self):
         from library.catalog import LibraryError
