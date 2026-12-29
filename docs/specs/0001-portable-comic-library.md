@@ -94,6 +94,13 @@ bytes. The receipt records when Booksys used the public CBZ as proof.
 Booksys keeps the original and the reconstruction inputs. The retired
 admission stays in the catalogue history.
 
+If source retirement is on and accepts the source of the asset, Booksys does not
+reconstruct the private CBZ (Florent decision 2026-12-29). The source goes next,
+so the proof has no later use. Booksys verifies the source and the public CBZ
+against its reading receipt instead, and checks them again before it removes the
+private bytes. The receipt records `published_copy`. If the public CBZ is absent
+or changed, the private CBZ stays.
+
 ## Adult source retirement
 
 Florent decision 2026-12-29. The final reading CBZ replaces the downloaded adult

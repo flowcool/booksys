@@ -269,6 +269,17 @@ of the Telegram archive. Keep the mount read-only for the other workers. The
 `reading-retire` queue first retires the private CBZ, then deletes the source.
 There is no delay. The setting also selects the earlier publications.
 
+For an accepted source, the private step does not rebuild the CBZ. It hashes the
+source and the public file once, and the source step uses the same hashes if the
+file identities did not change. All other assets keep the exact rebuild. The
+retirement receipt has `proof_method: published_copy`. `restore` and
+`rebuild-check` still rebuild from the source while it is present.
+
+If the public file is absent or changed, the item is `blocked` and the private
+CBZ stays. The `retire-sources` command does not retire a private CBZ. After the
+correction, use `library.reading_retirement` with `retire`, then `reclaim`, then
+apply the asset.
+
 A refused asset keeps all its files. Its `reading-retire` item is `blocked` and
 `wait_reason` gives the refusal:
 
@@ -329,7 +340,8 @@ pending assets before the rollback. Its manual `reconcile` and `admit` commands
 stop on an operator duplicate whose private CBZ was deleted. Its workers check
 one asset at a time and do not read that duplicate. A blocked asset loses its
 private CBZ only when it has no reading receipt, so the older retirement queue
-never needs that file.
+never needs that file. It accepts a `published_copy` receipt. If a retirement
+stopped before its seal, it does the full rebuild from the source.
 
 A command that needs the source, such as `rebuild-check` or `restore` after a
 reclaim, fails with a clear error. This is also true when another message brings

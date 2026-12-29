@@ -115,6 +115,10 @@ class Plan:
     files: dict[Path, FileIdentity | None] = field(default_factory=dict)
     public: tuple[Path, FileIdentity] | None = None
 
+    @property
+    def source(self) -> tuple[Path, FileIdentity]:
+        return next((path, identity) for path, identity in self.files.items() if identity is not None)
+
 
 def _absent(path: Path) -> bool:
     try:
@@ -174,6 +178,32 @@ class SourceRetirement:
         self.catalog, self.root, self.reading = catalog, library.resolve(), reading
         self.store = catalog.backend()
         self.operations = CopyOperations(self.store._database, 'admission')
+        # Full hashes of the private CBZ step. The next source step uses them if the file identity is the same.
+        self.verified: dict[Path, tuple[FileIdentity, str]] = {}
+
+    def _digest(self, path: Path, identity: FileIdentity) -> str:
+        known = self.verified.get(path)
+        return known[1] if known is not None and known[0] == identity else sha256(path)
+
+    def published_proof(self, key: str) -> Plan | None:
+        """Verify the published copy and the source before the private CBZ goes. The caller holds both copy locks.
+
+        None means that the source step does not accept the files of this asset."""
+        self.verified.clear()
+        state = self.catalog.result_set('admit', {'assets': [key]}, media=False)
+        try:
+            plan = Plan(state, self._reason(state, key))
+            if plan.reason != PUBLISHED:
+                return None
+            self._sources(plan, key, {}, hashes=True)
+        except SourceHeld:
+            return None
+        if not plan.sources:
+            return None
+        plan.reading, plan.public = self._published(key, hashes=True)
+        self.verified = {path: (identity, key) for path, identity in plan.files.items() if identity is not None}
+        self.verified[plan.public[0]] = plan.public[1], plan.reading['sha256']
+        return plan
 
     # -- checks. They never write --
     @staticmethod
@@ -234,7 +264,7 @@ class SourceRetirement:
             raise SourceHeld('reading_missing') from exc
         except LibraryError as exc:
             raise SourceHeld('reading_changed') from exc
-        if hashes and (sha256(path) != row['sha256'] or fingerprint(path) != identity):
+        if hashes and (self._digest(path, identity) != row['sha256'] or fingerprint(path) != identity):
             raise SourceHeld('reading_changed')
         return {'asset': asset, 'target': str(target), 'sha256': row['sha256']}, (path, identity)
 
@@ -267,7 +297,7 @@ class SourceRetirement:
         if any(parent.is_symlink() for parent in (path, *path.parents)):
             raise SourceHeld('unsafe_path')
         identity = fingerprint(path)
-        digest = sha256(path) if hashes else ''
+        digest = self._digest(path, identity) if hashes else ''
         if hashes and ((digests is not None and digest not in digests) or fingerprint(path) != identity):
             raise SourceHeld('file_changed')
         return identity, digest
@@ -479,6 +509,7 @@ class SourceRetirement:
             result = self._settle(key)
             if result is None or result['kept']:
                 raise LibraryError('Source retirement is incomplete')
+            self.verified.clear()
             return result
 
 

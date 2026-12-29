@@ -678,6 +678,125 @@ class SourceRetirementTests(unittest.TestCase):
         for asset in self.assets:
             self.assertEqual(self.retirement.retire(asset)['kept'], 0)
 
+    def retirement_receipt(self, asset):
+        from library.reading_retirement import receipt_for
+
+        return receipt_for(self.library, self.record(asset)['admission'])
+
+    def private(self, asset):
+        return self.library / self.record(asset)['admission']['target'] / 'book.cbz'
+
+    def test_an_eligible_source_replaces_the_rebuild_with_the_public_copy(self):
+        from collections import Counter
+        from library.reader_inputs import sha256
+
+        asset = self.publish()
+        source, public = self.files[0], self.public(asset)
+        self.assertNotEqual(sha256(public), sha256(self.private(asset)))
+        hashed = Counter()
+
+        def count(path):
+            hashed[path] += 1
+            return sha256(path)
+        with patch.object(ReadingRetirement, '_reconstruct', side_effect=AssertionError('rebuilt')), \
+                patch('library.source_retirement.sha256', count), patch('library.reader_inputs.sha256', count), \
+                patch('library.reading_retirement.sha256', count):
+            self.assertEqual(self.service().retire_step(), 'done')
+        self.assertFalse(source.exists() or self.private(asset).exists())
+        self.assertEqual((hashed[source], hashed[public]), (1, 1))
+        receipt = self.retirement_receipt(asset)
+        self.assertEqual((receipt['schema'], receipt['proof_method']), (2, 'published_copy'))
+
+    def test_the_rebuild_stays_without_the_setting_or_an_eligible_source(self):
+        first, second = self.publish(0), self.publish(1)
+        rebuild = ReadingRetirement._reconstruct
+        with patch.object(ReadingRetirement, '_reconstruct', autospec=True, side_effect=rebuild) as rebuilt:
+            self.assertEqual(self.service(sources=False).retire_step(), 'done')
+            self.assertEqual(rebuilt.call_count, 1)
+            done, waiting = (first, second) if not self.private(first).exists() else (second, first)
+            self.assertNotIn('proof_method', self.retirement_receipt(done))
+            oid, = self.record(waiting)['origins']
+            self.save(lambda state: state['assets'][self.assets[2]]['origins'].append(oid))  # A shared file.
+            with self.catalog.backend()._database.connection(write=True) as db:
+                db.execute("DELETE FROM work_items WHERE stage='reading-retire' AND item=%s", (done,))
+            self.save(lambda state: state['origins'][self.record(done)['origins'][0]].update(availability='rejected'))
+            worker = self.service()
+            for _ in range(3):
+                worker.retire_step()
+            self.assertEqual(self.queue(waiting)[:2], ('blocked', 'source_shared'))
+            self.assertEqual(rebuilt.call_count, 2)
+        self.assertNotIn('proof_method', self.retirement_receipt(waiting))
+        self.assertTrue(all(path.exists() for path in self.files))
+
+    def test_a_changed_or_missing_public_copy_keeps_the_private_copy(self):
+        asset = self.publish()
+        public, content = self.public(asset), self.public(asset).read_bytes()
+        admission = self.record(asset)['admission']
+        retirement = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+        published = hashlib.sha256(content).hexdigest()
+
+        def run():
+            return retirement.run(asset, admission['operation'], admission['manifest']['book.cbz'],
+                                  action='retire-and-reclaim', published_sha=published, sources=self.retirement)
+        public.write_bytes(content + b'x')
+        with self.assertRaises(SourceHeld) as caught:
+            run()
+        self.assertEqual(caught.exception.hold, 'reading_changed')
+        public.unlink()
+        with self.assertRaises(SourceHeld) as caught:
+            run()
+        self.assertEqual(caught.exception.hold, 'reading_missing')
+        public.write_bytes(content)
+        public.chmod(0o644)
+        reclaim = ReadingRetirement._reclaim
+
+        def then_edit(*args, **kwargs):
+            public.write_bytes(b'edited')
+            return reclaim(*args, **kwargs)
+        # A change after the hash stops the last step. The retained private CBZ stays.
+        with patch.object(ReadingRetirement, '_reclaim', side_effect=then_edit), \
+                self.assertRaisesRegex(LibraryError, 'changed during retirement'):
+            run()
+        retained = self.library / '.recovery/reading-retirement' / admission['operation'] / 'book.cbz'
+        self.assertEqual(hashlib.sha256(retained.read_bytes()).hexdigest(), admission['manifest']['book.cbz'])
+        self.assertTrue(self.files[0].exists())
+        public.write_bytes(content)
+        with patch.object(ReadingRetirement, '_reconstruct', side_effect=AssertionError('rebuilt')):
+            self.assertEqual(run()['status'], 'reclaimed')
+        self.assertFalse(retained.exists())
+
+    def test_a_stop_between_the_private_and_source_deletions_resumes(self):
+        asset = self.publish()
+        admission = self.record(asset)['admission']
+        published = next(iter(self.reading.records().values()))['sha256']
+        with patch.object(SourceRetirement, 'retire', side_effect=WorkWait('stop', reason='nas_unavailable')):
+            self.assertEqual(self.service().retire_step(), 'defer')
+        self.assertEqual((self.private(asset).exists(), self.files[0].exists()), (False, True))
+        manual = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+
+        def run(action):
+            return manual.run(asset, admission['operation'], admission['manifest']['book.cbz'], action=action,
+                              published_sha=published)['status']
+        # The receipt still permits a rebuild while the source is present.
+        self.assertEqual(run('rebuild-check'), 'rebuilt_and_verified')
+        with self.catalog.backend()._database.connection(write=True) as db:
+            db.execute("UPDATE work_items SET next_at=now() WHERE stage='reading-retire'")
+        self.assertEqual(self.service().retire_step(), 'done')
+        self.assertFalse(self.files[0].exists())
+        for action in ('rebuild-check', 'restore'):
+            with self.assertRaisesRegex(LibraryError, 'source was deleted'):
+                run(action)
+
+    def test_a_private_copy_can_return_while_its_source_is_present(self):
+        asset = self.publish()
+        admission = self.record(asset)['admission']
+        published = next(iter(self.reading.records().values()))['sha256']
+        manual = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+        arguments = (asset, admission['operation'], admission['manifest']['book.cbz'])
+        manual.run(*arguments, action='retire-and-reclaim', published_sha=published, sources=self.retirement)
+        self.assertEqual(manual.run(*arguments, action='restore', published_sha=published)['status'], 'restored')
+        self.assertEqual(hashlib.sha256(self.private(asset).read_bytes()).hexdigest(), arguments[2])
+
     def test_disabled_setting_holds_queued_work_until_it_returns(self):
         asset = self.retired_private()
         with patch.object(SourceRetirement, 'retire', side_effect=WorkWait('later', reason='nas_unavailable')):
