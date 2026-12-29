@@ -90,12 +90,21 @@ class ReadingPublicationTests(unittest.TestCase):
 
     def test_exact_target_cannot_bypass_existing_integral_receipt(self) -> None:
         from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from library.reading_exact import publish_exact
 
         first = replace(self.candidate(asset='a', series='Club', issue='4', title=''), integral=True)
         first_target = 'bd/Club/Club Intégrale 04.cbz'
-        self.assertEqual(self.publisher.publish(first, first_target), 'published')
         second = replace(self.candidate(asset='b', series='?Le Club', issue='5', title=''), integral=True)
         target = self.publisher.target(second)
+        entries = [{'asset': book.asset, 'operation': 'c' * 32, 'sha256': book.sha256, 'target': path}
+                   for book, path in ((first, first_target), (second, target))]
+        catalog = Mock(directory=self.publisher.state)
+        with patch('library.reading_exact.checked_candidate', side_effect=[first, second]):
+            with self.assertRaisesRegex(LibraryError, 'multiple integrals for a series'):
+                publish_exact(catalog, self.root.parent, self.publisher, entries, apply=True)
+        self.assertFalse(self.publisher.records())
+        self.assertEqual(self.publisher.publish(first, first_target), 'published')
         with self.assertRaisesRegex(LibraryError, 'multiple integrals for a series'):
             self.publisher.publish(second, target)
         self.assertFalse((self.root / target).exists())

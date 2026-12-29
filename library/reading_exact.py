@@ -16,7 +16,7 @@ from library.operational_state import CopyOperations
 from library.primitives import LibraryError
 from library.publication import publication_lock
 from library.reader_selection import identity, work_comparison
-from library.reading import Candidate, Entry, HASH, ReadingPublisher, Record, select_candidate, target_path
+from library.reading import Candidate, Entry, HASH, ReadingPublisher, Record, select_candidate, target_path, target_series
 from library.reading_names import path_key
 from library.reading_relocation import ReadingRelocation
 from library.work_identity import normalized
@@ -64,13 +64,13 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
             or admission.get('manifest', {}).get('book.cbz') != entry['sha256']):
         raise LibraryError('Reading admission differs from the approved operation and digest')
     operations = CopyOperations(store._database, 'admission')
-    verify_admission(operations, asset_id, admission)
 
     own = [(key, record) for key, record in records.items() if record['asset'] == asset_id]
     if own:
         key, record = own[0]
         if len(own) != 1 or record['pending'] or locations.get(key, (record['target'], ''))[0] != entry['target']:
             raise LibraryError('Reading receipt needs reconciliation')
+        verify_admission(operations, asset_id, admission)
         return record
     if operations.has_nonterminal(asset_id):
         raise LibraryError('Admission recovery is pending for this asset')
@@ -121,6 +121,9 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
     publisher.check_integral(book, relative, records, locations)
     target = publisher.root / relative
     ReadingRelocation(publisher).collision(target)
+    for parent in (target.parent.parent, target.parent):
+        if parent.exists() or parent.is_symlink():
+            publisher.directory(parent)
     if target.exists() or target.is_symlink():
         raise LibraryError('Unmanaged reading target already exists')
     return book
@@ -142,6 +145,10 @@ def publish_exact(catalog: Catalog, library: Path, publisher: ReadingPublisher,
     keys = [book.issue_key for book in prepared if isinstance(book, Candidate)]
     if len(set(keys)) != len(keys):
         raise LibraryError('Reading manifest contains competing copies of an issue')
+    integrals = [target_series(target_path(entry['target'])) for entry, book in zip(entries, prepared, strict=True)
+                 if isinstance(book, Candidate) and book.integral]
+    if len(set(integrals)) != len(integrals):
+        raise LibraryError('Reading manifest contains multiple integrals for a series')
     results: list[dict[str, Any]] = []
     for entry, book in zip(entries, prepared, strict=True):
         if not apply:
