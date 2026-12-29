@@ -428,7 +428,7 @@ python -m library.reading_hash_repair --state <state-directory> --assets <assets
 ```
 
 The command checks each finalized reservation and completed adult rating move.
-It reads the exact public file and compares its SHA-256 with the retained
+It checks the size and SHA-256 of the public CBZ against the retained
 `reading-adult-files/<asset>.yaml` proof for that move. It refuses a mismatch,
 a missing proof, an unrelated receipt or an unfinished relocation. It keeps
 both relocation plans, their original snapshot hashes and the private
@@ -459,13 +459,19 @@ journal). The lock is released between files. No CBZ bytes are written by
 this command.
 
 Before the first applied row, keep a coordinated snapshot of the reading,
-private library and catalogue state. v0.4.12 can parse the corrected
-publication journal, but its relocation reader rejects a changed hash. After
-any applied repair, use a release that understands the current hashes. Pause
-reading and source retirement before a downgrade. A rollback to v0.4.12
-requires restoring a consistent pre-repair state, including any sources
-retired since the repair. Restoring an old publication journal alone can lose
-new reservations and does not restore deleted files.
+private library, sources and catalogue state. v0.4.12 reads the publication
+journal. Its relocation reader rejects a map as soon as one moved receipt has
+a different hash. This stops continuous, manual and exact reading publication.
+It also stops `approve-names`, `export-names` and `preview-series-blocks`.
+Source retirement that uses a public copy fails, including for assets outside
+the repair list. Private retirement of a repaired asset can reject its earlier
+handoff receipt.
+
+After any applied repair, use a release that reads current hashes. Pause
+reading and retirement before a downgrade. Restore consistent pre-repair
+state to run v0.4.12, including any sources retired since the repair. An old
+publication journal alone can lose new reservations and cannot restore deleted
+files. Keep the relocation plans as evidence of the original moves.
 
 ## Files in manual treatment
 

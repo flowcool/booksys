@@ -292,6 +292,34 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertFalse(self.files[0].exists() or self.files[1].exists() or private.exists())
         self.assertEqual(self.retirement_receipt(asset), old_receipt)
 
+    def test_retirement_reads_the_repaired_hash_under_the_lock(self):
+        from library.reading_hash_repair import repair_hash
+        from reading_relocation_fixture import tag_move
+
+        asset = self.publish()
+        records = self.reading.records()
+        issue, = records
+        target = records[issue]['target']
+        original = 'bd/' + target.partition('/')[2]
+        public = self.reading.root / original
+        public.parent.mkdir(parents=True, mode=0o755)
+        public.parent.parent.chmod(0o755)
+        (self.reading.root / target).rename(public)
+        self.reading.save({issue: {**records[issue], 'target': original}})
+        tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
+        worker = self.service()
+        run = worker.retirement.run
+
+        def repair_then_retire(*args, **kwargs):
+            self.assertEqual(repair_hash(self.reading, asset, apply=True)['status'], 'repaired')
+            return run(*args, **kwargs)
+
+        with patch.object(worker.retirement, 'run', side_effect=repair_then_retire):
+            self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(self.files[0].exists() or self.private(asset).exists())
+        self.assertEqual(self.retirement_receipt(asset)['reading']['sha256'],
+                         self.reading.records()[issue]['sha256'])
+
     def test_refuses_unproven_ownership_and_changed_files(self):
         asset = self.publish()
         self.assertEqual(self.refusal(asset), 'private_copy_present')

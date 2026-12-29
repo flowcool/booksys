@@ -17,7 +17,7 @@ from library.primitives import LibraryError, lock, sync_dir
 from library.reader_inputs import fingerprint, sha256
 from library.reading import HASH, ReadingPublisher, configured
 from library.reading_journal import JournalCache, read_journal
-from library.reading_relocation import Move, ReadingRelocation, moves_from, snapshot_hash
+from library.reading_relocation import Move, ReadingRelocation, snapshot_hash
 from library.source_retirement import read_assets
 from library.work_items import WorkItems
 
@@ -48,20 +48,17 @@ def repair_hash(publisher: ReadingPublisher, asset: str, *, apply: bool,
     with lock(publisher.state / 'reading-copy.lock', blocking=False) if apply else nullcontext():
         publisher.guard()
         records = publisher.records(cache=cache)
-        locations = publisher.locations(records, cache=cache)
         relocation = ReadingRelocation(publisher, adult=True, cache=cache)
         state = relocation.state()
         if state is None or state['phase'] != 'complete':
             raise LibraryError('A completed adult relocation is required')
-        moves = [move for move in moves_from(state['plan'], adult=True) if move.asset == asset]
-        if len(moves) != 1 or not moves[0].tag_adult:
+        move = next((move for move in relocation.verify_plan(state['plan'], records)
+                     if move.asset == asset and move.tag_adult), None)
+        if move is None:
             raise LibraryError('Asset has no approved adult rating move')
-        move = moves[0]
-        rows = [(issue, row) for issue, row in records.items() if row['asset'] == asset]
-        if (len(rows) != 1 or rows[0][0] != move.issue or rows[0][1]['pending']
-                or locations.get(move.issue, (rows[0][1]['target'], ''))[0] != move.target):
-            raise LibraryError('Adult move differs from the finalized reading reservation')
-        _, row = rows[0]
+        if sum(row['asset'] == asset for row in records.values()) != 1:
+            raise LibraryError('Asset has multiple reading reservations')
+        row = records[move.issue]
         tagged = tagged_proof(publisher, move)
         if row['sha256'] not in (move.receipt_sha256, tagged.file_sha256):
             raise LibraryError('Current reading receipt differs from the original and tagged hashes')
@@ -70,6 +67,8 @@ def repair_hash(publisher: ReadingPublisher, asset: str, *, apply: bool,
         publisher.directory(path.parent)
         publisher.check_file(path)
         identity = fingerprint(path)
+        if identity[2] != tagged.bytes:
+            raise LibraryError('Public CBZ differs from adult rating proof')
         checksum = sha256(path)
         if checksum != tagged.file_sha256 or fingerprint(path) != identity:
             raise LibraryError('Public CBZ differs from adult rating proof')

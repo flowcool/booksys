@@ -230,7 +230,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None), 'published')
         self.assertEqual([path.read_bytes() for path in maps], historical)
         self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
-        (self.root / adult).write_bytes(b'changed again')
+        (self.root / adult).write_bytes(b'edited')
         with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
             repair_hash(self.publisher, book.asset, apply=True)
         self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], expected)
@@ -265,7 +265,31 @@ class ReadingPublicationTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 repair_hash(self.publisher, book.asset, apply=True)
         self.assertEqual(self.publisher.journal.read_bytes(), journal)
-        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+        with patch('library.primitives.sync_dir', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], target)
+
+    def test_repair_refuses_a_tagged_proof_with_the_wrong_size(self) -> None:
+        import yaml
+        from reading_relocation_fixture import tag_move
+        from library.primitives import atomic_yaml
+        from library.reading_hash_repair import repair_hash
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = 'adult/' + row['target'].partition('/')[2]
+        tag_move(self.publisher, book.issue_key, row['target'], target, b'tagged')
+        proof = self.publisher.private / 'reading-adult-files' / (book.asset + '.yaml')
+        stored = yaml.safe_load(proof.read_bytes())
+        stored['tagged']['bytes'] += 1
+        atomic_yaml(proof, stored)
+        before = self.publisher.journal.read_bytes()
+        with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
+            repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.journal.read_bytes(), before)
 
     def test_repair_accepts_in_place_adult_periodical(self) -> None:
         from reading_relocation_fixture import tag_move
