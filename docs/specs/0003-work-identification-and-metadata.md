@@ -247,8 +247,12 @@ The running implementation is not evidence that this accepted change is delivere
     Publish one CBZ per adult chapter when the file establishes the series
     and a single chapter number. Require the exact source label to name
     the series before an explicit chapter marker. Require a qualified
-    opening-page series to agree with that name. Hold conflicting series or
-    chapter claims. Use the actual chapter number even if earlier chapters
+    opening-page series to agree with that name.
+    If the exact source label contains only a chapter marker and number,
+    use the embedded ComicInfo `Series` and `Number`. Require the qualified
+    opening-page series to agree with `Series` and the source label to agree
+    with `Number`. Hold incompatible titles or a printed volume or ISBN
+    claim for review. Hold conflicting series or chapter claims. Use the actual chapter number even if earlier chapters
     are absent. Do not assemble chapters into volumes. A chapter and an album
     with the same number are distinct. If a different asset already uses the
     chapter or target path, hold the new publication and preserve the copy.

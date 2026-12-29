@@ -118,7 +118,7 @@ def private_result(asset: dict[str, Any], evidence: dict[str, Any],
 
 def chapter_result(asset: dict[str, Any], evidence: dict[str, Any],
                    album: dict[str, Any]) -> dict[str, Any] | None:
-    """A source label and a qualified opening page independently agree on the series."""
+    """Require corroboration of series and chapter on the exact retained file."""
     from library.series_evidence import series_name, title_key
 
     private = private_result(asset, evidence, album)
@@ -138,22 +138,51 @@ def chapter_result(asset: dict[str, Any], evidence: dict[str, Any],
             return None
         if label in labels:
             name = value[:marker.start()].strip(' -–—:.,')
-            if not series_name(name):
+            if (name and not series_name(name)) or (not name and not CHAPTER.fullmatch(value)):
                 return None
             series.append(name)
-    printed = [page['fields']['series'] for page in qualified_opening_readings(asset)
-               if series_name(page['fields'].get('series'))]
-    if not printed or len({title_key(name) for name in series + printed}) != 1:
+    pages = qualified_opening_readings(asset)
+    printed = [page['fields']['series'] for page in pages if series_name(page['fields'].get('series'))]
+    if not printed or len({title_key(name) for name in printed}) != 1:
         return None
     name = printed[0].strip()
     embedded = evidence.get('embedded', {})
     overrides = asset.get('overrides', {})
+    bare = not any(series)
+    if bare:
+        # A label such as "Chapitre 3" proves only the number. The retained
+        # ComicInfo supplies both fields, each corroborated independently.
+        embedded_number = embedded.get('Number', '')
+        if (not series_name(embedded.get('Series')) or not isinstance(embedded_number, str)
+                or not re.fullmatch(r'[0-9]{1,4}', embedded_number.strip())
+                or str(int(embedded_number)) != number or CHAPTER.search(name)
+                or any(page['fields'].get('volume_number') or page['fields'].get('isbn_visible') for page in pages)):
+            return None
+        for page in pages:
+            title = page['fields'].get('title')
+            if title and (not isinstance(title, str) or (
+                    title_key(title) != title_key(name) and not CHAPTER.fullmatch(title.strip()))):
+                return None
+    elif not all(series) or any(title_key(value) != title_key(name) for value in series):
+        return None
     if any(value and title_key(value) != title_key(name)
            for value in (embedded.get('Series'), overrides.get('series'))):
         return None
-    if any(value and str(value).strip().lstrip('0') != number.lstrip('0')
+    if any(value not in (None, '') and str(value).strip().lstrip('0') != number.lstrip('0')
            for value in (embedded.get('Number'), overrides.get('number'))):
         return None
+    for title in (embedded.get('Title'), overrides.get('title')):
+        if title in (None, ''):
+            continue
+        if not isinstance(title, str):
+            return None
+        title = title.strip()
+        marker = CHAPTER.search(title)
+        if (FULL_ALBUM.search(words(title)) or EXTRACT.search(title) or IMAGE_COMPILATION.match(words(title))
+                or CHAPTER_RANGE.search(title) or len(list(CHAPTER.finditer(title))) > 1
+                or (marker and (str(int(marker[1])) != number or re.match(r'[.,/]\s*[0-9]', title[marker.end():])))
+                or (bare and not CHAPTER.fullmatch(title))):
+            return None
     if overrides.get('family') not in (None, '', 'BD_X18') or overrides.get('integral'):
         return None
     return {**private, 'status': 'series_identified', 'reason_code': CHAPTER_ACCEPTED,

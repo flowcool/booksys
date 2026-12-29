@@ -94,6 +94,42 @@ class PrivateUnitsTests(unittest.TestCase):
             with self.assertRaises(WorkHeld):
                 publisher.publish(replace(book, asset='b' * 64), target)
 
+    def test_bare_chapter_label_requires_embedded_number_and_printed_series(self):
+        state = snapshot('Chapitre 3.cbz')
+        asset = state['assets'][KEY]
+        asset['embedded'] = {'Series': 'Example Series', 'Number': '03', 'Title': 'Chapitre 3'}
+        asset['printed'] = {'asset': KEY, 'status': 'ok', 'pages': [
+            {'page': 1, 'fields': {'series': 'Example Series', 'page_role': 'title page', 'confidence': .90}},
+        ]}
+        store, providers = Mock(), Mock(spec=Providers)
+        for field, value in (('Series', 'Other Series'), ('Number', '4'), ('Number', ''),
+                             ('Title', 'Chapitre 4'), ('Title', 'Album complet')):
+            with self.subTest(field=field, value=value):
+                conflicting = deepcopy(state)
+                conflicting['assets'][KEY]['embedded'][field] = value
+                store.result_set.return_value = conflicting
+                prepare_enrichment(store, KEY, providers, [])
+                self.assertEqual(projection(conflicting, KEY)['status'], 'holding')
+
+        for field, value in (('title', 'Other title'), ('volume_number', '3')):
+            with self.subTest(field=field, value=value):
+                conflicting = deepcopy(state)
+                conflicting['assets'][KEY]['printed']['pages'][0]['fields'][field] = value
+                store.result_set.return_value = conflicting
+                prepare_enrichment(store, KEY, providers, [])
+                self.assertEqual(projection(conflicting, KEY)['status'], 'holding')
+
+        no_print = deepcopy(state)
+        no_print['assets'][KEY].pop('printed')
+        store.result_set.return_value = no_print
+        prepare_enrichment(store, KEY, providers, [])
+        self.assertEqual(projection(no_print, KEY)['status'], 'holding')
+
+        store.result_set.return_value = state
+        prepare_enrichment(store, KEY, providers, [])
+        self.assertEqual(asset['work_result']['status'], 'series_identified')
+        self.assertEqual(projection(state, KEY)['fields']['number'], '3')
+
     def test_later_exact_album_reopens_a_private_chapter(self):
         album = 'https://www.bedetheque.com/BD-Example-9.html'
         state = snapshot('A story - Chapitre 3.cbz', pages=48, web=album)
