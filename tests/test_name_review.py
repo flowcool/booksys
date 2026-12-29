@@ -51,6 +51,59 @@ class ProposalTests(unittest.TestCase):
                 propose(labels)
 
 
+class PlacementIndexTests(unittest.TestCase):
+    def test_gives_the_placement_of_a_complete_read(self):
+        from library import operator_names
+        from library.operator_names import METHOD, PlacementIndex, Publications, _list_record, _place
+        from library.reading import ReadingPublisher, issue_key
+
+        records, locations, legacy_keys = {}, {}, {}
+
+        def publish(family, series, number, target, *, moved='', alias='', legacy=''):
+            ident = issue_key(family, series, str(number), False)
+            records[ident] = {'asset': key(100 + len(records)), 'sha256': key(1), 'target': target,
+                              'previous': '', 'pending': False}
+            if moved:
+                locations[ident] = moved, alias
+            if legacy:
+                legacy_keys[ident] = legacy
+
+        for index in range(300):
+            publish('BD_X18', f'Other {index}', 1, f'adult/Other {index}/Other {index} v01.cbz')
+        publish('BD_X18', 'Quiet Saga', 1, 'adult/Quiet Saga/Quiet Saga v01.cbz')
+        publish('Manga', 'Owned Saga', 1, 'adult/Owned Saga/Owned Saga v01.cbz')
+        publish('BD', 'Mixed Saga', 1, 'adult/Mixed Saga/Mixed Saga v01.cbz')
+        publish('Comics', 'Mixed Saga', 2, 'adult/Mixed Saga/Mixed Saga v02.cbz')
+        publish('BD_X18', 'Old Name', 1, 'adult/Old Name/Old Name v01.cbz', moved='adult/New Name/New Name v01.cbz',
+                alias=issue_key('BD_X18', 'New Name', '1', False))
+        publish('BD_X18', 'Moved Saga', 1, 'adult/Moved Saga/Moved Saga v01.cbz', moved='adult/Taken/Taken v01.cbz')
+        publish('BD_X18', 'Taken', 2, 'adult/Taken/Taken v02.cbz')
+        publish('BD_X18', 'Dated', 1, 'adult/Dated/Dated v01.cbz', legacy=issue_key('BD_X18', 'Plain', '1', False))
+        publications = Publications(ReadingPublisher, records, locations, legacy_keys, frozenset(), frozenset(), {})
+        index, listed, seen, outcomes = PlacementIndex(publications), {}, [], set()
+
+        def observed(row, near, rows):
+            seen.append(len(near.records) + len(rows))
+            return _place(row, near, rows)
+
+        names = ['Quiet Saga', 'quiet saga', 'Owned Saga', 'Mixed Saga', 'Old Name', 'New Name', 'Moved Saga', 'Taken',
+                 'Dated', 'Plain', 'Fresh', 'Fresh', 'FRESH', 'Other 7']
+        with patch.object(operator_names, '_place', side_effect=observed):
+            for position, (series, volume) in enumerate((name, volume) for volume in '123' for name in names):
+                proof = {'method': METHOD, 'kind': 'volume', 'series': series, 'title': '', 'volume': volume,
+                         'chapter': '', 'family': 'BD_X18'}
+                row = {'asset': key(1000 + position), 'proof': proof}
+                expected = _place(row, publications, listed)
+                with self.subTest(series=series, volume=volume):
+                    self.assertEqual(index.place(row), expected)
+                if expected.outcome == 'approved':
+                    _list_record(listed, row['asset'], {**proof, 'family': expected.family}, expected.path)
+                outcomes.add(expected.outcome)
+        self.assertEqual(index.listed, listed)
+        self.assertLess(max(seen), 10)
+        self.assertGreaterEqual(outcomes, {'approved', 'work_already_published', 'same_work_in_list', 'series_conflict'})
+
+
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
 class NameReviewTests(unittest.TestCase):
     def setUp(self):

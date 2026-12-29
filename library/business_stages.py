@@ -52,7 +52,7 @@ class BusinessStages:
         methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
                        content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
-                       self._reference_digest, *([rules] if (rules := series_blocks.current().digest) else [])])
+                       self._reference_digest, *([rules.source] if (rules := series_blocks.current()).rules else [])])
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
@@ -145,7 +145,7 @@ class BusinessStages:
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         if operator_names.duplicate(asset):
             return result
-        if rule := content_screen.operator_rule(asset, origins):
+        if rule := content_screen.operator_rule(state, key):
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         recorded = asset.get('work_result') or {}

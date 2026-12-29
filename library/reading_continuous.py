@@ -606,13 +606,10 @@ class ReadingContinuous:
             if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
             legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
-            try:
-                selected = select_candidate(self.catalog, self.library, task.entity, records,
-                                            operation=task.input_revision, require_selection=True,
-                                            allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
-                                            locations=locations, legacy_keys=legacy_keys)
-            except ScreenedPublication as exc:
-                return self.record_series_block(task.entity, str(exc))
+            selected = select_candidate(self.catalog, self.library, task.entity, records,
+                                        operation=task.input_revision, require_selection=True,
+                                        allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
+                                        locations=locations, legacy_keys=legacy_keys)
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
@@ -644,7 +641,9 @@ class ReadingContinuous:
                     return StepResult('done', prepared=self.catalog.prepare(state),
                                       diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
             status = reservation_status(receipt)
-        except (ScreenedPublication, PublicationWithdrawn) as exc:
+        except ScreenedPublication as exc:
+            return self.record_series_block(task.entity, str(exc))
+        except PublicationWithdrawn as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:
             raise WorkHeld(str(exc), reason='conflict_wait') from exc

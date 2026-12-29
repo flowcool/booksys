@@ -1,8 +1,9 @@
 """Operator decisions for the adult Telegram sources: approved names and confirmed duplicates."""
 from __future__ import annotations
 
+from collections import defaultdict
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import io
 from pathlib import Path
@@ -294,10 +295,59 @@ def _place(row: dict[str, Any], publications: Publications, listed: dict[str, Re
     return Placement('approved', family, target)
 
 
-def _list_record(listed: dict[str, Record], asset: str, proof: dict[str, Any], target: str) -> None:
+def _list_record(listed: dict[str, Record], asset: str, proof: dict[str, Any], target: str) -> str:
     """Reserve the work of an approved row against the later rows of the list."""
-    listed[_book(asset, proof).issue_key] = {
-        'asset': asset, 'sha256': '', 'target': target, 'previous': '', 'pending': False}
+    key = _book(asset, proof).issue_key
+    listed[key] = {'asset': asset, 'sha256': '', 'target': target, 'previous': '', 'pending': False}
+    return key
+
+
+class PlacementIndex:
+    """Place many rows. Each row reads only the works that share its asset, its series or its folder."""
+
+    def __init__(self, publications: Publications):
+        self.publications = publications
+        self.listed: dict[str, Record] = {}
+        self.records = dict(publications.records)  # Every receipt, and every row listed so far.
+        self.order: dict[str, int] = {}
+        self.names: defaultdict[str, set[str]] = defaultdict(set)
+        self.folders: defaultdict[str, set[str]] = defaultdict(set)
+        for key in self.records:
+            self._add(key)
+
+    def _location(self, key: str) -> tuple[str, str]:
+        return self.publications.locations.get(key, (self.records[key]['target'], ''))
+
+    def _add(self, key: str) -> None:
+        record = self.records[key]
+        self.order[key] = len(self.order)
+        current, alias = self._location(key)
+        for name in (key, alias, self.publications.legacy_keys.get(key, ''), record['asset']):
+            self.names[name.partition(':')[0]].add(key)
+        for path in (record['target'], current):
+            self.folders[path_key(str(Path(path).parent))].add(key)
+
+    def place(self, row: dict[str, Any]) -> Placement:
+        from library.reading import series_key
+
+        books = [_book(row['asset'], {**row['proof'], 'family': family}) for family in FAMILIES]
+        names = {row['asset'], *(name for book in books for name in (book.series_key, series_key(book.family, book.series)))}
+        keys = {key for name in names for key in self.names.get(name, ())}
+        folders = {path_key(str(Path(path).parent)) for path in (
+            *(book.naming().target() for book in books), *(self._location(key)[0] for key in keys))}
+        keys.update(key for folder in folders for key in self.folders.get(folder, ()))
+        near = sorted(keys, key=self.order.__getitem__)
+        known = self.publications
+        placement = _place(row, replace(
+            known, records={key: known.records[key] for key in near if key in known.records},
+            locations={key: known.locations[key] for key in near if key in known.locations},
+            legacy_keys={key: known.legacy_keys[key] for key in near if key in known.legacy_keys}),
+            {key: self.listed[key] for key in near if key in self.listed})
+        if placement.outcome == 'approved':
+            key = _list_record(self.listed, row['asset'], {**row['proof'], 'family': placement.family}, placement.path)
+            self.records[key] = self.listed[key]
+            self._add(key)
+        return placement
 
 
 def _listed_before(catalog: Catalog, rows: list[dict[str, Any]]) -> dict[str, Record]:

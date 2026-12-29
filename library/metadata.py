@@ -433,6 +433,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]], *, reception: Path | None = None,
            family_only: bool = False) -> dict[str, Any]:
     from library import content_screen
+    from library.identification_limit import interrupted
     from library.telegram_family import with_telegram_family, without_telegram_family
 
     state = store.result_set('identify', {'assets': [asset_id]}, media=False)
@@ -447,6 +448,8 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
             if result is not recorded:
                 asset['work_result'] = result
             _enrich_asset(store, state, asset_id, providers, references, reception=reception)
+            if interrupted(asset, before):
+                providers.events.append({'status': 'interrupted'})
         updated = with_telegram_family(asset, state['origins'], asset_id)
         if updated != (asset.get('work_result') or {}):
             asset['work_result'] = updated
@@ -753,13 +756,13 @@ def search(store: Catalog, asset_id: str, providers: Providers, references: list
         return state, Search()  # Nothing was searched.
     result = assess(asset, providers.events[start:])
     if result.outcome == 'done' and not references:  # A reference is an operator action.
-        record_search(asset, result.events, now)
+        record_search(asset, result, now)
     return state, result
 
 
 def enrich(store: Catalog, asset_id: str, providers: Providers,
-           references: list[tuple[str, str]]) -> dict[str, Any]:
-    state, _ = search(store, asset_id, providers, references, now=datetime.now(timezone.utc))
+           references: list[tuple[str, str]], *, reception: Path | None = None) -> dict[str, Any]:
+    state, _ = search(store, asset_id, providers, references, now=datetime.now(timezone.utc), reception=reception)
     store.save(state, expected=state['revision'])
     from library.content_screen import excluded
 

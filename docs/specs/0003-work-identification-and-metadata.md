@@ -286,8 +286,8 @@ The running implementation is not evidence that this accepted change is delivere
     One failure is a completed search that ends in `review` or `no_match`.
     A scheduled retry, a replay, a method change and new evidence all count.
     None of them resets the count. A technical fault does not count: a timeout,
-    a quota, a provider that is down or refuses access, or a cover that the
-    reader cannot extract.
+    a quota, a provider or name reader that is down or refuses access, or a cover
+    check that could not compare the two covers.
     After the third failure, the file needs manual treatment. Record the reason
     `three_failed_searches`. Do not create a metadata task, a page reading or a
     provider call for this file. Settle older queued tasks without a search. Keep
@@ -310,13 +310,17 @@ The running implementation is not evidence that this accepted change is delivere
     Compare a rule with the file name, the path in a bundle, the caption lines
     and the index title. Ignore case, accents and punctuation. A name must equal
     the whole text, or the series before an explicit volume or chapter number.
-    A part of a name never matches.
+    A part of a name never matches, and a qualifier such as `[Arc]` belongs to
+    the name.
     A match excludes the file with the reason of decision 25 and records
     `operator_block` with the rule ID and the time. Apply it at intake, or at
     the next stage for a file that is already recorded, before a page reading,
     a provider call or a publication. The exclusion is permanent.
-    Do not change a published file. Report it to the operator. A classified file
-    without a publication is excluded when reading tries to publish it.
+    Do not change the record of a published file, also when its private copy goes
+    back to the holding area. Report it to the operator. The proof is a committed
+    copy in the classified collection: only such a file can have a reading
+    receipt. A classified file without a publication is excluded when reading
+    tries to publish it.
     An unreadable or invalid list stops intake, identification and
     publication. It never counts as an empty list.
 

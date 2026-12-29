@@ -408,7 +408,8 @@ files when they read them.
 To resolve a file, approve its name with `approve-names`, or give an exact
 catalogue reference with `enrich --asset <asset-sha256> --source <provider>:<reference>`.
 `enrich` without `--source` is a search like the others: it counts, and it does
-not search a file in manual treatment. To search exact files again, use:
+not search a file in manual treatment. Add `--reception <directory>` to let it
+compare the cover. Without this option, a search that needs the cover does not count. To search exact files again, use:
 
 ```bash
 python -m library.cli --state <state-directory> reset-identification <asset-sha256>...
@@ -459,7 +460,8 @@ rules:
   a bare number or a prefix can belong to another series. Use a pattern for these.
 - `patterns` are regular expressions for the same text. The text has lower
   case letters without accents and one space between words. A pattern must start
-  with `^` and end with `$`.
+  with `^` and end with `$`. Do not nest repetitions, such as `(a+)+`: they can
+  take a very long time on some names.
 
 Check the file before you activate it. This command reads the catalogue and
 the reading journal, and changes nothing. It needs the reading root:
@@ -475,9 +477,8 @@ It lists the recorded files that each rule names:
 | `would_block` | The rule blocks this file at the next stage. |
 | `already_blocked` | An operator rule blocked this file. |
 | `already_screened` | The text screen excluded this file before. The rule changes nothing. |
-| `published` | The file is in the reading library. The rule does not change it. `path` gives its path. |
-| `published_and_would_block` | The file is in the reading library, but its private copy is back in the holding area. The rule excludes the record. The reading file stays. |
-| `not_changed` | The file is classified without a publication, or excluded for another reason. Reading excludes a classified file when it tries to publish it. |
+| `published` | The file is in the reading library. The rule does not change its record or its file. `path` gives its path. |
+| `not_changed` | The file is or was classified without a publication, or is excluded for another reason. Reading excludes a classified file when it tries to publish it. |
 
 A block is permanent. If you remove a rule, its files stay blocked. The workers
 read a changed file at their next step. A changed rule starts one discovery
@@ -488,7 +489,10 @@ continue.
 
 The database schema does not change. A release up to v0.4.11 keeps
 `operator_block` and treats the file as an ordinary screened file. It does not
-read the rule file, so it does not block new files.
+read the rule file, so it does not block new files. That release can also
+complete a queued block task without a block. When this release returns, save
+the rule file again: its new modification time gives each block task a new
+revision, and discovery visits the files again.
 
 ## Library funnel
 

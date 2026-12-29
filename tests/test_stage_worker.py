@@ -86,13 +86,13 @@ class ReadingCadenceTests(unittest.TestCase):
         ])
         reading.close.assert_called_once_with()
 
-    def test_copies_get_the_reading_pass_budget_past_a_waiting_item(self) -> None:
+    def copies_run(self, *outcomes: str) -> list[tuple[str, int, str]]:
         # 2026-12-05: with reading always busy, one copies step per pass always claimed the same
         # waiting item (oldest ready_at) and no admission completed for three hours.
         now = 100
         stop = threading.Event()
         calls: list[tuple[str, int, str]] = []
-        copies = iter(('intake_pending', 'done', 'retry', 'done', 'done', 'done', 'done', 'done', 'idle'))
+        copies = iter(outcomes)
 
         def reading_step() -> str:
             nonlocal now
@@ -137,7 +137,16 @@ class ReadingCadenceTests(unittest.TestCase):
                   patch('library.runtime.lab_preflight'),
                   patch('library.reading_continuous.service', return_value=reading)):
                 stage_worker.main()
+        return calls
 
+    def test_a_shared_wait_pauses_the_copies(self) -> None:
+        for reason in ('nas_unavailable', 'schema_invalid'):
+            with self.subTest(reason):
+                calls = self.copies_run(*[reason] * 9)
+                self.assertEqual([c[2] for c in calls if c[0] == 'copies'], [reason])
+
+    def test_copies_get_the_reading_pass_budget_past_a_waiting_item(self) -> None:
+        calls = self.copies_run('intake_pending', 'done', 'retry', 'done', 'done', 'done', 'done', 'done', 'idle')
         # A waiting item still leaves time for later copies, with a retirement after each step.
         self.assertEqual([c for c in calls if c[0] == 'reading'], [('reading', t, 'done') for t in range(100, 105)])
         self.assertEqual([c[2] for c in calls if c[0] == 'copies'], ['intake_pending', 'done', 'retry', 'done', 'done'])

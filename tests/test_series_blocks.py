@@ -68,6 +68,8 @@ class RuleTests(unittest.TestCase):
                 ('Area [@Uploader].cbz', '', 'rule-1'), ('file.cbz', 'Area - Tome 2 @bd_fr', 'rule-1'),
                 ('Area@Home.cbz', '', ''), ('Area@Home T03.cbz', '', ''), ('Area@Home ch 3 @BD_X18.cbz', '', ''),
                 ('Area @Home Again.cbz', '', ''), ('file.cbz', 'Area@Home', ''),
+                ('Area[Arc] T03 extra.cbz', '', ''), ('Area [Arc] T03.cbz', '', ''), ('Area (Arc) - 03.cbz', '', ''),
+                ('Area[Arc] ch 3.cbz', '', ''), ('Area T03 [Arc].cbz', '', 'rule-1'),
                 ('Area 51.cbz', '', ''), ('Area_51.cbz', '', ''), ('Areas T03.cbz', '', ''),
                 ('The Area T03.cbz', '', ''), ('Area Zero ch 2.cbz', '', ''), ('file.cbz', 'Not in this area', ''),
                 ('Quiet Saga Part Two T01.cbz', '', '')):
@@ -104,18 +106,18 @@ class RuleTests(unittest.TestCase):
     def test_a_changed_file_applies_at_the_next_refresh_and_never_fails_open(self):
         path = configure(self, self.folder)
         origins = {'o': self.origin('Area T03.cbz')}
-        asset = {'origins': ['o']}
-        self.assertEqual(content_screen.operator_rule(asset, origins), 'rule-1')
+        state = {'assets': {'a': {'origins': ['o']}}, 'origins': origins}
+        self.assertEqual(content_screen.operator_rule(state, 'a'), 'rule-1')
         path.write_text('schema: 1\nrules: [')
-        self.assertEqual(content_screen.operator_rule(asset, origins), 'rule-1')  # One step uses one version.
+        self.assertEqual(content_screen.operator_rule(state, 'a'), 'rule-1')  # One step uses one version.
         for damage in (lambda: None, path.unlink):
             damage()
             with self.assertRaises(LibraryError):
                 series_blocks.refresh()
             with self.assertRaises(LibraryError):
-                content_screen.operator_rule(asset, origins)
+                content_screen.operator_rule(state, 'a')
         with patch.dict(os.environ, {series_blocks.SETTING: ''}):
-            self.assertEqual(content_screen.operator_rule(asset, origins), '')
+            self.assertEqual(content_screen.operator_rule(state, 'a'), '')
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
@@ -213,9 +215,31 @@ class SeriesBlockTests(unittest.TestCase):
         without = runtime.business.discovery_fingerprint()
         path = configure(self, self.folder)
         first = runtime.business.discovery_fingerprint()
-        path.write_text(RULES.replace('rule-1', 'rule-9'))
+        path.write_text(RULES.replace('rule-1', 'rule-10'))
         series_blocks.refresh()
         self.assertEqual(len({without, first, runtime.business.discovery_fingerprint()}), 3)
+
+    def test_a_file_saved_again_queues_the_files_that_another_release_acknowledged(self):
+        state = empty()
+        key = add(state, 1, label='Area T03.cbz')
+        path = configure(self, self.folder)
+        runtime = self.runtime(state)
+
+        def queued():
+            runtime.discover_business(now=self.now)
+            with self.catalog.backend()._database.connection() as db:
+                return db.execute("SELECT state,input_rev FROM work_items WHERE stage='metadata' AND item=%s", (key,)).fetchone()
+
+        _, revision = queued()
+        with self.catalog.backend()._database.connection(write=True) as db:
+            db.execute("UPDATE work_items SET state='done' WHERE stage='metadata' AND item=%s", (key,))
+        self.assertEqual(queued(), ('done', revision))
+        stamp = path.stat()
+        path.write_text(RULES)
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1))
+        again = queued()
+        self.assertEqual(again[0], 'ready')
+        self.assertNotEqual(again[1], revision)
 
     def test_blocks_on_arrival_and_before_a_first_publication_but_not_a_published_file(self):
         from library.admission import AdmissionPublisher
@@ -239,14 +263,14 @@ class SeriesBlockTests(unittest.TestCase):
         state = empty()
         manifest = [{'name': '001.png', 'size': len(image_bytes()), 'sha256': hashlib.sha256(image_bytes()).hexdigest()}]
         assets = []
-        for index in (1, 2):
+        for index in (1, 2, 4):
             path = book(index, f'Area T0{index}.cbz')
             assets.append(add(state, index, label=f'Area T0{index}.cbz', size=path.stat().st_size, assertions=[],
                               digest=hashlib.sha256(path.read_bytes()).hexdigest(), page_manifest=manifest))
         self.catalog = create_catalog(self, self.folder / 'state', state)
         publisher = reading_publisher(self, self.folder)
         approve_names(self.catalog, approval(self.folder, *(row(asset, series='Area', volume=str(index))
-                                                            for index, asset in enumerate(assets, 1))),
+                                                            for index, asset in zip((1, 2, 4), assets))),
                       'review', apply_changes=True)
         cutoff = datetime.now(timezone.utc)
         with (patch('library.origins.ARCHIVE_ROOT', archive),
@@ -261,7 +285,7 @@ class SeriesBlockTests(unittest.TestCase):
             path = configure(self, self.folder)
             report = series_blocks.preview(self.catalog, path)['rules']['rule-1']
             self.assertEqual({name: [item['asset'] for item in value['files']] for name, value in report.items()},
-                             {'published': [assets[0]], 'not_changed': [assets[1]]})
+                             {'published': [assets[0]], 'not_changed': [assets[1]], 'would_block': [assets[2]]})
             self.assertEqual(report['published']['files'][0]['path'], 'adult/Area/Area v01.cbz')
 
             published = self.record(assets[0])
@@ -273,6 +297,35 @@ class SeriesBlockTests(unittest.TestCase):
             current = self.catalog.working_set('identify', {'assets': [assets[0]]}, media=False)
             self.assertFalse(content_screen.blocked(current, assets[0]))
             self.assertEqual(self.record(assets[0]), published)
+
+            # The final check applies a rule that starts after the selection.
+            path.write_text('schema: 1\nrules: []')
+            series_blocks.refresh()
+            admission.publish_asset(assets[2])
+
+            def activate(*_):
+                path.write_text(RULES)
+                series_blocks.refresh()
+
+            with patch.object(fresh, 'check_scan_choice', side_effect=activate):
+                self.assertEqual(fresh.step(), 'done')
+            self.assertEqual(self.record(assets[2])['operator_block']['rule'], 'rule-1')
+            self.assertEqual([item['asset'] for item in publisher.records().values()], [assets[0]])
+
+            # The private copy of the published file goes back to the holding area. Its record stays.
+            current = self.catalog.read()
+            current['assets'][assets[0]]['work_result'] = {'status': 'review', 'work': {}}
+            self.catalog.save(current, expected=current['revision'])
+            admission.publish_asset(assets[0])
+            held = self.record(assets[0])
+            self.assertEqual(held['admission']['status'], 'holding')
+            report = series_blocks.preview(self.catalog, path)['rules']['rule-1']
+            self.assertEqual([item['asset'] for item in report['published']['files']], [assets[0]])
+            current = self.catalog.working_set('identify', {'assets': [assets[0]]}, media=False)
+            self.assertFalse(content_screen.apply(current, assets[0]))
+            self.assertEqual(current['assets'][assets[0]], held)
+            discovered = self.catalog.backend().discovery_set(assets[0])
+            self.assertEqual(content_screen.operator_rule(discovered, assets[0]), '')
 
             arrival = book(3, 'Area ch 3.cbz')
             digest = hashlib.sha256(arrival.read_bytes()).hexdigest()

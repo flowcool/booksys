@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from library.stage_tasks import Obligation
     from library.operational_state import OperationalCompletion
 
-from library.primitives import LibraryError, TABLES, empty, sync_dir, validate
+from library.primitives import CatalogState, LibraryError, TABLES, empty, sync_dir, validate
 from library.codec import decode, encode
 from library.postgres import Database, DeadlineConnection, guards
 from library import asset_records, copy_records
@@ -459,7 +459,7 @@ class Store:
             self._kind(kind)
         with (nullcontext(_db) if _db is not None else self._database.connection()) as db:
             revision, ledger = self.check(db)
-            state = empty()
+            state = CatalogState(empty(), self.was_classified)
             state.update(revision=revision, ledger=ledger)
             pending = [(kind, ident) for kind, ids in refs.items() for ident in ids]
             visited: set[tuple[str, str]] = set()
@@ -486,6 +486,12 @@ class Store:
                         pending.extend((source, value[0]) for value in
                                        db.execute(f'SELECT source FROM {name} WHERE target=%s', (ident,)))
             return state
+
+    def was_classified(self, key: str) -> bool:
+        """Whether a private copy of this file ever entered the classified collection."""
+        with self._database.connection() as db:
+            return db.execute("""SELECT 1 FROM copy_operations WHERE namespace='admission' AND asset=%s
+                                 AND phase='committed' AND status<>'holding' LIMIT 1""", (key,)).fetchone() is not None
 
     @staticmethod
     def _kind(kind: str) -> None:

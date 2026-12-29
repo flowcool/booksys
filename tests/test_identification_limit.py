@@ -115,11 +115,34 @@ class IdentificationLimitTests(unittest.TestCase):
             self.assertEqual(self.record(key).get('identification_failures', {}).get('count', 0), 0)
             self.assertEqual(manual_reason(self.record(key)), '')
         self.events = []
-        self.result = {'status': 'review', 'evidence': {'cover_confirmation': {'reason': 'extraction_unavailable'}}}
-        while keys[-1] not in self.searches:
-            self.search()
-        self.assertEqual(self.record(keys[-1])['identification_failures']['count'], 0)
+        for reason in ('extraction_unavailable', 'confirmation_unavailable', 'archive_unavailable'):
+            self.result = {'status': 'review', 'evidence': {'cover_confirmation': {'reason': reason}}}
+            self.command(keys[-1])
+            self.assertEqual(self.record(keys[-1])['identification_failures']['count'], 0)
         self.assertEqual(manual_reason(self.record(keys[-1])), '')
+        # A later search can keep the receipt of an earlier fault. That search is complete.
+        with patch('library.metadata._prepare_album'):
+            self.command(keys[-1])
+        self.assertEqual(self.record(keys[-1])['identification_failures']['count'], 1)
+
+    def test_a_failed_reading_of_the_names_does_not_count(self):
+        from library.file_evidence import VisionReader, label_hint_queries
+
+        state = empty()
+        key = add(state, 1, label='Quiet Saga.cbz')
+        self.start(state)
+        with (patch('library.metadata.label_hint_queries', label_hint_queries),
+              patch('library.file_evidence.configured_key', return_value='fixture'),
+              patch('library.file_evidence.configured_provider', return_value='mistral'),
+              patch.object(VisionReader, 'read_labels') as reader):
+            for status in (503, 403, 429, 0):
+                reader.return_value = None, [{'status': status}]
+                self.command(key)
+                self.assertEqual(self.record(key)['identification_failures']['count'], 0, status)
+            self.assertEqual(reader.call_count, 4)
+            reader.return_value = None, [{'status': 400}]  # The labels are the cause.
+            self.command(key)
+            self.assertEqual(self.record(key)['identification_failures']['count'], 1)
 
     def test_an_accepted_series_is_not_a_failure(self):
         state = empty()

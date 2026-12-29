@@ -23,8 +23,7 @@ from library.series_evidence import series_name
 from library.telegram_paths import ADULT_SCOPES, SCOPES, without_signature
 
 if TYPE_CHECKING:
-    from library.operator_names import Publications
-    from library.reading import Record
+    from library.operator_names import PlacementIndex
 
 HEADER = ('decision', 'motif', 'nom_actuel', 'nom_final', 'auteur', 'serie', 'tome', 'chapitre', 'titre',
           'note', 'pages', 'asset', 'double_de', 'canal', 'message', 'etat', 'legende')
@@ -108,9 +107,9 @@ def _text(value: str) -> str:
     return "'" + value if value.startswith(FORMULA) else value
 
 
-def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]], publications: Publications,
-         listed: dict[str, Record]) -> dict[str, Any]:
-    from library.operator_names import FAMILY, METHOD, _kind, _list_record, _place, name_of
+def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]],
+         index: PlacementIndex) -> dict[str, Any]:
+    from library.operator_names import FAMILY, METHOD, _kind, name_of
 
     receipts = [origin['telegram'] for origin in origins]
     captions = [receipt.get('caption', '').strip().partition('\n')[0].strip() for receipt in receipts]
@@ -130,10 +129,9 @@ def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]], publica
         target = name_of(proof).target()
     except (Doubtful, LibraryError):
         return {**row, 'motif': 'doubtful_name'}
-    placement = _place({'asset': key, 'proof': proof}, publications, listed)
+    placement = index.place({'asset': key, 'proof': proof})
     if placement.outcome != 'approved':
         return {**row, 'motif': placement.outcome, 'note': _text(placement.path)}
-    _list_record(listed, key, proof, target)
     return {**row, 'decision': '', 'motif': 'proposed', 'nom_final': target, 'serie': series,
             'tome': volume, 'chapitre': chapter, 'titre': title}
 
@@ -141,12 +139,12 @@ def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]], publica
 def export_names(catalog: Catalog, scopes: list[str], output: Path) -> dict[str, Any]:
     """Write a new list. Read the catalogue and the reading journal only."""
     from library.admission import eligible_asset
-    from library.operator_names import IDENTIFIED, MAX_LIST_BYTES, _publications
+    from library.operator_names import IDENTIFIED, MAX_LIST_BYTES, PlacementIndex, _publications
 
     if not scopes or set(scopes) - set(ADULT_SCOPES):
         raise LibraryError('Name review accepts only the adult Telegram sources')
     publications = _publications(catalog)
-    listed: dict[str, Record] = {}
+    index = PlacementIndex(publications)
     skipped: Counter[str] = Counter()
     rows = []
     for key in catalog.backend().telegram_assets(scopes):
@@ -170,7 +168,7 @@ def export_names(catalog: Catalog, scopes: list[str], output: Path) -> dict[str,
                               if origin.get('availability') == 'validated' and origin.get('sha256') == key
                               and adult_origin({'': origin}, scopes=tuple(scopes))), key=lambda origin: origin['telegram']['message'])
             if origins:
-                rows.append(_row(key, asset, origins, publications, listed))
+                rows.append(_row(key, asset, origins, index))
             else:
                 skipped['bundle_member'] += 1  # `approve-names` needs a direct receipt.
     rows.sort(key=lambda row: (row['canal'], int(row['message'])))

@@ -12,7 +12,7 @@ import yaml
 
 from library.content_screen import excluded, folded, linked_origins, operator_blocked
 from library.names import parse_name
-from library.primitives import LibraryError, digest
+from library.primitives import LibraryError
 from library.reading_adult import adult_origin
 from library.telegram_paths import SCOPES, without_signature
 
@@ -33,7 +33,6 @@ class Rule:
 @dataclass(frozen=True)
 class Rules:
     rules: tuple[Rule, ...] = ()
-    digest: str = ''
     source: tuple[object, ...] = ()  # The setting and the file version.
 
 
@@ -90,7 +89,7 @@ def load(path: Path) -> Rules:
         rules.append(Rule(row['id'], tuple(sources), frozenset(names), patterns))
     if len({rule.ident for rule in rules}) != len(rules):
         raise LibraryError('Invalid series block file: repeated rule ID')
-    return Rules(tuple(rules), digest(data))
+    return Rules(tuple(rules))
 
 
 _current: Rules | None = None
@@ -111,7 +110,7 @@ def refresh() -> Rules:
     source = (setting, stamp.st_ino, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
     if previous is None or previous.source != source:
         loaded = load(Path(setting))
-        previous = Rules(loaded.rules, loaded.digest, source)
+        previous = Rules(loaded.rules, source)
     _current = previous
     return previous
 
@@ -133,12 +132,12 @@ def _forms(value: str) -> Iterator[str]:
     if marker := CHAPTER.search(text):
         yield folded(text[:marker.start()])
     parsed = parse_name(value)
+    # The parser drops a qualifier, such as [Arc], so use the whole text before the number.
     # A bare final number can belong to the name of another series.
-    if parsed.get('integral'):
-        yield folded(parsed['title'])
-    elif parsed.get('series') and re.search(
-            rf"(?:\b(?:T|Tome|Vol|Volume)\.?\s*|#\s*|[-–]\s+)0*{re.escape(parsed['number'])}(?![0-9])", text, re.I):
-        yield folded(parsed['series'])
+    number = (r"[-–]\s+(?:L['’]\s*)?Int[ée]grale" if parsed.get('integral') else
+              rf"(?:\b(?:T|Tome|Vol|Volume)\.?\s*|#\s*|[-–]\s+)0*{re.escape(parsed.get('number', ''))}(?![0-9])")
+    if parsed and (marker := re.search(number, text, re.I)):
+        yield folded(text[:marker.start()])
 
 
 def _labels(origin: dict[str, Any]) -> Iterator[str]:
@@ -161,8 +160,8 @@ def match(rules: Rules, origins: dict[str, dict[str, Any]]) -> str:
         received.append((feed, {form for label in _labels(origin) for form in _forms(label) if form}))
     for rule in rules.rules:
         for feed, forms in received:
-            if (any(form in rule.names or any(pattern.fullmatch(form) for pattern in rule.patterns) for form in forms)
-                    and adult_origin({'': feed}, scopes=rule.sources)):
+            if adult_origin({'': feed}, scopes=rule.sources) and any(
+                    form in rule.names or any(pattern.fullmatch(form) for pattern in rule.patterns) for form in forms):
                 return rule.ident
     return ''
 
@@ -183,9 +182,9 @@ def preview(catalog: Any, path: Path) -> dict[str, Any]:
         asset = state['assets'].get(key)
         if asset is None or not (rule := match(rules, linked_origins(state, key))):
             continue
-        blocks = bool(operator_rule(asset, linked_origins(state, key), rules))
+        blocks = bool(operator_rule(state, key, rules))
         if reservation(publications.records, key) is not None:
-            outcome = 'published_and_would_block' if blocks else 'published'
+            outcome = 'published'
         elif operator_blocked(asset):
             outcome = 'already_blocked'
         elif excluded(asset):

@@ -48,6 +48,7 @@ def parser() -> argparse.ArgumentParser:
     enrich_cmd = commands.add_parser('enrich')
     enrich_cmd.add_argument('--asset', required=True)
     enrich_cmd.add_argument('--source', action='append', default=[], help='provider:reference')
+    enrich_cmd.add_argument('--reception', type=Path, help='Read the file for the cover check')
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
@@ -146,7 +147,7 @@ def run(args: argparse.Namespace) -> Any:
                 raise LibraryError('Source reference must be provider:reference')
             refs.append(tuple(source.split(':', 1)))
         providers = Providers(args.state / 'library-provider-cache')
-        state = enrich(store, args.asset, providers, refs)
+        state = enrich(store, args.asset, providers, refs, reception=args.reception)
         from library.content_screen import REASON, excluded
 
         asset = state['assets'][args.asset]

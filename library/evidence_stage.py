@@ -215,8 +215,7 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
         # The reading has served its protective purpose. Retain the prior evidence.
         asset.clear()
         asset.update(previous)
-        content_screen.exclude(asset, content_screen.operator_rule(
-            asset, content_screen.linked_origins(state, pending.entity)))
+        content_screen.exclude(asset, content_screen.operator_rule(state, pending.entity))
         return StepResult('done', prepared=catalog.prepare(state))
     successors = [item for item in BusinessStages.obligations(state, pending.entity, now=now)
                   if item.stage == 'metadata']
@@ -249,7 +248,9 @@ def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
                  message=f'Mistral batch {batch.receipt} has {len(missing)} removed assets')
         batch.acknowledge(missing | {key for key, asset in assets.items()
                           if (asset.get('file_evidence', {}).get('batch_receipt') == batch.receipt
-                              or batch.receipt in asset.get('file_evidence_batch_history', {}))})
+                              or batch.receipt in asset.get('file_evidence_batch_history', {})
+                              # An excluded file keeps no reading, so its saved result has no other use.
+                              or content_screen.excluded(asset))})
     batch.advance(needed)
 
 
