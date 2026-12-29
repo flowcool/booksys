@@ -54,6 +54,10 @@ for numbered books and keep standalone books under `adult/_oneshots/`.
 Publish each qualified adult chapter under `adult/<series>/`, using its real
 chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
+Read the publication journal under the publication lock before each write sequence.
+Reuse a validated snapshot only when the digest of the bytes on disk matches it.
+Keep the pending receipt before linking the file. Cache the final receipt only after sync.
+
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
 reader-facing file after publication. Keep the private Booksys admission

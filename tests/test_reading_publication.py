@@ -26,6 +26,29 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_publication_reuses_only_exact_journal_bytes_across_tasks(self) -> None:
+        from unittest.mock import patch
+        from library.reading_journal import load_yaml
+
+        cache = {}
+        first = self.candidate()
+        self.publisher.publish(first, None)
+        original = self.publisher.journal.read_bytes()
+        before = self.publisher.records(cache=cache)
+        second = self.candidate(asset='b', issue='2')
+        with patch('library.reading_journal.load_yaml', wraps=load_yaml) as parse:
+            self.assertEqual(self.publisher.publish(second, None, cache=cache), 'published')
+            after = self.publisher.records(cache=cache)
+            self.assertFalse(after[second.issue_key]['pending'])
+            parse.assert_not_called()
+        self.assertNotIn(second.issue_key, before)
+        self.assertEqual(after, self.publisher.records())
+        self.publisher.journal.write_bytes(original)
+        self.assertEqual(self.publisher.records(cache=cache), before)
+        self.publisher.journal.write_bytes(b'issues: [')
+        with self.assertRaises(LibraryError):
+            self.publisher.publish(second, None, cache=cache)
+
     def test_exact_manifest_uses_existing_publication_journal_and_stops_on_drift(self) -> None:
         import json
         from dataclasses import replace
@@ -575,13 +598,15 @@ class ReadingPublicationTests(unittest.TestCase):
         book = self.candidate(family='Manga')
         target = 'manga/Old series/Old series v01 - The first.cbz'
         original_save = self.publisher.save
-        def fail_final_readback(records: dict[str, object]) -> None:
+        from library.reading_journal import JournalCache
+
+        def fail_final_readback(records: dict[str, object], *, cache: JournalCache | None = None) -> None:
             from typing import cast
             from library.reading import Record
             typed = cast(dict[str, Record], records)
             if all(not record['pending'] for record in typed.values()):
                 raise OSError('interrupted after link')
-            original_save(typed)
+            original_save(typed, cache=cache)
 
         with patch.object(self.publisher, 'save', side_effect=fail_final_readback):
             with self.assertRaisesRegex(OSError, 'interrupted'):

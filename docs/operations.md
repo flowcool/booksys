@@ -33,6 +33,11 @@ Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,
 metadata and copies. Recreate these worker services. The copies worker also
 runs the reading queue. Keep pyLoad running.
 
+Use one copies worker. It shares a process-local journal cache across publication
+and retirement. Each read checks the bytes on disk. A restart rebuilds the cache.
+The journal format is unchanged. To roll back, restore the previous worker image
+with the same database schema.
+
 Discovery reads only the configured `BD_X18`, `Hentais_Scans_World` and
 `BD_Adults` Telegram streams. Collection pauses the mixed Bookys feed.
 Intake claims verified adult Telegram receipts. Evidence, metadata, copies
