@@ -265,6 +265,7 @@ class CoverRouteTests(unittest.TestCase):
         asset['stage_metadata'] = {'method': 'metadata-step-v8', 'evidence': evidence_version(asset),
                                    'evaluation': 'prior', 'outcome': 'done',
                                    'next_at': (at + timedelta(days=7)).isoformat()}
+        asset['identification_failures'] = {'count': 1}
         obligations = BusinessStages.obligations(state, key, now=at)
         metadata, = [item for item in obligations if item.stage == 'metadata']
         self.assertEqual((metadata.due_at, metadata.method), (at, METHODS['metadata']))

@@ -68,8 +68,8 @@ The running implementation is not evidence that this accepted change is delivere
     labelled “À identifier”. Keep them available outside the classified collection.
     Keep identification and classification status separate from technical validity.
 11. Retry unresolved identification weekly. Make the task due immediately when
-    the method changes or useful new evidence arrives. Keep accepted identities.
-    Reuse inspection and extraction results when their inputs and method remain
+    the method changes or useful new evidence arrives. Decision 26 limits these
+    searches to three failures. Keep accepted identities. Reuse inspection and extraction results when their inputs and method remain
     valid. A temporary provider error uses bounded retry.
 12. Periodical issues (operator decision, 23 November 2026). A closed list in data
     names periodical titles. The list includes Fluide Glacial, Fillette, Tintin
@@ -164,7 +164,8 @@ The running implementation is not evidence that this accepted change is delivere
     Keep the asset in review if valid ISBNs point to different works.
     A failed or unavailable reader never blocks metadata.
     Write only confirmed derived fields to ComicInfo. A method version change
-    requeues unresolved assets under rule 11. Keep accepted identities.
+    requeues unresolved assets under rule 11, within the limit of decision 26.
+    Keep accepted identities.
 18. Series identified (operator decision, 1 December 2026).
     Use the status "series identified" when the series and volume are proven
     and album identification is still open. Keep this status separate from
@@ -280,6 +281,28 @@ The running implementation is not evidence that this accepted change is delivere
     publication, including adult periodicals. Normal discovery revisits held
     and queued assets. Preserve existing copies. The read-only funnel report
     lists the asset IDs of matching confirmed reading publications.
+26. Three identification failures (Florent, 29 December 2026). This limit
+    applies to every source and to the whole life of a file.
+    One failure is a completed search that ends in `review` or `no_match`.
+    A scheduled retry, a replay, a method change and new evidence all count.
+    None of them resets the count. A technical fault does not count: a timeout,
+    a quota, a provider that is down or refuses access, or a cover that the
+    reader cannot extract.
+    After the third failure, the file needs manual treatment. Record the reason
+    `three_failed_searches`. Do not create a metadata task, a page reading or a
+    provider call for this file. Settle older queued tasks without a search. Keep
+    its holding copy.
+    Only the operator can continue: with an approved name, with an explicit
+    catalogue reference, or with a reset of exact files. A reset allows three
+    new searches.
+    A file without a count that has a completed search from an earlier version
+    goes directly to manual treatment, with the reason `searched_before_limit`. A
+    file that was never searched starts at zero.
+    A `series_identified` result is an accepted series and volume, so it is not
+    a failure. Decision 18 still applies: the file keeps its weekly album search.
+    A private unit or a periodical is not a failure either. If a later search
+    returns one of these files to review, that search counts.
+    Decision 25 has priority. A screened file stays screened.
 
 ## Metadata and provenance
 

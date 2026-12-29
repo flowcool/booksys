@@ -15,6 +15,7 @@ from library.decode import run
 from library.file_evidence import (VisionReader, configured_key, configured_model, configured_provider,
                                   has_barcode_isbn, image_digest, printed_evidence, vision_payload)
 from library.file_pages import BARCODE_METHOD
+from library.identification_limit import manual_reason
 from library.mistral_batch import Batch, RETRY_SECONDS
 from library.origins import resolve_asset
 from library.primitives import LibraryError, digest, lock
@@ -52,7 +53,7 @@ def accepted_identity(asset: dict[str, Any]) -> bool:
 
 
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
-    if content_screen.excluded(asset) or operator_names.duplicate(asset):
+    if content_screen.excluded(asset) or operator_names.duplicate(asset) or manual_reason(asset):
         return None
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None
@@ -325,7 +326,8 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
 
     def verify_unresolved() -> None:
         current = catalog.backend().get('assets', task.entity, media=False)
-        if current is None or accepted_identity(current) or content_screen.excluded(current):
+        if (current is None or accepted_identity(current) or content_screen.excluded(current)
+                or manual_reason(current)):
             raise ResultInputsChanged('Evidence asset identity changed before a provider read')
 
     reader = VisionReader(catalog.directory, before_request=verify_unresolved)

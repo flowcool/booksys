@@ -11,9 +11,10 @@ from library.reader_selection import copies_signature
 from library.automatic import evidence_version, identification_replay, WEEK, METHOD
 from library.catalog import Catalog
 from library import content_screen, operator_names
+from library.identification_limit import manual_reason, record_search
 from library.mangaupdates import read_references
 from library.metadata import Providers, enrich
-from library.primitives import LibraryError, digest
+from library.primitives import LibraryError, WorkingState, digest
 from library.publication import Capacity
 from library.stage_model import Task, Obligation, StepResult, instant, METHODS
 from library.stage_tasks import StageTasks
@@ -170,9 +171,10 @@ class BusinessStages:
             due = datetime.fromtimestamp(legacy.get('next_attempt', 0), timezone.utc)
             changed = False
         status = recorded.get('status')
+        manual = bool(manual_reason(asset))
         webtoon = bool(webtoon_origins(state, key))
         webtoon_classified = recorded.get('collection') == 'webtoon'
-        method_changed = (has_valid_origin and not changed and prior.get('method') != METHODS['metadata']
+        method_changed = (has_valid_origin and not manual and not changed and prior.get('method') != METHODS['metadata']
                           and identification_replay(state, key))
         metadata_due = has_valid_origin and ((changed or not webtoon_classified) if webtoon else (
             status != 'identified' and (changed or due <= now or method_changed)))
@@ -199,7 +201,7 @@ class BusinessStages:
                                                         'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, without_telegram_family(recorded)))
-        if operator_names.approved(asset):
+        if manual or operator_names.approved(asset):
             metadata_due = False
         if metadata_due:
             if status == 'private' and not webtoon:
@@ -234,9 +236,9 @@ class BusinessStages:
                 if task.entity in state['assets'] and content_screen.apply(state, task.entity):
                     return StepResult('done', prepared=self.catalog.prepare(state))
                 return StepResult('done')
+            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
             start = len(self.providers.events)
             from library.metadata import prepare_enrichment
-            family_only = task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':')
             state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
                                        family_only=family_only)
             asset = state['assets'][task.entity]
@@ -245,6 +247,9 @@ class BusinessStages:
             if family_only:
                 return StepResult('done', prepared=self.catalog.prepare(state),
                                   successors=self.obligations(state, task.entity, now=now))
+            if isinstance(state, WorkingState) and manual_reason(state.original['assets'][task.entity]):
+                # The file was already in manual treatment, so this older task did not search it.
+                return StepResult('done', successors=self.obligations(state, task.entity, now=now))
             # An invalid BDneX request belongs to this asset and stays in its receipt.
             events = [event for event in self.providers.events[start:]
                       if not (event.get('dependency') == 'bdnex'
@@ -276,6 +281,7 @@ class BusinessStages:
                 asset['stage_metadata']['failed_dependencies'] = failures
             if outcome == 'done':
                 asset['stage_metadata']['next_at'] = instant(now + timedelta(seconds=WEEK))
+                record_search(asset, events, now)
             prepared = self.catalog.prepare(state)
             references = (read_references(self.catalog.directory)
                           if asset.get('work_result', {}).get('status') == 'webtoon' else None)

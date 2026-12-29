@@ -58,6 +58,9 @@ def parser() -> argparse.ArgumentParser:
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
+    reset = commands.add_parser('reset-identification', help='Search files in manual treatment again')
+    reset.add_argument('assets', nargs='+', metavar='ASSET')
+    reset.add_argument('--apply', action='store_true', help='Commit; the default only previews')
     recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')
     recheck.add_argument('--scan-pair', nargs=2, metavar=('ASSET', 'PEER'),
                          help='Check one exact pair for the existing scan-choice rule')
@@ -143,6 +146,10 @@ def run(args: argparse.Namespace) -> Any:
         asset = state['assets'][args.asset]
         if excluded(asset):
             return {'status': 'excluded', 'reason': REASON}
+        from library.identification_limit import manual_reason
+
+        if not refs and (reason := manual_reason(asset)):
+            return {'status': 'manual', 'reason': reason}
         return {'status': 'enriched', 'identity': asset.get('work_result')}
     if args.command == 'requeue-series':
         from library.series_evidence import requeue_series
@@ -156,6 +163,10 @@ def run(args: argparse.Namespace) -> Any:
         from library.operator_names import restore_duplicate
 
         return restore_duplicate(store, args.asset, apply_changes=args.apply)
+    if args.command == 'reset-identification':
+        from library.operator_names import reset_identification
+
+        return reset_identification(store, args.assets, apply_changes=args.apply)
     if args.command == 'recheck-reviews':
         from library.reader_selection import recheck_reviews, recheck_scan_pair
 
@@ -191,12 +202,13 @@ def main() -> int:
     args = parser().parse_args()
     try:
         if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
-                                                               'restore-duplicate', 'recheck-reviews') and not args.apply):
+                                                               'restore-duplicate', 'reset-identification',
+                                                               'recheck-reviews') and not args.apply):
             output = run(args)
         else:
             # A local mutation is a manual cycle, serialized with the service.
             # Name decisions check each asset and its own copy journal, so discovery and the workers can run.
-            live = args.command in ('approve-names', 'restore-duplicate')
+            live = args.command in ('approve-names', 'restore-duplicate', 'reset-identification')
             with (lock(args.state / 'library-cycle.lock', blocking=False, shared=live),
                   lock(args.state / 'operator-names.lock', blocking=False) if live else nullcontext()):
                 if args.command not in ('admit', 'reconcile', 'recheck-reviews') and not live:

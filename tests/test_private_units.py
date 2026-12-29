@@ -173,6 +173,7 @@ class PrivateUnitsTests(unittest.TestCase):
         asset['stage_metadata'] = {'method': 'metadata-step-v15-series-origin', 'evaluation': 'previous',
                                    'evidence': evidence_version(asset), 'outcome': 'done',
                                    'next_at': (when + timedelta(days=7)).isoformat()}
+        asset['identification_failures'] = {'count': 1}
 
         def metadata():
             return [item for item in BusinessStages.obligations(state, KEY, now=when) if item.stage == 'metadata']

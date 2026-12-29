@@ -358,6 +358,39 @@ To reverse one exclusion, remove its row from the list, then run:
 python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
 ```
 
+## Files in manual treatment
+
+Booksys stops the automatic identification of a file after three completed
+searches without an accepted identity. See decision 26 in spec 0003. The
+funnel column `manual_treatment` counts these files per source. No migration
+and no catalogue pass is necessary: the workers derive the state of existing
+files when they read them.
+
+To resolve a file, approve its name with `approve-names`, or give an exact
+catalogue reference with `enrich --asset <asset-sha256> --source <provider>:<reference>`.
+To search exact files again, use:
+
+```bash
+python -m library.cli --state <state-directory> reset-identification <asset-sha256>...
+python -m library.cli --state <state-directory> reset-identification <asset-sha256>... --apply
+```
+
+The command previews by default. It changes only files in manual treatment and
+gives them three new searches. The other outcomes write nothing: `not_manual`,
+`content_screen`, `unknown_asset`, `in_progress` and `inputs_changed`. The
+workers can run during the command. Discovery schedules the search.
+
+The count is in the asset record as `identification_failures`. The database
+schema does not change. A release up to v0.4.11 keeps this field but ignores
+it: after a rollback, that release searches the files in manual treatment
+again, each week and after each method change. It does not count those
+searches. When this release returns, a recorded count continues where it
+stopped. A file without a count and with a completed search is manual.
+
+The record of an earlier search is its last outcome. If the last search of an
+existing file ended with a provider fault, its record does not prove an
+earlier completed search. That file starts at zero.
+
 ## Library funnel
 
 `ops/library_funnel.py` prints the canonical read-only funnel: origins per
