@@ -27,6 +27,15 @@ The session API closes its browser after each solve. It does not persist cookies
 
 See the [limit audit](audit-limits.md) for the relevant resource guards.
 
+## BDneX adapter upgrade
+
+Build the private adapter and metadata worker from the same Booksys release.
+Follow the [BDneX build and rollback steps](bdnex.md#private-service).
+Keep the previous images and a copy of `/data/index.sqlite` before switching.
+Recreate both services and check `/healthz` on the adapter. Verify a match
+response with the new engine commit. A worker falls back if its adapter uses
+a different engine commit. Restore both prior images to return to v0.4.12.
+
 ## Temporary adult-only processing
 
 Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,

@@ -583,6 +583,13 @@ reviews a list and marks each approved file name.
 - A review list can propose a name from the file name and its caption. A
   proposal is not a decision. Only the operator writes `OUI`.
 
+## BDneX engine pin
+
+The private adapter uses BDneX 0.50.0. The worker checks the engine commit
+in match and family responses and falls back when the commit differs.
+The adapter reads the existing sitemap index. The engine pin needs no
+change to request schemas, stored work results or PostgreSQL.
+
 ## References
 
 - [Decision](../adr/0003-work-identification-before-edition.md)

@@ -10,7 +10,9 @@ import sqlite3
 from typing import Any
 import xml.etree.ElementTree as ET
 
-from library.bdnex_protocol import STRONG_SCORE, bedetheque_album_id, family_album, family_matches, validate_candidates
+from library.bdnex_protocol import (
+    BDNEX_VERSION, STRONG_SCORE, bedetheque_album_id, family_album, family_matches, validate_candidates,
+)
 from library.work_identity import NUMBERED_SERIES_ALIASES, normalized
 
 _hints: ContextVar[dict[str, str]] = ContextVar('embedded_hints', default={})
@@ -49,8 +51,8 @@ class SitemapCache:
 class Engine:
     def __init__(self, path: Path):
         from importlib.metadata import version
-        if version('bdnex') != '0.33.0':
-            raise RuntimeError('BDneX 0.33.0 is required')
+        if version('bdnex') != BDNEX_VERSION:
+            raise RuntimeError(f'BDneX {BDNEX_VERSION} is required')
         from bdnex.importer.bedetheque import Bedetheque  # type: ignore[import-not-found]
         from bdnex.importer.bedetheque.sitemap import query_tokens, sitemap_urls  # type: ignore[import-not-found]
         from bdnex.library import scan  # type: ignore[import-not-found]
@@ -64,7 +66,7 @@ class Engine:
                 return snapshot_revision
 
             def candidates(self, name: str, limit: int = 5) -> list[tuple[Any, float]]:
-                # Private upstream methods are accepted for pinned commit 08a37dae.
+                # This adapter uses private methods of the pinned upstream matcher.
                 index = self._load_index()
                 words, volumes = query_tokens(name)
                 if words and volumes:

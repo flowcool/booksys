@@ -11,6 +11,25 @@ from bdnex_service.engine import Engine, SitemapCache, validate_xml
 
 @unittest.skipUnless(importlib.util.find_spec('bdnex'), 'Pinned engine lives in the separate container')
 class EngineTests(unittest.TestCase):
+    def test_adapter_loads_a_refreshed_snapshot_and_matches_volume_after_vol(self) -> None:
+        from unittest.mock import patch
+
+        from bdnex_service.__main__ import refresh
+
+        sitemap = (b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                   b'<url><loc>https://www.bedetheque.com/BD-Sky-Patrol-Tome-1-900001.html</loc></url>'
+                   b'<url><loc>https://www.bedetheque.com/BD-Sky-Patrol-Tome-2-900002.html</loc></url>'
+                   b'</urlset>')
+        terminal = b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'index.sqlite'
+            with patch('bdnex.importer.bedetheque.http_fetch', side_effect=[sitemap, terminal]):
+                refreshed = refresh(path)
+            result = Engine(path).match({'inputs': [{'path': 'Sky Patrol Vol1 - T02.cbz', 'embedded': {}}]})
+            self.assertEqual(refreshed['albums'], 2)
+            self.assertEqual(result['index'], refreshed['index'])
+            self.assertEqual(result['candidates'][0]['edition_ref'], '900002')
+
     def test_family_lookup_reads_every_album_with_that_number(self) -> None:
         from bdnex.importer.bedetheque.sitemap import sitemap_urls  # type: ignore[import-not-found]
 
