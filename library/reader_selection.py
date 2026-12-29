@@ -150,13 +150,15 @@ def recheck_scan_pair(catalog: Catalog, pair: list[str], *, apply_changes: bool)
         asset = state['assets'][key]
         selection = asset.get('reader_selection') or {}
         admission = asset.get('admission') or {}
-        if (blocked(state, key) or operations.has_nonterminal(key)
-                or set(selection) - {'review', 'signature'}
-                or selection.get('review') not in ('work_unconfirmed', 'pages_differ')
-                or selection.get('signature') != admission.get('signature')):
+        if blocked(state, key) or operations.has_nonterminal(key):
+            raise LibraryError('Scan pair includes an excluded copy or an unsettled admission')
+        review = selection.get('review')
+        if selection and (set(selection) - {'review', 'signature'}
+                          or review not in ('work_unconfirmed', 'pages_differ')
+                          or selection.get('signature') != admission.get('signature')):
             raise LibraryError('Scan pair has a different review or an unsettled admission')
         pages.append(output_pages(key, admission))
-        if selection['review'] == 'work_unconfirmed':
+        if review == 'work_unconfirmed':
             revisable.append(key)
     if not pages[0] or len(pages[0]) != len(pages[1]) or pages[0] == pages[1]:
         raise LibraryError('Scan pair requires distinct verified scans with the same page count')

@@ -1064,28 +1064,25 @@ class ReaderSelectionTests(unittest.TestCase):
         Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
         store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()])
         pair = [first, second]
+        work = store.get('assets', second)['work_result']['work']
+        self.identify(store, second, work, '108')
         copies = [admission.publish_asset(key) for key in pair]
-        state = store.working_set('admit', {'assets': pair})
-        for key, copy in zip(pair, copies, strict=True):
-            state['assets'][key]['reader_selection'] = {'review': 'work_unconfirmed', 'signature': copy['signature']}
-            service.work.add('reading', key, input_rev=copy['id'], method=service.method,
-                             blocked='reading_alternate_copy_selection')
-        store.save(state, expected=state['revision'])
+        self.assertNotIn('reader_selection', store.get('assets', first))
+        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'work_unconfirmed')
+        service.work.add('reading', second, input_rev=copies[1]['id'], method=service.method,
+                         blocked='reading_alternate_copy_selection')
 
         command = ['--state', str(store.directory), 'recheck-reviews', '--scan-pair', *pair]
         with patch('library.reader_selection.ZipFile', side_effect=AssertionError('recheck uses retained proof')):
-            self.assertEqual(run(parser().parse_args(command)), {'scan_choice_assets': pair})
-            self.assertEqual(store.get('assets', first)['reader_selection']['review'], 'work_unconfirmed')
-            work = store.get('assets', second)['work_result']['work']
-            self.identify(store, second, work, '108')
             with self.assertRaisesRegex(LibraryError, 'does not prove the same work and edition'):
                 run(parser().parse_args([*command, '--apply']))
-            self.assertEqual(store.get('assets', first)['reader_selection']['review'], 'work_unconfirmed')
             self.identify(store, second, work, '107')
-            self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'scan_choice_assets': pair})
+            self.assertEqual(run(parser().parse_args(command)), {'scan_choice_assets': [second]})
+            self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'work_unconfirmed')
+            self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'scan_choice_assets': [second]})
         self.assertFalse(service.publisher.records())
-        self.assertEqual([store.get('assets', key)['reader_selection']['review'] for key in pair],
-                         ['pages_differ', 'pages_differ'])
+        self.assertNotIn('reader_selection', store.get('assets', first))
+        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'pages_differ')
         service.discover(datetime.now(timezone.utc))
         service.step()
         service.step()
