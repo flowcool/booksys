@@ -90,6 +90,9 @@ def named_reservation(records: dict[str, Record], book: Candidate,
                       locations: dict[str, tuple[str, str]],
                       legacy_keys: dict[str, str]) -> Record | None:
     def verify(prior: Record | None) -> Record | None:
+        if (prior is not None and prior['asset'] != book.asset and book.naming().chapter
+                and not (book.naming().volume or book.naming().issue)):
+            raise WorkHeld('Reading chapter is reserved for a different asset', reason='conflict_wait')
         if (prior is not None and prior['asset'] != book.asset and book.family == 'Periodical'
                 and book.naming().is_adult):
             raise ReadingPeriodicalConflict('Adult periodical issue is reserved for a different asset')
@@ -156,6 +159,9 @@ class Candidate:
 
     @property
     def legacy_issue_key(self) -> str:
+        name = self.naming()
+        if name.chapter and not (name.volume or name.issue):
+            return self.issue_key
         return issue_key(self.family, self.series, self.issue, self.integral)
 
     @property
@@ -329,6 +335,17 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         # Spec 0003: hold a conflicting category for review; never publish it in a general root.
         raise ReadingAdultConflict('Adult classification conflict is held for review')
     series_proof = work.get('series_proof', {})
+    from library.private_units import CHAPTER_ACCEPTED, CHAPTER_METHOD
+    if work.get('reason_code') == CHAPTER_ACCEPTED:
+        if (status != 'series_identified' or not adult or family != 'BD_X18'
+                or series_proof.get('method') != CHAPTER_METHOD
+                or series_proof.get('series') != series or series_proof.get('number') != raw_number
+                or not isinstance(raw_number, str) or not re.fullmatch(r'[0-9]{1,4}', raw_number)
+                or integral or set(proof) - {'reference'}):
+            raise WorkHeld('Reading chapter requires qualified series and number', reason='identity_unknown')
+        name = ReadingName(family, series, chapter=raw_number, adult=True)
+        name.target()
+        return Candidate(asset_id, '', Path(), family, series, raw_number, '', name=name)
     supporting = series_proof.get('records', [])
     standalone = (status == 'series_identified'
                   and work.get('reason_code') == 'series_proof_accepted'
