@@ -32,6 +32,29 @@ class LibraryFunnelTests(unittest.TestCase):
         self.assertEqual(report['unresolved'][0]['assets'], 1)
         self.assertIn('## Unresolved assets', library_funnel.render(report))
 
+    def test_unresolved_pivot_partitions_the_same_assets_by_diagnostic_fields(self) -> None:
+        state = self.catalog.read()
+        asset = state['assets'][self.asset]
+        asset['work_result'] = {
+            'status': 'review', 'reason_code': 'printed_isbn_label_conflict',
+            'reason': 'Printed ISBN album contradicts asset labels',
+            'attempts': [{'status': 'no_candidate'}],
+        }
+        asset['printed'] = {'status': 'ok'}
+        self.catalog.save(state, expected=state['revision'])
+        report = library_funnel.measure_dsn(self.dsn_file, self.schema)
+        pivot = report['unresolved_pivot']
+        self.assertEqual(pivot, [{
+            'source': 'www7.bookys-ebooks.com',
+            'reason_code': 'printed_isbn_label_conflict',
+            'reason': 'Printed ISBN album contradicts asset labels',
+            'work_status': 'review', 'last_attempt': 'no_candidate',
+            'bdnex_candidates': 'none', 'printed': 'ok', 'has_isbn': False,
+            'admission': 'none', 'n': 1,
+        }])
+        for row in report['unresolved']:
+            self.assertEqual(sum(p['n'] for p in pivot if p['source'] == row['source']), row['assets'])
+
     def test_upstream_counts_come_from_the_producer_file(self) -> None:
         report = library_funnel.measure_dsn(self.dsn_file, self.schema)
         library_funnel.add_upstream(report, {'at': 'now', 'sources': {
@@ -47,6 +70,7 @@ class LibraryFunnelTests(unittest.TestCase):
         self.assertEqual(report['asset_totals']['private_chapter'], 1)
         self.assertEqual(report['assets'][0]['private_chapter'], 1)
         self.assertEqual(report['unresolved'], [])
+        self.assertEqual(report['unresolved_pivot'], [])
 
     def test_counts_the_scheduled_identification_replay_before_execution(self) -> None:
         work = WorkItems(self.catalog.backend()._database)
