@@ -702,6 +702,33 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
         self.assertEqual(self.approve(), {'already_identified': 1})
         self.assertNotIn('operator_name', self.record(self.asset)['work_result'])
 
+    def test_a_published_original_keeps_the_duplicate_rules(self):
+        self.approve()
+        self.publisher.private.mkdir(mode=0o700, exist_ok=True)
+        self.publisher.save({f'{key(1)}:{key(1)}': {
+            'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
+            'previous': '', 'pending': False}})
+        self.admit.publish_asset(self.asset)
+        self.assertEqual(self.record(self.asset)['reader_selection']['duplicate_of'], self.original)
+
+    def test_a_path_that_differs_from_the_list_is_never_used(self):
+        from library.reading import candidate
+        from library.work_items import WorkHeld
+
+        moved = 'adult/Moved Saga/Moved Saga v02 - Shared Night.cbz'
+        with patch('library.reading.ReadingPublisher.choose_target', return_value=moved):
+            self.assertEqual(self.approve(), {'path_differs': 1})
+        self.assertNotIn('operator_name', self.record(self.asset)['work_result'])
+
+        # The series moves after the approval.
+        self.approve()
+        self.admit.publish_asset(self.asset)
+        book = candidate(self.catalog, self.base / 'library', self.asset)
+        with (patch('library.reading.ReadingPublisher.choose_target', return_value=moved),
+              self.assertRaisesRegex(WorkHeld, 'approved path')):
+            self.publisher.publish(book, None)
+        self.assertEqual(self.publisher.records(), {})
+
     def test_two_in_scope_copies_still_follow_the_duplicate_rules(self):
         self.approve()
         self.original_enters_the_reading_scope()

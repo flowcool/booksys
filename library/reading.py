@@ -144,6 +144,7 @@ class Candidate:
     integral: bool = False
     name: ReadingName | None = None
     source_identity: FileIdentity | None = None
+    exact: bool = False  # The operator approved this path: never publish at another one.
     exposure: Callable[[], AbstractContextManager[None]] = field(default=nullcontext, compare=False, repr=False)
 
     def naming(self) -> ReadingName:
@@ -305,7 +306,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
             work, fields, catalog.backend().get_many('origins', asset.get('origins') or [], media=False))
         # The approved name is adult whatever its family.
         return Candidate(asset_id, '', Path(), name.family, name.series, fields.get('number') or '',
-                         name.title, name=name)
+                         name.title, name=name, exact=True)
     proof = (qualified_names() if proofs is None else proofs).get(asset_id, {})
     family, series, raw_number = (fields.get(field) for field in ('family', 'series', 'number'))
     title = fields.get('title') if 'title' not in conflicts else ''
@@ -591,6 +592,8 @@ class ReadingPublisher:
             if prior is not None:
                 return reservation_status(prior)
             relative = self.choose_target(book, records, locations, legacy_keys)
+            if expected_target is None and book.exact:
+                expected_target = book.naming().target()
             if expected_target is not None and relative != expected_target:
                 raise WorkHeld('Reading target differs from the approved path', reason='conflict_wait')
             relative_path = target_path(relative)

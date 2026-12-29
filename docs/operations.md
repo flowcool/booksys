@@ -305,13 +305,15 @@ or the journal changes between them.
 
 When another family already owns the series folder, the approval adopts that
 family. The adult marking, the `BD_X18` origin check and the content screen do
-not change. Three outcomes write nothing:
+not change. Four outcomes write nothing:
 
 - `series_conflict`: several families, another series or a year-qualified run
   own the folder. Fix the series name in the list.
 - `work_already_published`: the reading library has this work. `existing_paths`
   gives its path.
 - `same_work_in_list`: an earlier row names the same work.
+- `path_differs`: the series was moved, so the reading path is not the listed one.
+  Correct the list. The reading worker makes the same check before it publishes.
 
 An `OUI` row can name a copy that Booksys settled as a duplicate. The approval
 accepts it when reading never publishes the kept copy: no origin of that copy is
@@ -324,6 +326,17 @@ reading scope and only waits, the outcome is `kept_copy_pending`.
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>'
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>' --limit 20 --apply
 ```
+
+Before `--apply`, back up the database and stop the `discovery`, `copies`,
+`metadata` and `evidence` workers. The command reads the reading journal once, so
+a publication during the run could conflict with an exclusion. Start the workers
+again after the report.
+
+Do not return to a release before this command after the first applied row: it
+does not know chapter numbers with a `c` mark, approved one-shots or a replaced
+duplicate link. Correct forward with a new release. Otherwise restore the backup
+before any worker runs. If workers already ran, the restored catalogue does not
+know the files that they published: reconcile the journals first.
 
 The command writes no work item. Discovery schedules the copy. The ordinary
 copies and reading workers publish the CBZ.

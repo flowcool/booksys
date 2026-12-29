@@ -22,8 +22,7 @@ from library.mangaupdates import comicinfo_reference, read_references
 from library.operational_state import CopyOperations
 from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_dir
 from library.publication import Capacity, Publisher, private_tree, publication_lock, rename_atomic, verify
-from library.reader_selection import (
-    identity, keeps_edition, outside_reading_scope, output_pages, work_comparison)
+from library.reader_selection import identity, keeps_edition, output_pages, work_comparison
 from library.reader_inputs import FileIdentity, fingerprint
 from library.transform import build_archive, readback_archive
 from library.webtoons import series_key
@@ -493,7 +492,7 @@ class AdmissionPublisher(AdmissionRecovery):
             if not lead:
                 continue
             # The operator wants an approved copy read when reading never publishes its peer.
-            if operator_names.approved(state['assets'][key]) and outside_reading_scope(self.store.backend(), peer):
+            if operator_names.approved(state['assets'][key]) and operator_names.never_read(self.store, peer):
                 continue
             compared = self.store.result_set('admit', {'assets': [key, peer]})
             if operation['conflict']:

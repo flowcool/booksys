@@ -162,6 +162,16 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
     return hashlib.sha256(raw).hexdigest(), len(rows), selected
 
 
+def never_read(catalog: Catalog, peer: str) -> bool:
+    """Reading has not published this peer and never will."""
+    from library.reading import configured, reservation
+
+    if not outside_reading_scope(catalog.backend(), peer):
+        return False
+    publisher = configured(catalog.directory)
+    return publisher is not None and reservation(publisher.records(), peer) is None
+
+
 def _claimed(catalog: Catalog, asset: str) -> bool:
     from library.operational_state import CopyOperations
 
@@ -270,6 +280,8 @@ def _place(row: dict[str, Any], publications: Publications, listed: dict[str, Re
             book, records, publications.locations, publications.legacy_keys)
     except WorkHeld:
         return Placement('series_conflict')
+    if target != book.naming().target():
+        return Placement('path_differs', path=target)
     return Placement('approved', family, target)
 
 
