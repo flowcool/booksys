@@ -26,7 +26,7 @@ from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_journal import JournalCache, read_journal
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
-from library.work_enrichment import accepted_bedetheque_albums
+from library.work_enrichment import accepted_bedetheque_albums, rejected_album_page
 from library.work_identity import normalized
 
 
@@ -265,12 +265,16 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise WorkHeld('Current metadata does not match the committed admission', reason='identity_unknown')
     if book.naming().kind == 'one-shot':
-        albums = set(accepted_bedetheque_albums(asset['work_result'], use_page=True))
+        work_result = asset['work_result']
+        albums = set(accepted_bedetheque_albums(work_result))
         if albums:
             cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
             for url in albums:
                 page = cache.get(url)
-                if page and page.get('status') == 'ok' and parse_album_special(page.get('body', '')):
+                if not page or page.get('status') != 'ok':
+                    continue
+                body = page.get('body', '')
+                if not rejected_album_page(work_result, url, body) and parse_album_special(body):
                     raise WorkRefused('Special edition is not a reading one-shot')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
     source = admission_path(library, admission['target']) / 'book.cbz'

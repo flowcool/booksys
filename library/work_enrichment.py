@@ -12,13 +12,14 @@ from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreemen
 from library.bdnex import BDneXClient, family_lookup_for
 from library.bdnex_protocol import FamilyLookup
 from library.cover_confirmation import CoverSource, finalize, work_slug
-from library.primitives import LibraryError, now
+from library.primitives import LibraryError, digest, now
 from library.french_metadata import (
     BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_series_url,
     parse_series_family, reference_url,
 )
 from library.french_source import ProviderPage, robots_allowed
 from library.names import METHOD as NAME_METHOD
+from library.postgres import StatementDeadline, StorageUnavailable
 from library.work_identity import (
     IDENTITY_FIELDS, NUMBERED_SERIES_ALIASES, WORK_FIELDS, asset_assertions, evaluate_work, classify_work,
     informative, known_work_value, normalized, present, uses_candidate_concordance,
@@ -104,7 +105,12 @@ class FrenchSource:
     def get(self, url: str, *, prefer_cache: bool = False) -> ProviderPage:
         cached_page = getattr(self.providers, 'cached_page', None)
         if prefer_cache and callable(cached_page):
-            cached = cached_page(url)
+            try:
+                cached = cached_page(url)
+            except (StatementDeadline, StorageUnavailable) as exc:
+                if exc.reason not in ('operation_timeout', 'storage_busy'):
+                    raise
+                return ProviderPage('unavailable', url, reason='Album cache read unavailable')
             if cached['status'] == 'ok':
                 return ProviderPage('ok', url, cached.get('body', ''), cached.get('retrieved_at', ''))
         policy = self.providers.get(BASE + '/robots.txt')
@@ -532,12 +538,10 @@ def series_family_album(asset: dict[str, Any], result: dict[str, Any]) -> str | 
             or 'family' in classification.get('field_conflicts', {})
             or any(present(row.get('family')) for row in rows)):
         return None
-    return next(accepted_bedetheque_albums(result, use_page=True), None)
+    return next(accepted_bedetheque_albums(result), None)
 
 
-def accepted_bedetheque_albums(result: dict[str, Any], *, use_page: bool = False) -> Iterator[str]:
-    rejected = {attempt.get('url') for attempt in result.get('attempts', [])
-                if attempt.get('status') == 'album_identity_mismatch'} if use_page else set()
+def accepted_bedetheque_albums(result: dict[str, Any]) -> Iterator[str]:
     for rows in (result.get('concordant_candidates') or [], result.get('provenance') or []):
         found = False
         for row in rows:
@@ -547,13 +551,16 @@ def accepted_bedetheque_albums(result: dict[str, Any], *, use_page: bool = False
             try:
                 if url and page_id(url, 'album'):
                     found = True
-                    qualified = reference_url(url)
-                    if qualified not in rejected:
-                        yield qualified
+                    yield reference_url(url)
             except (LibraryError, ValueError):
                 continue
         if found:
             return
+
+
+def rejected_album_page(result: dict[str, Any], url: str, body: str) -> bool:
+    return any(attempt.get('url') == url and attempt.get('status') == 'album_identity_mismatch'
+               and attempt.get('page_digest') == digest(body) for attempt in result.get('attempts', []))
 
 
 def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
@@ -563,7 +570,9 @@ def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
         return None
     source = FrenchSource(providers)
     album = (album_pages or {}).get(album_url) or source.get(album_url)
-    if album.status != 'ok' or not (series_url := parse_album_series_url(album.body)):
+    if album.status != 'ok' or rejected_album_page(result, album_url, album.body):
+        return None
+    if not (series_url := parse_album_series_url(album.body)):
         return None
     series = source.get(series_url)
     if series.status != 'ok' or not (family := parse_series_family(series.body)):
@@ -609,7 +618,10 @@ def enrich_accepted_album(asset: dict[str, Any], result: dict[str, Any], provide
                 status = 'album_identity_mismatch'
             else:
                 status = 'parsed'
-    result['attempts'].append({'url': url, 'status': status, 'reason': page.reason})
+    attempt = {'url': url, 'status': status, 'reason': page.reason}
+    if status == 'album_identity_mismatch':
+        attempt['page_digest'] = digest(page.body)
+    result['attempts'].append(attempt)
     result['exact_page_attempts'].append({'edition_ref': selected['edition_ref'], 'status': status})
     if status != 'parsed':
         return ProviderPage(status, url), {}
@@ -673,10 +685,12 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
     if result['status'] == 'identified':
         rows = result['concordant_candidates']
         album: dict[str, Any] = {}
-        events = getattr(providers, 'events', [])
-        event_start = len(events)
         if album_origins is not None and callable(getattr(providers, 'get', None)):
+            events = getattr(providers, 'events', [])
+            event_start = len(events)
             page, album = enrich_accepted_album(asset, result, providers, album_origins)
+            # The album is optional. Family lookup below still participates in recovery.
+            del events[event_start:]
             album_pages = {page.url: page}
             if album:
                 rows = [*rows, album]
@@ -689,9 +703,6 @@ def save_work_result(asset: dict[str, Any], result: dict[str, Any], providers: A
         if not present(album.get('family')):
             if assertion := enrich_series_page(asset, result, providers, album_pages=album_pages):
                 assertions.append(assertion)
-        if album_origins is not None:
-            # Optional metadata failures must not defer an accepted identification.
-            del events[event_start:]
         classification = classify_work(result['work'], assertions)
         result['classification'] = classification
         result['work'].update({k: classification[k] for k in CLASSIFICATION_FIELDS})

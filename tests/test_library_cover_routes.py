@@ -36,12 +36,81 @@ class CoverRouteTests(unittest.TestCase):
                 return []
         return state, row, Public()
 
+    def test_cover_exempt_identity_survives_an_unavailable_album_cache(self):
+        from datetime import datetime, timezone
+
+        from library.metadata import search
+        from library.postgres import CommitUnknown, StatementDeadline, StorageUnavailable
+        from library.primitives import LibraryError
+
+        state, row, providers = self.setup_route()
+        key = 'a' * 64
+        state['assets'][key]['origins'] = ['o']
+        state['origins']['o'] = {'sha256': key, 'path': 'Series T02 Informative Album.cbz'}
+        row['family'] = 'BD'
+        providers.bdnex = SimpleNamespace(match=lambda *a, **kw: {'status': 'ok', 'candidates': [row]})
+        providers.get = Mock(side_effect=AssertionError('A blocked album cache must not trigger a request'))
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
+        at = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        for error in (StorageUnavailable('storage_busy'), StatementDeadline('Cache read timed out')):
+            with self.subTest(error=type(error).__name__):
+                providers.cached_page = Mock(side_effect=error)
+                found, outcome = search(snapshot, key, providers, [], now=at)
+                result = found['assets'][key]['work_result']
+                self.assertEqual(outcome.outcome, 'done')
+                self.assertEqual(result['status'], 'identified')
+                self.assertEqual(result['work']['number'], '2')
+                self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'unavailable'}])
+                providers.get.assert_not_called()
+        for error in (CommitUnknown('commit_unresolved'), LibraryError('Stale acting attempt'),
+                      StorageUnavailable('Storage exhausted', reason='disk_full')):
+            with self.subTest(error=str(error)), self.assertRaisesRegex(type(error), str(error)):
+                providers.cached_page = Mock(side_effect=error)
+                search(snapshot, key, providers, [], now=at)
+
+    def test_cover_exempt_identity_keeps_series_family_recovery(self):
+        from datetime import datetime, timezone
+
+        from library.business_stages import BusinessStages
+        from library.stage_model import METHODS, Obligation, Task
+
+        state, row, providers = self.setup_route()
+        key = 'a' * 64
+        state['assets'][key].update(status='validated', origins=['o'])
+        state['origins']['o'] = {'sha256': key, 'path': 'Series T02 Informative Album.cbz', 'availability': 'validated'}
+        providers.bdnex = SimpleNamespace(match=lambda *a, **kw: {'status': 'ok', 'candidates': [row]})
+        at = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        series_url = 'https://www.bedetheque.com/serie-42-BD-Series.html'
+        original_get = providers.get
+
+        def get(url):
+            if url == series_url:
+                failure = {'status': 'unavailable', 'http_status': 503, 'dependency': 'www.bedetheque.com',
+                           'retrieved_at': at.isoformat()}
+                providers.events.append(failure)
+                return failure
+            response = original_get(url)
+            return {**response, 'body': response['body'].replace('<a>Series', f'<a href="{series_url}">Series')}
+
+        providers.get = get
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state), prepare=lambda s: s)
+        obligation = Obligation('metadata', key, 'first', METHODS['metadata'])
+        task = Task(obligation.key, 'metadata', key, 'first', METHODS['metadata'], None, at.isoformat())
+        step = BusinessStages(snapshot, Path('/unused'), Path('/unused'), providers).execute(task, now=at)
+        asset = step.prepared['assets'][key]
+        self.assertEqual(asset['work_result']['status'], 'identified')
+        self.assertIsNone(asset['work_result']['work']['family'])
+        self.assertEqual(step.outcome, 'retry')
+        self.assertEqual(asset['stage_metadata']['failed_dependencies'], {'www.bedetheque.com': at.timestamp()})
+        self.assertIn('metadata', [item.stage for item in step.successors])
+
     def test_cover_exempt_album_uses_available_metadata_in_the_cbz(self):
         from datetime import datetime, timezone
         from xml.etree import ElementTree
 
         from library.admission import projection, publication_comicinfo
         from library.metadata import search
+        from library.primitives import digest
 
         state, row, _ = self.setup_route()
         key = 'a' * 64
@@ -108,6 +177,8 @@ class CoverRouteTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'identified')
                 self.assertEqual(result['evidence']['cover_confirmation']['result'], 'exempt')
                 self.assertEqual(result['exact_page_attempts'], [{'edition_ref': row['edition_ref'], 'status': page_status}])
+                if page_status == 'album_identity_mismatch':
+                    self.assertEqual(result['attempts'][0]['page_digest'], digest(page))
                 root = ElementTree.fromstring(publication_comicinfo(asset, projection(found, key), key))
                 self.assertEqual([root.findtext(tag) for tag in ('Title', 'Series', 'Number')],
                                  ['Informative Album', 'Series', '2'])

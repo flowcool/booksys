@@ -341,10 +341,12 @@ for metadata. Use a retained successful page first, even after its refresh
 date. On a cache miss, use the normal robots policy, pacing and request budget.
 Check the canonical album ID, series, issue and known title against the accepted
 reference. A standalone page may repeat its title as the series heading.
-Keep the accepted identity. Record a mismatch and ignore the page, including its
-series link and special edition markers. Record a failed read without deferring
-the identification. Keep only the descriptive fields supported across the
-visible edition records and keep the sources of those fields.
+Keep the accepted identity. Record a mismatch with the page digest. Ignore
+the rejected contents, including their series link and special edition markers.
+Check replacement contents when the cache changes. Record a failed album read
+without deferring the identification. Keep recovery for a failed series lookup
+when the family is missing. Keep only the descriptive fields supported across
+the visible edition records and keep the sources of those fields.
 
 Keep a readable fiche and the central machine-readable reference. Write supported
 ComicInfo fields into each CBZ. Retain the original ComicInfo bytes in the asset.
