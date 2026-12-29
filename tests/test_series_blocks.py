@@ -69,6 +69,8 @@ class RuleTests(unittest.TestCase):
                 ('Area@Home.cbz', '', ''), ('Area@Home T03.cbz', '', ''), ('Area@Home ch 3 @BD_X18.cbz', '', ''),
                 ('Area @Home Again.cbz', '', ''), ('file.cbz', 'Area@Home', ''),
                 ('Area[Arc] T03 extra.cbz', '', ''), ('Area [Arc] T03.cbz', '', ''), ('Area (Arc) - 03.cbz', '', ''),
+                ('Area - Intégrale Nord - Intégrale.cbz', '', ''), ('Area - 3 Nord - 3.cbz', '', ''),
+                ('Area - 03. Tome 3.cbz', '', 'rule-1'), ('𝗤𝘂𝗶𝗲𝘁 𝗦𝗮𝗴𝗮 T01.cbz', '', 'rule-2'),
                 ('Area[Arc] ch 3.cbz', '', ''), ('Area T03 [Arc].cbz', '', 'rule-1'),
                 ('Area 51.cbz', '', ''), ('Area_51.cbz', '', ''), ('Areas T03.cbz', '', ''),
                 ('The Area T03.cbz', '', ''), ('Area Zero ch 2.cbz', '', ''), ('file.cbz', 'Not in this area', ''),

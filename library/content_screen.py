@@ -39,7 +39,8 @@ class ScreenedPublication(LibraryError):
 
 
 def folded(text: str) -> str:
-    normalized = unicodedata.normalize("NFKD", text.casefold())
+    # Compatibility forms, such as mathematical letters, become ordinary capitals only here.
+    normalized = unicodedata.normalize("NFKD", text.casefold()).casefold()
     return " ".join(re.sub(r"[\W_]+", " ", "".join(
         char for char in normalized if not unicodedata.combining(char)
     )).split())

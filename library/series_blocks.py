@@ -136,8 +136,12 @@ def _forms(value: str) -> Iterator[str]:
     # A bare final number can belong to the name of another series.
     number = (r"[-–]\s+(?:L['’]\s*)?Int[ée]grale" if parsed.get('integral') else
               rf"(?:\b(?:T|Tome|Vol|Volume)\.?\s*|#\s*|[-–]\s+)0*{re.escape(parsed.get('number', ''))}(?![0-9])")
-    if parsed and (marker := re.search(number, text, re.I)):
-        yield folded(text[:marker.start()])
+    if parsed:
+        # The same marker can also be a part of the name, so it must follow the whole parsed name.
+        name = folded(parsed.get('series') or parsed['title'])
+        prefixes = (folded(text[:marker.start()]) for marker in re.finditer(number, text, re.I))
+        if series := next((prefix for prefix in prefixes if len(prefix) >= len(name)), ''):
+            yield series
 
 
 def _labels(origin: dict[str, Any]) -> Iterator[str]:
