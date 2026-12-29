@@ -98,6 +98,20 @@ class WorkItemsTests(unittest.TestCase):
         assert back is not None and back.item == 'c'                         # its age survived the wait
         self.assertEqual(back.attempts, 1, 'a wait must not consume an attempt')
 
+    def test_a_reopened_reading_hold_runs_after_new_work(self) -> None:
+        work = self.make()
+        work.add('reading', 'held', input_rev='r', method='m', now=T0)
+        claimed = work.claim('reading', 'A', now=T0)
+        assert claimed is not None
+        self.assertTrue(work.block(claimed, 'reading_scan_choice', now=T0,
+                                   error='operator_decision_pending Waiting for a choice'))
+        later = T0 + timedelta(minutes=1)
+        work.add('reading', 'new', input_rev='r', method='m', now=later)
+        # The recheck keeps the age and the error of the hold.
+        work.add('reading', 'held', input_rev='r', method='m', now=later)
+        order = [item.item for item in (work.claim('reading', 'A', now=later) for _ in range(2)) if item is not None]
+        self.assertEqual(order, ['new', 'held'])
+
     def test_two_workers_never_take_one_item(self) -> None:
         work = self.make()
         for index in range(240):

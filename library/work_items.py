@@ -242,6 +242,9 @@ class WorkItems:
             # The catch-up of earlier publications must not delay a new one.
             priority = ("(SELECT created_at FROM copy_operations WHERE namespace='admission' AND id=work_items.input_rev)"
                         " DESC NULLS LAST, ")
+        elif stage == 'reading':
+            # A repeated check of an earlier hold must not delay a new publication.
+            priority = "starts_with(last_error, 'operator_decision_pending'), "
         expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
                     f" OR ({expired})")
