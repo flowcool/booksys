@@ -49,8 +49,10 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
-    recheck = commands.add_parser('recheck-reviews', help='List unconfirmed-work holds without a current review lead')
-    recheck.add_argument('--apply', action='store_true', help='Release the listed holds and let discovery publish them')
+    recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')
+    recheck.add_argument('--scan-pair', nargs=2, metavar=('ASSET', 'PEER'),
+                         help='Check one exact pair for the existing scan-choice rule')
+    recheck.add_argument('--apply', action='store_true', help='Commit the review update and let discovery schedule it')
     for name in ('admit', 'reconcile', 'preflight', 'reader-selection'):
         command = commands.add_parser(name)
         command.add_argument('--reception', type=Path, required=name != 'reader-selection')
@@ -138,8 +140,10 @@ def run(args: argparse.Namespace) -> Any:
 
         return requeue_series(store, args.method, apply_changes=args.apply)
     if args.command == 'recheck-reviews':
-        from library.reader_selection import recheck_reviews
+        from library.reader_selection import recheck_reviews, recheck_scan_pair
 
+        if args.scan_pair:
+            return recheck_scan_pair(store, args.scan_pair, apply_changes=args.apply)
         return recheck_reviews(store, apply_changes=args.apply)
     if args.lab:
         qualification = lab_preflight(args.reception, args.library, args.state)
