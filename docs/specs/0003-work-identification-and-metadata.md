@@ -91,8 +91,9 @@ The running implementation is not evidence that this accepted change is delivere
     Florent, 7 December 2026. Publish an adult periodical when the file proves
     one title and one issue number. A date and an ISSN are optional.
     Require a special-issue marker for L’Immanquable Hors-série.
-    Keep missing or conflicting evidence in review. Keep chapters and extracts
-    private. Publish under `periodicals/` and set `AgeRating` to `Adults Only 18+`.
+    Keep missing or conflicting evidence in review. Apply rule 24 to chapters
+    and extracts. Publish periodicals under `periodicals/` and set
+    `AgeRating` to `Adults Only 18+`.
     If a different asset already uses the issue or the target path, hold the new
     publication. Preserve the existing reading copy.
 13. WEBTOONSVF chapters (operator decision, 25 November 2026). Apply this rule
@@ -242,16 +243,25 @@ The running implementation is not evidence that this accepted change is delivere
     the file. If there is still no candidate, try the stored label hint
     when its input digest matches. Record the query with the candidates.
     Apply the same work and edition checks to every candidate.
-24. Private adult units (Florent, 2026-12-05). Use the private status for
-    chapters, extracts and image compilations from an adult Telegram scope.
-    Record `chapter` or `extract`. Require a clear marker or the page-count
-    proof below.
+24. Adult chapters and private units (Florent, 2026-12-05; updated 2026-12-29).
+    Publish one CBZ per adult chapter when the file establishes the series
+    and a single chapter number. Require the exact source label to name
+    the series before an explicit chapter marker. Require a qualified
+    opening-page series to agree with that name. Hold conflicting series or
+    chapter claims. Use the actual chapter number even if earlier chapters
+    are absent. Do not assemble chapters into volumes. A chapter and an album
+    with the same number are distinct. If a different asset already uses the
+    chapter or target path, hold the new publication and preserve the copy.
+    Use the private status for unqualified chapters, extracts and image
+    compilations from an adult Telegram scope. Record `chapter` or
+    `extract`. Require a clear marker or the page-count proof below.
     Read the marker on a file label or an opening page.
     The page count can prove an extract when it is at most 40% of the count
     of the exact album named by the file. Require at least 40 pages in the
     album for this comparison. Keep uncertain cases in review. Retain the
     private copy. Skip scheduled identification until the file evidence
-    changes. An explicit reference can also reopen the decision.
+    changes. An explicit reference can also reopen the decision. Review a
+    read-only preview before applying the chapter rule to retained private units.
 
 25. Protective text screen (Florent, 7 December 2026). Screen stored text
     for assets from adult sources and for assets with explicit adult metadata.
@@ -439,6 +449,7 @@ continues to use its existing separate scope.
 | --- | --- |
 | BD album volume and title | `bd/Series/Series v03 - Album Title.cbz` |
 | Adult book volume or sole Comics issue | `adult/Series/Series v03.cbz` |
+| Qualified adult chapter | `adult/Series/Series c007.cbz` |
 | Adult standalone book | `adult/_oneshots/Standalone Title.cbz` |
 | Manga volume | `manga/Series/Series v02.cbz` |
 | Independently established volume and chapter | `manga/Series/Series v02 c007 - Chapter Title.cbz` |

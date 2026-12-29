@@ -24,6 +24,76 @@ def snapshot(label, *, pages=22, web=None, adult=True):
 
 
 class PrivateUnitsTests(unittest.TestCase):
+    def test_confirmed_adult_series_and_chapter_publish_without_earlier_chapters(self):
+        from base64 import b64encode
+        from dataclasses import replace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        from library.admission import publication_comicinfo
+        from library.reading import ReadingPublisher, describe_asset
+        from library.readers import sha256
+        from library.work_items import WorkHeld
+
+        state = snapshot('Example Series - Chapitre 7.cbz')
+        asset = state['assets'][KEY]
+        asset['printed'] = {'asset': KEY, 'status': 'ok', 'pages': [
+            {'page': 1, 'fields': {'series': 'Example Series', 'page_role': 'title page', 'confidence': .98}},
+        ]}
+        asset['source_comicinfo_base64'] = b64encode(b'<ComicInfo><Genre>Fantasy</Genre></ComicInfo>').decode()
+        store, providers = Mock(), Mock(spec=Providers)
+        for label, series in (
+                ('Example Series - Chapitre 7.cbz', 'Other Series'),
+                ('Example Series - Chapitre 7.5.cbz', 'Example Series'),
+                ('Example Series - Chapitre 7, 8.cbz', 'Example Series')):
+            with self.subTest(label=label, series=series):
+                conflicting = deepcopy(state)
+                conflicting['origins']['origin']['telegram']['original_name'] = label
+                conflicting['assets'][KEY]['printed']['pages'][0]['fields']['series'] = series
+                store.result_set.return_value = conflicting
+                prepare_enrichment(store, KEY, providers, [])
+                self.assertEqual(projection(conflicting, KEY)['status'], 'holding')
+
+        store.result_set.return_value = state
+        prepare_enrichment(store, KEY, providers, [])
+        self.assertEqual(asset['work_result']['status'], 'series_identified')
+        admission = projection(state, KEY)
+        self.assertEqual(admission['status'], 'classified')
+        book = describe_asset(store, KEY, asset, allow_integrals=False, proofs={})
+        target = 'adult/Example Series/Example Series c007.cbz'
+        self.assertEqual(book.naming().target(), target)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source.cbz'
+            with ZipFile(source, 'w') as archive:
+                archive.writestr('001.png', b'page')
+                archive.writestr('ComicInfo.xml', publication_comicinfo(asset, admission, KEY))
+            original_hash = sha256(source)
+            reading = root / 'reading'
+            reading.mkdir(mode=0o755)
+            publisher = ReadingPublisher(reading, root, check_mount=lambda: None)
+            book = replace(book, source=source, sha256=original_hash)
+            self.assertEqual(publisher.publish(book, target), 'published')
+            with ZipFile(reading / target) as archive:
+                xml = ElementTree.fromstring(archive.read('ComicInfo.xml'))
+                self.assertEqual(xml.findtext('Series'), 'Example Series')
+                self.assertEqual(xml.findtext('Number'), '7')
+                self.assertEqual(xml.findtext('AgeRating'), 'Adults Only 18+')
+                self.assertEqual(xml.findtext('Genre'), 'Fantasy')
+                self.assertEqual(archive.read('001.png'), b'page')
+            self.assertEqual(sha256(source), original_hash)
+            self.assertEqual(publisher.publish(book, target), 'already_published')
+            album_asset = {'work_result': {'status': 'identified', 'work': {
+                'family': 'BD_X18', 'series': 'Example Series', 'number': '7'}}}
+            album = describe_asset(store, 'c' * 64, album_asset, allow_integrals=False, proofs={})
+            album = replace(album, source=source, sha256=original_hash)
+            self.assertEqual(publisher.publish(album, 'adult/Example Series/Example Series v07.cbz'), 'published')
+            with self.assertRaises(WorkHeld):
+                publisher.publish(replace(book, asset='b' * 64), target)
+
     def test_later_exact_album_reopens_a_private_chapter(self):
         album = 'https://www.bedetheque.com/BD-Example-9.html'
         state = snapshot('A story - Chapitre 3.cbz', pages=48, web=album)

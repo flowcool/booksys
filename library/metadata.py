@@ -498,7 +498,9 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
     _prepare_album(state, asset_id, providers, references, cover_source=source)
     content_screen.check_catalogue(asset, origins, ())
     result = asset['work_result']
-    if result['status'] in ('private', 'periodical') or result.get('reason_code') == 'periodical_issue_uncertain':
+    from library.private_units import CHAPTER_ACCEPTED
+    if result['status'] in ('private', 'periodical') or result.get('reason_code') in (
+            'periodical_issue_uncertain', CHAPTER_ACCEPTED):
         return state
     if not references and previous.get('status') == 'identified' and asset['work_result'] is previous:
         from library.work_enrichment import refresh_series_metadata
@@ -564,16 +566,21 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     from library.asset_evidence import bind_evidence
     from library.periodicals import adult_periodical_result, periodical_result
     from library.printed_model import single_printed_isbn
-    from library.private_units import STATUS as PRIVATE, bound_album, file_evidence_digest, private_result
+    from library.private_units import (CHAPTER_ACCEPTED, STATUS as PRIVATE, bound_album, chapter_result,
+                                       file_evidence_digest, private_result)
     from library.reading_adult import adult_origin
     evidence = bind_evidence(state, asset_id)
     periodical = periodical_result(evidence)
     previous = asset.get('work_result', {})
     adult = adult_origin({oid: state['origins'][oid] for oid in asset.get('origins', [])})
-    if adult and previous.get('status') != 'series_identified':
+    if adult and (previous.get('status') != 'series_identified' or previous.get('reason_code') == CHAPTER_ACCEPTED):
         exclusive = None
         if not references:
             album = bound_album(asset, evidence, lambda url: providers.cached_page(url))
+            chapter = chapter_result(asset, evidence, album)
+            if chapter is not None:
+                asset['work_result'] = chapter
+                return state
             prior_evidence = previous.get('private_evidence', {})
             if (previous.get('status') == PRIVATE and prior_evidence.get('file_input')
                     == file_evidence_digest(asset, evidence) and prior_evidence.get('album', {}) == album):

@@ -48,6 +48,8 @@ When Booksys has enough evidence to publish a reading CBZ, use the
 [reading naming rules](0003-work-identification-and-metadata.md#reading-names).
 Give adult works a separate Komga root at `reading/adult/`. Use the BD layout
 for numbered books and keep standalone books under `adult/_oneshots/`.
+Publish each qualified adult chapter under `adult/<series>/`, using its real
+chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
