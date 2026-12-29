@@ -212,6 +212,90 @@ class IdentificationLimitTests(unittest.TestCase):
         state = prepare_enrichment(self.catalog, key, self.runtime.business.providers, [('openlibrary', 'OL1M')])
         self.assertEqual((self.searches, manual_reason(state['assets'][key])), ([key], ''))
 
+    def command(self, key, *sources):
+        import io
+        from contextlib import redirect_stdout
+        from library.cli import main
+
+        arguments = ['cli', '--state', str(self.catalog.directory), 'enrich', '--asset', key]
+        with (patch('sys.argv', arguments + [part for source in sources for part in ('--source', source)]),
+              patch('library.cli.Providers', return_value=self.runtime.business.providers),
+              redirect_stdout(io.StringIO()) as printed):
+            self.assertEqual(main(), 0)
+        return json.loads(printed.getvalue())['status']
+
+    def test_the_command_and_the_worker_share_one_count(self):
+        state = empty()
+        key = add(state, 1)
+        self.start(state)
+        self.assertEqual(self.command(key), 'enriched')
+        self.assertEqual(self.record(key)['identification_failures']['count'], 1)
+        self.assertEqual(self.search(), 'done')
+        self.assertEqual(self.record(key)['identification_failures']['count'], 2)
+        self.events = [{'status': 'unavailable', 'http_status': 503, 'dependency': 'example.org'}]
+        self.command(key)
+        self.events = []
+        self.command(key, 'openlibrary:OL1M')
+        self.assertEqual(self.record(key)['identification_failures']['count'], 2)
+        self.assertEqual(self.command(key), 'manual')
+        self.assertEqual(self.record(key)['identification_failures']['count'], 3)
+        searches = len(self.searches)
+        self.assertEqual(self.command(key), 'manual')
+        self.assertEqual((len(self.searches), self.record(key)['identification_failures']['count']), (searches, 3))
+
+    def test_concurrent_saves_count_each_saved_search_once(self):
+        from booksys_core.errors import ResultInputsChanged
+        from library.metadata import search
+
+        state = empty()
+        key = add(state, 1)
+        self.start(state)
+        stamp = datetime.now(timezone.utc)
+        first, second = (search(self.catalog, key, self.runtime.business.providers, [], now=stamp)[0] for _ in range(2))
+        self.catalog.save(first, expected=first['revision'])
+        with self.assertRaises(ResultInputsChanged):
+            self.catalog.save(second, expected=second['revision'])
+        self.assertEqual(self.record(key)['identification_failures']['count'], 1)
+
+    def test_a_lost_claim_saves_nothing_and_its_retry_counts_once(self):
+        state = empty()
+        key = add(state, 1)
+        self.start(state)
+        self.discover()
+
+        def update(change):
+            with self.catalog.backend()._database.connection(write=True) as db:
+                db.execute("UPDATE work_items SET " + change + " WHERE stage='metadata' AND item=%s", (key,))
+
+        def lose(state, asset, providers, references, **options):
+            state['assets'][asset]['work_result'] = {'status': 'review', 'work': {}}
+            update("claimed_by='another worker'")
+
+        actor = self.runtime.actor('metadata')
+        with patch('library.metadata._prepare_album', side_effect=lose):
+            self.assertNotEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
+        self.assertNotIn('identification_failures', self.record(key))
+        update("state='ready',claimed_by=NULL,claimed_at=NULL,next_at=now(),ready_at=now()")
+        self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
+        self.assertEqual(self.record(key)['identification_failures']['count'], 1)
+
+    def test_tasks_queued_before_the_limit_end_once(self):
+        state = empty()
+        key = add(state, 1, work_result={'status': 'review', 'work': {}},
+                  identification_failures={'count': 2, 'at': '2026-12-01T00:00:00+00:00'})
+        self.start(state)
+        self.assertEqual(self.search(), 'done')
+        self.assertEqual(manual_reason(self.record(key)), REASON)
+        for stage in ('metadata', 'evidence'):
+            self.work.add(stage, key, input_rev='queued-earlier', method=stage + '-step-v1')
+            actor = self.runtime.actor(stage)
+            with patch('library.evidence_stage.read_asset', side_effect=AssertionError('reading')):
+                self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
+                for _ in range(2):
+                    self.discover()
+                    self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'idle')
+        self.assertEqual(self.searches, [key])
+
     def test_an_approved_name_ends_the_manual_state(self):
         from library.operator_names import approve_names
 

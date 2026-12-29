@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit, urljoin
@@ -21,6 +22,7 @@ from booksys_core.network_admission import RollingBudget
 from library.cover_transport import fetch_binary
 
 if TYPE_CHECKING:
+    from library.identification_limit import Search
     from library.bdnex import BDneXClient
     from library.cover_confirmation import CoverSource
     from library.reader_inputs import FileIdentity
@@ -737,9 +739,27 @@ def _prepare_album(state: dict[str, Any], asset_id: str, providers: Providers,
     return state
 
 
+def search(store: Catalog, asset_id: str, providers: Providers, references: list[tuple[str, str]], *,
+           now: datetime, reception: Path | None = None) -> tuple[dict[str, Any], Search]:
+    """Search one file and count the search. The worker and the operator command both use this path."""
+    from library import content_screen
+    from library.identification_limit import Search, assess, manual_reason, record_search
+
+    start = len(providers.events)
+    state = prepare_enrichment(store, asset_id, providers, references, reception=reception)
+    asset = state['assets'][asset_id]
+    if content_screen.excluded(asset) or (not references and isinstance(state, WorkingState)
+                                          and manual_reason(state.original['assets'][asset_id])):
+        return state, Search()  # Nothing was searched.
+    result = assess(asset, providers.events[start:])
+    if result.outcome == 'done' and not references:  # A reference is an operator action.
+        record_search(asset, result.events, now)
+    return state, result
+
+
 def enrich(store: Catalog, asset_id: str, providers: Providers,
            references: list[tuple[str, str]]) -> dict[str, Any]:
-    state = prepare_enrichment(store, asset_id, providers, references)
+    state, _ = search(store, asset_id, providers, references, now=datetime.now(timezone.utc))
     store.save(state, expected=state['revision'])
     from library.content_screen import excluded
 
