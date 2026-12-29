@@ -62,6 +62,19 @@ class CoverRouteTests(unittest.TestCase):
                 self.assertEqual(result['work']['number'], '2')
                 self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'unavailable'}])
                 providers.get.assert_not_called()
+            with self.subTest(error=type(error).__name__, after_cache_miss=True):
+                providers.cached_page = Mock(return_value={'status': 'no_match'})
+                with patch.object(providers, 'get', side_effect=error):
+                    found, outcome = search(snapshot, key, providers, [], now=at)
+                result = found['assets'][key]['work_result']
+                self.assertEqual(outcome.outcome, 'done')
+                self.assertEqual(result['status'], 'identified')
+                self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'unavailable'}])
+        providers.cached_page = Mock(return_value={'status': 'no_match'})
+        with patch.object(providers, 'get', side_effect=LibraryError('processing_lock_busy')):
+            found, outcome = search(snapshot, key, providers, [], now=at)
+        self.assertEqual(outcome.outcome, 'done')
+        self.assertEqual(found['assets'][key]['work_result']['status'], 'identified')
         for error in (CommitUnknown('commit_unresolved'), LibraryError('Stale acting attempt'),
                       StorageUnavailable('Storage exhausted', reason='disk_full')):
             with self.subTest(error=str(error)), self.assertRaisesRegex(type(error), str(error)):

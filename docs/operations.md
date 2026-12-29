@@ -213,11 +213,12 @@ metadata. Keep the originals, receipts, and evidence fields.
 New concordant BDneX matches that pass the cover exemption can add descriptions,
 dates, publishers, credits and genres from their Bedetheque album page. A stored
 successful page costs no album request. On a cache miss, the worker uses the
-existing Bedetheque request budget. If the optional cache read times out or
-meets contention, skip the album request. Record the failure and keep the
-accepted identity. A failed series lookup for a missing family still retries.
-Record a contradictory page with a digest of its contents. Check the current
-cached page again when its contents change.
+existing Bedetheque request budget. If the optional album read times out or
+meets database or network lock contention, record the failure and keep the accepted identity.
+If the initial cache read fails, make no album request. A failed series lookup
+for a missing family still retries. Record a contradictory page with a digest
+of its contents. Verify the album identity again before using replacement
+contents at that URL.
 
 Check the accepted record and `ComicInfo.xml` in a newly published CBZ. An empty
 accepted genre keeps the source `Genre`. Booksys does not schedule a backfill for

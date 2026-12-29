@@ -14,7 +14,7 @@ from library.bdnex_protocol import FamilyLookup
 from library.cover_confirmation import CoverSource, finalize, work_slug
 from library.primitives import LibraryError, digest, now
 from library.french_metadata import (
-    BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_series_url,
+    BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_page, parse_album_series_url,
     parse_series_family, reference_url,
 )
 from library.french_source import ProviderPage, robots_allowed
@@ -105,12 +105,7 @@ class FrenchSource:
     def get(self, url: str, *, prefer_cache: bool = False) -> ProviderPage:
         cached_page = getattr(self.providers, 'cached_page', None)
         if prefer_cache and callable(cached_page):
-            try:
-                cached = cached_page(url)
-            except (StatementDeadline, StorageUnavailable) as exc:
-                if exc.reason not in ('operation_timeout', 'storage_busy'):
-                    raise
-                return ProviderPage('unavailable', url, reason='Album cache read unavailable')
+            cached = cached_page(url)
             if cached['status'] == 'ok':
                 return ProviderPage('ok', url, cached.get('body', ''), cached.get('retrieved_at', ''))
         policy = self.providers.get(BASE + '/robots.txt')
@@ -558,9 +553,32 @@ def accepted_bedetheque_albums(result: dict[str, Any]) -> Iterator[str]:
             return
 
 
+def album_matches(selected: dict[str, Any], canonical: dict[str, Any]) -> bool:
+    series, number = (normalized(selected.get(field) or '', field) for field in ('series', 'number'))
+    page_series = normalized(canonical.get('series') or '', 'series')
+    title = reference_title(selected)
+    standalone_heading = not (series or number) and page_series == title
+    return (canonical['provenance'].get('canonical_album_ref') == selected['edition_ref']
+            and (page_series == series or standalone_heading)
+            and normalized(canonical.get('number') or '', 'number') == number
+            and (not informative(selected.get('title')) or reference_title(canonical) == title)
+            and (not present(selected.get('integral')) or not present(canonical.get('integral'))
+                 or selected['integral'] == canonical['integral']))
+
+
 def rejected_album_page(result: dict[str, Any], url: str, body: str) -> bool:
-    return any(attempt.get('url') == url and attempt.get('status') == 'album_identity_mismatch'
-               and attempt.get('page_digest') == digest(body) for attempt in result.get('attempts', []))
+    attempts = [attempt for attempt in result.get('attempts', [])
+                if attempt.get('url') == url and attempt.get('status') == 'album_identity_mismatch']
+    if not attempts:
+        return False
+    if any(attempt.get('page_digest') == digest(body) for attempt in attempts):
+        return True
+    selected = result['concordant_candidates'][0]
+    try:
+        canonical = parse_album_page(body, url, '').to_match_candidate()
+    except LibraryError:
+        return True
+    return not album_matches(selected, canonical)
 
 
 def enrich_series_page(asset: dict[str, Any], result: dict[str, Any],
@@ -595,7 +613,14 @@ def enrich_accepted_album(asset: dict[str, Any], result: dict[str, Any], provide
     """Use an exact album for metadata after the identity and cover checks."""
     selected = result['concordant_candidates'][0]
     url = reference_url(selected['url'])
-    page = FrenchSource(providers).get(url, prefer_cache=True)
+    try:
+        page = FrenchSource(providers).get(url, prefer_cache=True)
+    except LibraryError as exc:
+        storage_busy = (isinstance(exc, (StatementDeadline, StorageUnavailable))
+                        and exc.reason in ('operation_timeout', 'storage_busy'))
+        if not storage_busy and str(exc) != 'processing_lock_busy':
+            raise
+        page = ProviderPage('unavailable', url, reason='Album read unavailable')
     status = page.status
     editions: list[dict[str, Any]] = []
     if status == 'ok':
@@ -604,20 +629,7 @@ def enrich_accepted_album(asset: dict[str, Any], result: dict[str, Any], provide
         except LibraryError:
             status = 'unexpected_response'
         else:
-            canonical = editions[0]
-            series, number = (normalized(selected.get(field) or '', field) for field in ('series', 'number'))
-            page_series = normalized(canonical.get('series') or '', 'series')
-            title = reference_title(selected)
-            standalone_heading = not (series or number) and page_series == title
-            if (canonical['provenance'].get('canonical_album_ref') != selected['edition_ref']
-                    or (page_series != series and not standalone_heading)
-                    or normalized(canonical.get('number') or '', 'number') != number
-                    or (informative(selected.get('title')) and reference_title(canonical) != title)
-                    or (present(selected.get('integral')) and present(canonical.get('integral'))
-                        and selected['integral'] != canonical['integral'])):
-                status = 'album_identity_mismatch'
-            else:
-                status = 'parsed'
+            status = 'parsed' if album_matches(selected, editions[0]) else 'album_identity_mismatch'
     attempt = {'url': url, 'status': status, 'reason': page.reason}
     if status == 'album_identity_mismatch':
         attempt['page_digest'] = digest(page.body)
