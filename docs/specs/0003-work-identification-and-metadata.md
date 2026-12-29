@@ -504,6 +504,35 @@ accepted family, series and number for each classified asset. When records
 lack separate volume, chapter, run-year or standalone proof, use only the
 qualified historical fields.
 
+### Operator-approved names (BD_X18 only)
+
+This is an operator exception to catalogue proof. It applies only to assets
+with a validated origin in the `BD_X18` Telegram scope. No other source can
+use it. The operator reviews a list and marks each approved file name.
+
+- The work result is `identified` with reason `operator_name` and method
+  `operator-name-v1`. It has no candidates and claims no catalogue proof. It
+  keeps the digest of the approved list and the operator label.
+- The name is a volume, a chapter, both, or a titled one-shot. A chapter needs
+  no earlier chapter and can have a decimal number and a title. The stored work
+  number of a chapter carries a `c` mark, so it never equals a volume number.
+  ComicInfo gets no `Number` for a chapter.
+- The content screen keeps priority. Integrity, duplicate and publication
+  rules do not change.
+- The work family is `BD_X18`, unless one other comic family already owns the
+  same series folder. The work then adopts that family and stays adult. A
+  doubtful owner, a published work or a work listed twice is not recorded.
+- An approved copy can replace a duplicate link to a kept copy that reading
+  never publishes. Two copies in the reading scope still follow the duplicate
+  rules.
+- Automatic identification does not replace an approval. A malformed or
+  contradicted approval is held at publication.
+- The same list can confirm a duplicate (`DOUBLON`). The asset is excluded
+  with reason `operator_duplicate` only when the copy to keep has a confirmed
+  reading publication. A published asset and a kept copy are never excluded.
+  No row and no file is deleted, so the same bytes are not taken in again.
+  The content screen reason has priority and is never replaced.
+
 ## References
 
 - [Decision](../adr/0003-work-identification-before-edition.md)

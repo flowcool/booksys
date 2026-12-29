@@ -10,7 +10,7 @@ from typing import Any
 from booksys_core.diagnostics import emit, exception_details
 from booksys_core.errors import ResultInputsChanged
 from library.catalog import Catalog
-from library import content_screen
+from library import content_screen, operator_names
 from library.decode import run
 from library.file_evidence import (VisionReader, configured_key, configured_model, configured_provider,
                                   has_barcode_isbn, image_digest, printed_evidence, vision_payload)
@@ -52,7 +52,7 @@ def accepted_identity(asset: dict[str, Any]) -> bool:
 
 
 def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligation | None:
-    if content_screen.excluded(asset):
+    if content_screen.excluded(asset) or operator_names.duplicate(asset):
         return None
     if 'evidence' not in work_stages() or asset.get('format') not in ('cbz', 'cbr', 'pdf') or not asset.get('pages'):
         return None

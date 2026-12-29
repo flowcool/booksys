@@ -459,9 +459,11 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
 
 def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, providers: Providers,
                   references: list[tuple[str, str]], *, reception: Path | None) -> dict[str, Any]:
-    from library import content_screen
+    from library import content_screen, operator_names
 
     asset = state['assets'][asset_id]
+    if operator_names.approved(asset):
+        return state
     origins = content_screen.linked_origins(state, asset_id)
     previous = asset.get('work_result', {})
     from library.asset_evidence import bind_evidence

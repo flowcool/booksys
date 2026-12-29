@@ -287,6 +287,73 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
+## Operator-approved BD_X18 names and duplicates
+
+See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
+and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
+`chapitre`, `titre` and `asset`. Extra columns are ignored. Only `decision`
+`OUI` and `DOUBLON` rows apply. `nom_final` is the reading path, such as
+`adult/Series/Series c007.cbz`. A one-shot has a title and no series.
+
+The command previews by default. It refuses the whole list on a repeated asset
+or final path, or on a `nom_final` that differs from the other fields. It needs
+the reading root and its NFS variables, as for the reading worker. It reports
+each skipped asset with a reason. `--limit N` stops after N approvals,
+so a later run continues with the remaining rows. A repeated run changes
+nothing. A preview and an apply report the same outcomes, unless the catalogue
+or the journal changes between them.
+
+When another family already owns the series folder, the approval adopts that
+family. The adult marking, the `BD_X18` origin check and the content screen do
+not change. Four outcomes write nothing:
+
+- `series_conflict`: several families, another series or a year-qualified run
+  own the folder. Fix the series name in the list.
+- `work_already_published`: the reading library has this work. `existing_paths`
+  gives its path.
+- `same_work_in_list`: an earlier row names the same work.
+- `path_differs`: the series was moved, so the reading path is not the listed one.
+  Correct the list. The reading worker makes the same check before it publishes.
+
+An `OUI` row can name a copy that Booksys settled as a duplicate. The approval
+accepts it when reading never publishes the kept copy: no origin of that copy is
+in the reading scope, and it has no reading reservation. The approval records the
+replaced link in `operator_name.replaced_selection`, and the copies stage does
+not set it again. The kept copy does not change. When the kept copy is in the
+reading scope and only waits, the outcome is `kept_copy_pending`.
+
+```bash
+python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>'
+python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>' --limit 20 --apply
+```
+
+Before `--apply`, back up the database and stop the `discovery`, `copies`,
+`metadata` and `evidence` workers. The command reads the reading journal once, so
+a publication during the run could conflict with an exclusion. Start the workers
+again after the report.
+
+Do not return to a release before this command after the first applied row: it
+does not know chapter numbers with a `c` mark, approved one-shots or a replaced
+duplicate link. Correct forward with a new release. Otherwise restore the backup
+before any worker runs. If workers already ran, the restored catalogue does not
+know the files that they published: reconcile the journals first.
+
+The command writes no work item. Discovery schedules the copy. The ordinary
+copies and reading workers publish the CBZ.
+
+A `DOUBLON` row names the copy to keep in the optional `double_de` column: its
+asset SHA-256 or its reading path. Leave it empty only when the asset already
+records `reader_selection.duplicate_of`. The
+kept copy must have a confirmed reading publication, otherwise the report says
+`kept_copy_not_published` and a later run applies the row. The excluded asset
+gets no new evidence, metadata, copy or reading work. Its row and files stay.
+
+To reverse one exclusion, remove its row from the list, then run:
+
+```bash
+python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
+```
+
 ## Library funnel
 
 `ops/library_funnel.py` prints the canonical read-only funnel: origins per
