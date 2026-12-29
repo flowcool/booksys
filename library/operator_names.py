@@ -7,7 +7,7 @@ import hashlib
 import io
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import unicodedata
 
 from booksys_core.errors import ResultInputsChanged
@@ -15,13 +15,18 @@ from library import content_screen
 from library.catalog import Catalog
 from library.primitives import LibraryError
 from library.reading_adult import adult_origin
-from library.reading_names import ReadingName, path_key
+from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
 from library.work_identity import normalized
 from library.work_items import WorkHeld
+
+if TYPE_CHECKING:
+    from library.reading import Candidate, ReadingPublisher, Record
 
 REASON = 'operator_name'
 METHOD = 'operator-name-v1'
 SCOPE = 'BD_X18'
+# The family only owns the series key. Scope, adult marking and screen do not depend on it.
+FAMILIES = tuple(family for family in FAMILY_ROOTS if family != 'Periodical')
 DUPLICATE_REASON = 'operator_duplicate'
 COLUMNS = frozenset(('decision', 'nom_final', 'auteur', 'serie', 'tome', 'chapitre', 'titre', 'asset'))
 IDENTIFIED = ('identified', 'series_identified', 'periodical', 'webtoon')
@@ -42,9 +47,9 @@ def duplicate(asset: dict[str, Any]) -> bool:
 
 def name_of(proof: dict[str, Any]) -> ReadingName:
     if proof['kind'] == 'one-shot':
-        name = ReadingName(SCOPE, proof['series'], proof['title'], kind='one-shot', adult=True)
+        name = ReadingName(proof['family'], proof['series'], proof['title'], kind='one-shot', adult=True)
     else:
-        name = ReadingName(SCOPE, proof['series'], proof['title'], volume=proof['volume'],
+        name = ReadingName(proof['family'], proof['series'], proof['title'], volume=proof['volume'],
                            chapter=proof['chapter'], adult=True)
     name.target()
     return name
@@ -61,7 +66,7 @@ def work_fields(proof: dict[str, Any]) -> dict[str, str]:
     title = proof['title']
     if proof['series'] and normalized(title, 'title') == normalized(proof['series'], 'series'):
         title = ''
-    fields = {'family': SCOPE, 'series': proof['series'], 'number': number, 'title': title}
+    fields = {'family': proof['family'], 'series': proof['series'], 'number': number, 'title': title}
     return {key: value for key, value in fields.items() if value}
 
 
@@ -77,7 +82,8 @@ def reading_name(result: dict[str, Any], fields: dict[str, Any],
     if (result.get('status') != 'identified' or result.get('identification_method') != METHOD
             or not isinstance(proof, dict) or proof.get('method') != METHOD
             or not all(isinstance(proof.get(key), str) for key in ('series', 'title', 'volume', 'chapter'))
-            or proof.get('kind') != _kind(proof['volume'], proof['chapter'])):
+            or proof.get('kind') != _kind(proof['volume'], proof['chapter'])
+            or proof.get('family') not in FAMILIES):
         raise held
     approval = proof.get('approval')
     if (not isinstance(approval, dict) or not HASH.fullmatch(str(approval.get('list_sha256', '')))
@@ -138,7 +144,7 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
         try:
             volume, chapter = row['tome'], row['chapitre']
             proof = {'method': METHOD, 'kind': _kind(volume, chapter), 'series': row['serie'],
-                     'title': row['titre'], 'volume': volume, 'chapter': chapter}
+                     'title': row['titre'], 'volume': volume, 'chapter': chapter, 'family': SCOPE}
             name_of(proof)  # Refuse a number that is not a reading number before normalization.
             for field in ('volume', 'chapter'):
                 if proof[field]:
@@ -169,10 +175,13 @@ def _claimed(catalog: Catalog, asset: str) -> bool:
 @dataclass(frozen=True)
 class Publications:
     """One read of the reading journal."""
-    configured: bool = False
-    reserved: frozenset[str] = frozenset()  # Every receipt, pending or not.
-    confirmed: frozenset[str] = frozenset()  # Confirmed receipts with their file present.
-    targets: dict[str, str] = field(default_factory=dict)  # Reading path key to confirmed asset.
+    publisher: ReadingPublisher
+    records: dict[str, Record]
+    locations: dict[str, tuple[str, str]]
+    legacy_keys: dict[str, str]
+    reserved: frozenset[str]  # Every receipt, pending or not.
+    confirmed: frozenset[str]  # Confirmed receipts with their file present.
+    targets: dict[str, str]  # Reading path key to confirmed asset.
 
 
 def _publications(catalog: Catalog) -> Publications:
@@ -180,7 +189,7 @@ def _publications(catalog: Catalog) -> Publications:
 
     publisher = configured(catalog.directory)
     if publisher is None:
-        return Publications()
+        raise LibraryError('Approval requires the reading root and its journal')
     publisher.guard()
     records = publisher.records()
     locations = publisher.locations(records)
@@ -192,8 +201,94 @@ def _publications(catalog: Catalog) -> Publications:
             confirmed.add(record['asset'])
             for target in (record['target'], current):
                 targets[path_key(target)] = record['asset']
-    return Publications(True, frozenset(record['asset'] for record in records.values()),
+    return Publications(publisher, records, locations, publisher.legacy_keys(records),
+                        frozenset(record['asset'] for record in records.values()),
                         frozenset(confirmed), targets)
+
+
+def _book(asset: str, proof: dict[str, Any]) -> Candidate:
+    from library.reading import Candidate
+
+    name = name_of(proof)
+    return Candidate(asset, '', Path(), name.family, name.series, work_fields(proof).get('number', ''),
+                     name.title, name=name)
+
+
+def _owned_family(book: Candidate, publications: Publications,
+                  records: dict[str, Record]) -> str | None:
+    """Adopt the one family that owns the series folder. Never guess."""
+    from library.reading import series_key, target_path
+
+    target = target_path(book.naming().target())
+    if book.naming().kind == 'one-shot':
+        return book.family
+    owners = []
+    for key, record in records.items():
+        current, alias = publications.locations.get(key, (record['target'], ''))
+        if path_key(str(target_path(current).parent)) == path_key(str(target.parent)):
+            owners.append(alias or key)
+    if not owners:
+        return book.family
+    families = [family for family in FAMILIES
+                if all(owner.startswith(series_key(family, book.series) + ':') for owner in owners)]
+    return families[0] if len(families) == 1 else None
+
+
+@dataclass
+class Placement:
+    outcome: str
+    family: str = SCOPE
+    path: str = ''  # The existing copy of the same work.
+
+
+def _place(row: dict[str, Any], publications: Publications, listed: dict[str, Record]) -> Placement:
+    """Predict where the reading worker would put this work, among receipts and earlier rows."""
+    from library.reading import named_reservation, reservation
+
+    records = {**listed, **publications.records}
+    book = _book(row['asset'], row['proof'])
+    family = _owned_family(book, publications, records)
+    if family is None:
+        return Placement('series_conflict')
+    # A one-shot has no series folder to adopt, so compare the title in every family.
+    families = FAMILIES if book.naming().kind == 'one-shot' else (family,)
+    for variant in (_book(row['asset'], {**row['proof'], 'family': value}) for value in families):
+        try:
+            prior = named_reservation(records, variant, publications.locations, publications.legacy_keys)
+        except WorkHeld:
+            prior = reservation(records, variant.asset, variant.issue_key)
+        if prior is not None:
+            if any(prior is record for record in listed.values()):
+                return Placement('same_work_in_list', path=prior['target'])
+            path = next((current for key, (current, _) in publications.locations.items()
+                         if records[key] == prior), prior['target'])
+            return Placement('work_already_published', path=path)
+    book = _book(row['asset'], {**row['proof'], 'family': family})
+    try:
+        target = publications.publisher.choose_target(
+            book, records, publications.locations, publications.legacy_keys)
+    except WorkHeld:
+        return Placement('series_conflict')
+    return Placement('approved', family, target)
+
+
+def _list_record(listed: dict[str, Record], asset: str, proof: dict[str, Any], target: str) -> None:
+    """Reserve the work of an approved row against the later rows of the list."""
+    listed[_book(asset, proof).issue_key] = {
+        'asset': asset, 'sha256': '', 'target': target, 'previous': '', 'pending': False}
+
+
+def _listed_before(catalog: Catalog, rows: list[dict[str, Any]]) -> dict[str, Record]:
+    """Rows approved by an earlier run keep their work, in any list order."""
+    listed: dict[str, Record] = {}
+    for row in rows:
+        if 'proof' not in row or not HASH.fullmatch(row['asset']):
+            continue
+        asset = catalog.backend().get('assets', row['asset'], media=False)
+        if asset and approved(asset):
+            proof = asset['work_result']['operator_name']
+            _list_record(listed, row['asset'], proof, name_of(proof).target())
+    return listed
 
 
 def _kept_asset(catalog: Catalog, row: dict[str, Any], publications: Publications) -> str | None:
@@ -263,8 +358,8 @@ def restore_duplicate(catalog: Catalog, key: str, *, apply_changes: bool) -> dic
     return {'applied': apply_changes, 'asset': key, 'outcome': outcome}
 
 
-def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str],
-             published: frozenset[str], *, apply_changes: bool) -> str:
+def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], publications: Publications,
+             listed: dict[str, Record], paths: dict[str, str], *, apply_changes: bool) -> str:
     key = row['asset']
     if not HASH.fullmatch(key) or catalog.backend().get('assets', key, media=False) is None:
         return 'unknown_asset'
@@ -276,7 +371,7 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str],
         return 'already_approved'
     if (asset.get('work_result') or {}).get('status') in IDENTIFIED:
         return 'already_identified'
-    if key in published or (asset.get('admission') or {}).get('status', 'holding') != 'holding':
+    if key in publications.reserved or (asset.get('admission') or {}).get('status', 'holding') != 'holding':
         return 'already_published'
     from library.admission import eligible_asset
     from library.webtoons import webtoon_origins
@@ -290,7 +385,12 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str],
         return 'not_bd_x18'
     if _claimed(catalog, key):
         return 'in_progress'
-    proof = {**row['proof'], 'approval': approval}
+    placement = _place(row, publications, listed)
+    if placement.outcome != 'approved':
+        if placement.path:
+            paths[key] = placement.path
+        return placement.outcome
+    proof = {**row['proof'], 'family': placement.family, 'approval': approval}
     work = work_fields(proof)
     if row['author']:
         work['author'] = row['author']
@@ -300,7 +400,10 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str],
                             'operator_name': proof}
     if content_screen.blocked(state, key):
         return 'content_screen'
-    return _save(catalog, state, 'approved', apply_changes=apply_changes)
+    outcome = _save(catalog, state, 'approved', apply_changes=apply_changes)
+    if outcome == 'approved':
+        _list_record(listed, key, proof, placement.path)
+    return outcome
 
 
 def approve_names(catalog: Catalog, path: Path, label: str, *, limit: int | None = None,
@@ -315,10 +418,10 @@ def approve_names(catalog: Catalog, path: Path, label: str, *, limit: int | None
     approval = {'list_sha256': checksum, 'label': label}
     publications = _publications(catalog)
     duplicates = [row for row in rows if 'kept' in row]
-    if duplicates and not publications.configured:
-        raise LibraryError('DOUBLON rows require the reading root and its journal')
     kept = {row['asset']: _kept_asset(catalog, row, publications) for row in duplicates}
     keepers = {value for value in kept.values() if value}
+    listed = _listed_before(catalog, rows)
+    paths: dict[str, str] = {}
     outcomes: dict[str, list[str]] = {}
     for row in rows:
         if limit is not None and len(outcomes.get('approved', ())) + len(outcomes.get('excluded', ())) >= limit:
@@ -327,9 +430,9 @@ def approve_names(catalog: Catalog, path: Path, label: str, *, limit: int | None
             outcome = _exclude(catalog, row, approval, publications, kept[row['asset']], keepers,
                                apply_changes=apply_changes)
         else:
-            outcome = _approve(catalog, row, approval, publications.reserved, apply_changes=apply_changes)
+            outcome = _approve(catalog, row, approval, publications, listed, paths, apply_changes=apply_changes)
         outcomes.setdefault(outcome, []).append(row['asset'])
     return {'applied': apply_changes, 'list_sha256': checksum, 'label': label,
             'rows': total, 'selected': len(rows),
             'counts': {outcome: len(assets) for outcome, assets in outcomes.items()},
-            'assets': outcomes}
+            'assets': outcomes, 'existing_paths': paths}

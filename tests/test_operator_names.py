@@ -15,10 +15,11 @@ from xml.etree import ElementTree
 from library import content_screen
 from library.business_stages import BusinessStages
 from library.catalog import Catalog
-from library.primitives import LibraryError, empty
+from library.primitives import LibraryError, digest, empty
 from library.reading_names import ReadingName
 from library.telegram_paths import SCOPES
 from library.telegram_pull import receipt_origin
+from library.work_identity import normalized
 from tests.postgres_fixture import create_catalog
 
 COLUMNS = 'decision;motif;nom_actuel;nom_final;auteur;serie;tome;chapitre;titre;note;pages;asset;double_de'
@@ -50,6 +51,18 @@ def row(asset: str, *, series: str = 'Sample Saga', volume: str = '', chapter: s
                 else ReadingName('BD_X18', title=title, kind='one-shot'))
         final = name.target()
     return ';'.join((decision, '', 'file.cbz', final, author, series, volume, chapter, title, '', '1', asset, kept))
+
+
+def reading_publisher(test, folder: Path):
+    from library.reading import ReadingPublisher
+
+    root = folder / 'reading'
+    root.mkdir(mode=0o755)
+    publisher = ReadingPublisher(root, folder / 'state', check_mount=lambda: None)
+    patched = patch('library.reading.configured', return_value=publisher)
+    patched.start()
+    test.addCleanup(patched.stop)
+    return publisher
 
 
 def double(asset: str, kept: str = '') -> str:
@@ -98,6 +111,7 @@ class ApprovalTests(unittest.TestCase):
                                               'BOOKSYS_READING_ROOT': ''})
         environment.start()
         self.addCleanup(environment.stop)
+        self.reading = reading_publisher(self, self.folder)
 
     def catalog(self, state) -> Catalog:
         return create_catalog(self, self.folder / 'state', state)
@@ -167,24 +181,97 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(books[0].naming().target(), final)
         self.assertNotEqual(books[0].issue_key, books[1].issue_key)
 
-    def publisher(self, records):
-        from library.reading import ReadingPublisher
-
-        root = self.folder / 'reading'
-        root.mkdir(mode=0o755)
-        publisher = ReadingPublisher(root, self.folder / 'state', check_mount=lambda: None)
-        publisher.private.mkdir(mode=0o700)
+    def publish(self, records):
+        """Record synthetic receipts: (asset, issue key, reading path, pending)."""
         issues = {}
-        for index, (asset, target, pending) in enumerate(records, 1):
-            (root / target).parent.mkdir(parents=True, exist_ok=True)
-            (root / target).write_bytes(b'copy')
-            issues[f'{key(index)}:{key(index)}'] = {'asset': asset, 'sha256': key(index), 'target': target,
-                                                   'previous': '', 'pending': pending}
-        publisher.save(issues)
-        patched = patch('library.reading.configured', return_value=publisher)
-        patched.start()
-        self.addCleanup(patched.stop)
-        return publisher
+        for index, (asset, issue, target, pending) in enumerate(records, 1):
+            (self.reading.root / target).parent.mkdir(parents=True, exist_ok=True)
+            (self.reading.root / target).write_bytes(b'copy')
+            issues[issue or f'{key(index)}:{key(index)}'] = {
+                'asset': asset, 'sha256': key(index), 'target': target, 'previous': '', 'pending': pending}
+        self.reading.private.mkdir(mode=0o700, exist_ok=True)
+        self.reading.save(issues)
+
+    def test_adopts_the_family_that_owns_the_series_folder(self):
+        from library.reading import series_key
+
+        state = empty()
+        keys = [add(state, index) for index in range(1, 7)]
+        catalog = self.catalog(state)
+
+        def owned(family, series, number=1, year=None):
+            identity = digest([family, normalized(series, 'series'), year]) if year else series_key(family, series)
+            return (key(900), identity + ':' + digest(str(number)),
+                    f'adult/{series}/{series} v{number:02d}.cbz', family == 'Manga')
+
+        mixed = owned('Comics', 'Mixed Saga', 2)
+        self.publish([owned('Manga', 'Owned Saga'), owned('BD', 'Mixed Saga'), (key(901), *mixed[1:]),
+                      owned('BD', 'Dated Saga', year=2001),
+                      (key(902), owned('BD', 'Unrelated')[1], 'adult/Taken Saga/Taken Saga v01.cbz', False)])
+        rows = [row(keys[0], series='Owned Saga', volume='2'), row(keys[1], series='Mixed Saga', volume='3'),
+                row(keys[2], series='Dated Saga', volume='2'), row(keys[3], series='Taken Saga', volume='2'),
+                row(keys[4], series='Fresh Saga', volume='1'), row(keys[5], series='', title='Alone')]
+        preview = self.approve(catalog, *rows, apply=False)
+        report = self.approve(catalog, *rows)
+        self.assertEqual(preview['assets'], report['assets'])
+        self.assertEqual(report['assets'], {'approved': [keys[0], keys[4], keys[5]],
+                                            'series_conflict': keys[1:4]})
+        for asset in keys[1:4]:
+            self.assertNotIn('work_result', catalog.backend().get('assets', asset, media=False))
+        result = catalog.backend().get('assets', keys[0], media=False)['work_result']
+        self.assertEqual((result['work']['family'], result['operator_name']['family']), ('Manga', 'Manga'))
+        book = self.describe(catalog, keys[0])
+        self.assertEqual((book.family, book.naming().is_adult), ('Manga', True))
+        self.assertEqual(self.reading.target(book), 'adult/Owned Saga/Owned Saga v02.cbz')
+        fresh = catalog.backend().get('assets', keys[4], media=False)['work_result']
+        self.assertEqual(fresh['work']['family'], 'BD_X18')
+
+    def test_reports_a_work_that_is_already_published(self):
+        from library.reading import series_key
+
+        state = empty()
+        keys = [add(state, index) for index in range(1, 4)]
+        catalog = self.catalog(state)
+        one_shot = digest(['Comics', 'one-shot', normalized('Old Story 2', 'title')]) + ':' + digest(['one-shot'])
+        self.publish([
+            (key(900), series_key('BD', 'Owned Saga') + ':' + digest('1'),
+             'adult/Owned Saga/Owned Saga v01 - First.cbz', False),
+            (key(901), one_shot, 'adult/_oneshots/Old Story 2.cbz', False)])
+        rows = [row(keys[0], series='Owned Saga', volume='1'), row(keys[1], series='', title='Old - Story 2'),
+                row(keys[2], series='Owned Saga', volume='2')]
+        preview = self.approve(catalog, *rows, apply=False)
+        report = self.approve(catalog, *rows)
+        self.assertEqual(preview['assets'], report['assets'])
+        self.assertEqual(report['assets'], {'work_already_published': keys[:2], 'approved': [keys[2]]})
+        self.assertEqual(report['existing_paths'], {keys[0]: 'adult/Owned Saga/Owned Saga v01 - First.cbz',
+                                                    keys[1]: 'adult/_oneshots/Old Story 2.cbz'})
+        self.assertNotIn('work_result', catalog.backend().get('assets', keys[0], media=False))
+
+    def test_refuses_the_second_row_of_one_work(self):
+        state = empty()
+        keys = [add(state, index) for index in range(1, 5)]
+        catalog = self.catalog(state)
+        rows = [row(keys[0], series='', title='New - Story 2'), row(keys[1], series='', title='New Story 2'),
+                row(keys[2], volume='4', title='One'), row(keys[3], volume='04', title='Two')]
+        preview = self.approve(catalog, *rows, apply=False)
+        with patch.object(type(self.reading), 'records', autospec=True,
+                          side_effect=type(self.reading).records) as journal:
+            report = self.approve(catalog, *rows)
+        self.assertEqual(journal.call_count, 1)
+        self.assertEqual(preview['assets'], report['assets'])
+        self.assertEqual(report['assets'], {'approved': [keys[0], keys[2]],
+                                            'same_work_in_list': [keys[1], keys[3]]})
+        # A later run, and a list that starts with the refused row, stay refused.
+        for again in (rows, rows[::-1]):
+            counts = self.approve(catalog, *again)['counts']
+            self.assertEqual(counts, {'already_approved': 2, 'same_work_in_list': 2})
+
+    def test_refuses_to_run_without_the_reading_journal(self):
+        state = empty()
+        asset = add(state, 1)
+        catalog = self.catalog(state)
+        with patch('library.reading.configured', return_value=None), self.assertRaises(LibraryError):
+            self.approve(catalog, row(asset, volume='1'), apply=False)
 
     def test_excludes_only_duplicates_of_a_confirmed_publication(self):
         state = empty()
@@ -196,10 +283,8 @@ class ApprovalTests(unittest.TestCase):
         state['assets'][by_selection]['reader_selection'] = {'duplicate_of': published}
         content_screen.exclude(state['assets'][screened])
         catalog = self.catalog(state)
-        with self.assertRaises(LibraryError):
-            self.approve(catalog, double(by_path, published))
-        self.publisher([(published, 'adult/Kept/Kept v01.cbz', False),
-                        (pending, 'adult/Kept/Kept v02.cbz', True)])
+        self.publish([(published, '', 'adult/Kept/Kept v01.cbz', False),
+                      (pending, '', 'adult/Kept/Kept v02.cbz', True)])
         rows = (double(published, key(99)), double(pending, published),
                 double(by_path, 'adult/Kept/Kept v01.cbz'), double(by_selection), double(waiting, pending),
                 double(unnamed), double(chained, published), double(screened, published),
@@ -231,7 +316,7 @@ class ApprovalTests(unittest.TestCase):
         published = add(state, 1)
         duplicate = add(state, 2, disposition='pending')
         catalog = self.catalog(state)
-        self.publisher([(published, 'adult/Kept/Kept v01.cbz', False)])
+        self.publish([(published, '', 'adult/Kept/Kept v01.cbz', False)])
         business = BusinessStages(catalog, self.folder, self.folder, MagicMock())
 
         def stages():
@@ -438,8 +523,9 @@ class ApprovalPublicationTests(unittest.TestCase):
             'family': 'BD_X18', 'series': 'Other Saga', 'number': '1'}}
         catalog.save(state, expected=state['revision'])
         rows = (row(assets[0], chapter='7', title='Night'), row(assets[1], series='', title='Alone'))
-        approve_names(catalog, approval(base, *rows), 'review', apply_changes=True)
         publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        with patch('library.reading.configured', return_value=publisher):
+            approve_names(catalog, approval(base, *rows), 'review', apply_changes=True)
         cutoff = datetime.now(timezone.utc)
         with patch('library.origins.ARCHIVE_ROOT', archive), patch('library.decode.WORK_ROOT', str(base / 'work')):
             for asset in assets[:2]:

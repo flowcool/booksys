@@ -296,11 +296,22 @@ and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
 `adult/Series/Series c007.cbz`. A one-shot has a title and no series.
 
 The command previews by default. It refuses the whole list on a repeated asset
-or final path, or on a `nom_final` that differs from the other fields. It
-reports each skipped asset with a reason. `--limit N` stops after N approvals,
+or final path, or on a `nom_final` that differs from the other fields. It needs
+the reading root and its NFS variables, as for the reading worker. It reports
+each skipped asset with a reason. `--limit N` stops after N approvals,
 so a later run continues with the remaining rows. A repeated run changes
-nothing. Set `BOOKSYS_READING_ROOT` and its NFS variables, as for the reading
-worker, to also check the reading journal.
+nothing. A preview and an apply report the same outcomes, unless the catalogue
+or the journal changes between them.
+
+When another family already owns the series folder, the approval adopts that
+family. The adult marking, the `BD_X18` origin check and the content screen do
+not change. Three outcomes write nothing:
+
+- `series_conflict`: several families, another series or a year-qualified run
+  own the folder. Fix the series name in the list.
+- `work_already_published`: the reading library has this work. `existing_paths`
+  gives its path.
+- `same_work_in_list`: an earlier row names the same work.
 
 ```bash
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>'
@@ -312,7 +323,7 @@ copies and reading workers publish the CBZ.
 
 A `DOUBLON` row names the copy to keep in the optional `double_de` column: its
 asset SHA-256 or its reading path. Leave it empty only when the asset already
-records `reader_selection.duplicate_of`. These rows need the reading root. The
+records `reader_selection.duplicate_of`. The
 kept copy must have a confirmed reading publication, otherwise the report says
 `kept_copy_not_published` and a later run applies the row. The excluded asset
 gets no new evidence, metadata, copy or reading work. Its row and files stay.

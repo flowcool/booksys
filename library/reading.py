@@ -303,6 +303,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     if work.get('reason_code') == operator_names.REASON:
         name = operator_names.reading_name(
             work, fields, catalog.backend().get_many('origins', asset.get('origins') or [], media=False))
+        # The approved name is adult whatever its family.
         return Candidate(asset_id, '', Path(), name.family, name.series, fields.get('number') or '',
                          name.title, name=name)
     proof = (qualified_names() if proofs is None else proofs).get(asset_id, {})
