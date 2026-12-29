@@ -336,8 +336,11 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
             # A paid result still belongs to the asset when the queue route changes.
             if batch.finished and (member := batch.member(task.entity)) is not None:
                 return finish_member(catalog, state, task, pending, now, batch, member)
-            if pending and pending.input_revision == task.input_revision and pending.source == 'backfill':
+            if (not task.recovery_only and pending and pending.input_revision == task.input_revision
+                    and pending.source == 'backfill'):
                 return execute_batch(catalog, reception, state, pending, reader, scratch, now, batch)
+    if task.recovery_only:
+        return StepResult('defer', diagnostic={'reason': 'evidence_pending'})
     if pending is None or pending.input_revision != task.input_revision:
         return StepResult()
     if not accepted_identity(asset) and not has_barcode_isbn(current_barcode(asset, task.entity)):

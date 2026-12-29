@@ -98,6 +98,7 @@ class Item:
     attempts: int
     claimed_by: str
     ready_at: datetime
+    recovery_only: bool = False
 
 
 def retry_delay(attempts: int) -> timedelta:
@@ -227,9 +228,15 @@ class WorkItems:
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
               batch_phase: str = '', batch_members: list[str] | None = None,
               item: str | None = None, method: str | tuple[str, ...] | None = None,
-              expired_methods: tuple[str, ...] = (), wait_for_stage: str | None = None) -> Item | None:
+              expired_methods: tuple[str, ...] = (), wait_for_stage: str | None = None,
+              recovery_items: list[str] | None = None) -> Item | None:
         """Take the oldest runnable item of a stage. One statement; two workers never take one item."""
+        from library.processing_scope import ADULT_ASSET, ADULT_INTAKE, SCOPED_STAGES, adult_claim_parameters, adult_only_enabled
+
         stage, at = self._stage(stage), _instant(now)
+        adult_only = adult_only_enabled()
+        if adult_only and stage == 'collection':
+            return None
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
         expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
@@ -269,20 +276,43 @@ class WorkItems:
                 parameters['recovery'] = f'{worker}-{uuid4().hex}'
             else:
                 parameters['collecting'] = batch_phase == 'collecting'
+        recovery_only = 'FALSE'
+        if adult_only and stage in SCOPED_STAGES:
+            scope = ADULT_INTAKE if stage == 'intake' else ADULT_ASSET
+            parameters.update(adult_claim_parameters())
+            exceptions = ''
+            if stage == 'evidence' and batch_phase == 'finished':
+                exceptions = ' OR item=ANY(%(members)s)'
+                recovery_only = f'NOT ({scope})'
+            elif stage == 'copies':
+                exceptions = """ OR EXISTS (
+                    SELECT 1 FROM copy_operations op
+                    WHERE op.asset=work_items.item AND op.namespace='admission'
+                      AND op.signature=work_items.input_rev
+                      AND op.phase IN ('transforming','prepared','verified','published')
+                )"""
+                recovery_only = f'NOT ({scope})'
+            elif stage == 'reading' and recovery_items:
+                parameters['reading_recovery'] = recovery_items
+                exceptions = ' OR item=ANY(%(reading_recovery)s)'
+                recovery_only = f'NOT ({scope})'
+            eligible = f'({eligible}) AND (({scope}){exceptions})'
         terminal = ("pick.state IN ('failed','done','blocked','superseded') AND pick.item=ANY(%(members)s)"
                     if stage == 'evidence' and batch_phase == 'finished' else 'FALSE')
         with self._tx() as db:
             row = db.execute(
-                f"WITH pick AS (SELECT stage, item, state FROM work_items WHERE stage=%(s)s AND ({eligible})"
+                f"WITH pick AS (SELECT stage, item, state, ({recovery_only}) AS recovery_only"
+                f" FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "
                 f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s || ':' || gen_random_uuid()::text END, "
                 f"  attempts=CASE WHEN {terminal} THEN 1 ELSE w.attempts+1 END "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
-                "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, pick.state AS before), "
+                "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, "
+                "  pick.state AS before, pick.recovery_only), "
                 "ev AS (INSERT INTO work_events(stage,item,at,from_state,to_state,detail) "
                 "  SELECT stage, item, %(n)s, before, 'claimed', %(w)s FROM upd) "
-                "SELECT stage, item, input_rev, method, source, attempts, claimed_by, ready_at FROM upd",
+                "SELECT stage, item, input_rev, method, source, attempts, claimed_by, ready_at, recovery_only FROM upd",
                 parameters).fetchone()
         return Item(*row) if row else None
 

@@ -27,6 +27,29 @@ The session API closes its browser after each solve. It does not persist cookies
 
 See the [limit audit](audit-limits.md) for the relevant resource guards.
 
+## Temporary adult-only processing
+
+Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,
+metadata and copies. Recreate these worker services. The copies worker also
+runs the reading queue. Keep pyLoad running.
+
+Discovery reads only the configured `BD_X18`, `Hentais_Scans_World` and
+`BD_Adults` Telegram streams. Collection pauses the mixed Bookys feed.
+Intake claims verified adult Telegram receipts. Evidence, metadata, copies
+and reading claim assets with those receipts or an established adult
+classification. Standard work keeps its queue age and due time.
+
+Verify that collection has no unresolved native submission before activation.
+Previously started pyLoad transfers remain in place. Routing can settle an
+existing attempt and read back its native effect. It cannot create a new
+fallback package. Saved evidence batches can finish, and copies and reading
+can reconcile their existing publication journals. The usual screening and
+publication checks still apply.
+
+To resume normal processing, set the variable to `0` or remove it and
+recreate the same worker services. Confirm that non-adult Telegram streams
+resume from their saved checkpoints and held tasks keep their original age.
+
 ## Native pyLoad acquisition
 
 Set `BOOKSYS_NATIVE_DOWNLOAD_HOSTS` on both `collection` and `routing`.
