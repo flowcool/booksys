@@ -11,6 +11,26 @@ from bdnex_service.engine import Engine, SitemapCache, validate_xml
 
 @unittest.skipUnless(importlib.util.find_spec('bdnex'), 'Pinned engine lives in the separate container')
 class EngineTests(unittest.TestCase):
+    def test_strong_match_with_volume_contradiction_requires_review(self) -> None:
+        from bdnex.importer.bedetheque.sitemap import sitemap_urls
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'index.sqlite'
+            cache = SitemapCache(path, writable=True)
+            urls = sitemap_urls()
+            cache.cache_put('bedetheque', 'sitemap', urls[0],
+                            b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url>'
+                            b'<loc>https://www.bedetheque.com/BD-Alpha-Bravo-Tome-1-2-900001.html</loc>'
+                            b'</url></urlset>')
+            cache.cache_put('bedetheque', 'sitemap', urls[1],
+                            b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>')
+            cache.close()
+            result = Engine(path).match({'inputs': [{'path': 'Alpha Bravo 2.cbz', 'embedded': {}}],
+                                         'identity': {}})
+            self.assertEqual(result['candidates'][0]['score'], 100)
+            self.assertEqual(result['candidates'][0]['edition_ref'], '900001')
+            self.assertEqual(result['decision'], {'status': 'review', 'reason': 'conflicting_file_evidence'})
+
     def test_adapter_loads_a_refreshed_snapshot_and_matches_volume_after_vol(self) -> None:
         from unittest.mock import patch
 

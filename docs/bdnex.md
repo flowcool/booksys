@@ -126,11 +126,9 @@ Komodo on the VPS, in this order:
    upstream base digest. Komodo builds `Dockerfile.bdnex` and publishes
    `ghcr.io/flowcool/booksys-bdnex:<release>`.
    Run `RunSync`, then `RunBuild` for `booksys-bdnex`.
-3. In the stack's `spec.env` and `.env`, set `BDNEX_IMAGE` to the adapter tag
-   and select the matching worker image tag.
-   Coordinate the worker and adapter switch. The service reports the engine
-   commit. The worker rejects responses from a different commit and uses its
-   existing fallback.
+3. Follow the [switch order](operations.md#bdnex-adapter-upgrade). In the
+   stack's `spec.env` and `.env`, use `BDNEX_IMAGE` to select the adapter tag.
+   Select the worker image from the same release.
 
 Update the two Komodo build descriptions and the Infra runbook when changing
 these pins. Keep both GHCR packages private. BDneX 0.50.0 uses AGPL-3.0-or-later.
@@ -171,9 +169,10 @@ response to the request digest and engine. Older service images keep the
 standard threshold and earlier R3 rules. Rebuild the BDneX image from the
 qualified release commit to enable the lookup.
 
-To roll back to v0.4.12, restore its worker and the prior 0.33.0 adapter
-together. Both versions use the same sitemap `source_cache` schema and read
-the same index file. Refresh builds a replacement with that same schema.
+To roll back to v0.4.12, use the [switch order](operations.md#bdnex-adapter-upgrade)
+with its worker and the prior 0.33.0 adapter. Both versions use the same sitemap
+`source_cache` schema and read the same index file. Refresh builds a replacement
+with that same schema.
 Keep a copy of the pre-upgrade index. Booksys keeps the same PostgreSQL schema
 and record format. The older worker can read results saved by the new adapter.
 To disable the adapter, unset `BOOKSYS_BDNEX_URL` and restart the metadata role.
