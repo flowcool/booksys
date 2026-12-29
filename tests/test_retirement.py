@@ -98,7 +98,8 @@ class RetirementTests(unittest.TestCase):
 
 
     def test_package_of_an_asset_with_a_retired_source_closes(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with (tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as work,
+              patch('library.decode.WORK_ROOT', work)):  # The runner has no default work directory.
             store, reception, collector, original, client = fixture(Path(directory), self)
             state = store.read()
             asset, = state['assets']
