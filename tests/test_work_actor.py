@@ -133,6 +133,21 @@ class WorkActorTests(unittest.TestCase):
             self.assertEqual(claimed.item, standard)
             self.assertTrue(claimed.recovery_only)
 
+    def test_adult_only_idle_copies_with_a_standard_backlog(self) -> None:
+        catalog = Catalog(self.store.directory, store=self.store)
+        state = catalog.read()
+        for index in range(500):
+            key = f'{index:064x}'
+            self.copies_asset(state, key)
+            self.work.add('copies', key, input_rev='r', method='m', now=T0)
+        catalog.save(state, expected=state['revision'])
+
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1'}):
+            self.assertIsNone(self.work.claim('copies', 'worker', now=T0))
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '0'}):
+            first = self.work.claim('copies', 'worker', now=T0)
+            self.assertEqual((first.item, first.ready_at, first.attempts), ('0' * 64, T0, 1))
+
     def test_reading_does_not_replace_a_missing_recovery_journal_during_the_pause(self) -> None:
         from library.reading_continuous import ReadingContinuous
 
