@@ -16,6 +16,7 @@ from library.metadata import Providers, enrich
 from library.admission import AdmissionPublisher
 from library.publication import Capacity
 from library.runtime import lab_preflight
+from library.telegram_paths import ADULT_SCOPES
 
 
 def load(path: Path) -> Any:
@@ -55,6 +56,9 @@ def parser() -> argparse.ArgumentParser:
     approve.add_argument('--label', required=True, help='Operator reference for this approval')
     approve.add_argument('--limit', type=int, help='Stop after this many approvals')
     approve.add_argument('--apply', action='store_true', help='Commit; the default only previews')
+    names = commands.add_parser('export-names', help='Write the adult files that wait for a name as a review CSV')
+    names.add_argument('--source', action='append', required=True, choices=ADULT_SCOPES, help='Adult Telegram source')
+    names.add_argument('--output', type=Path, required=True, help='New CSV file; an existing file is refused')
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
@@ -159,6 +163,10 @@ def run(args: argparse.Namespace) -> Any:
         from library.operator_names import approve_names
 
         return approve_names(store, args.list, args.label, limit=args.limit, apply_changes=args.apply)
+    if args.command == 'export-names':
+        from library.name_review import export_names
+
+        return export_names(store, args.source, args.output)
     if args.command == 'restore-duplicate':
         from library.operator_names import restore_duplicate
 
@@ -201,7 +209,7 @@ def run(args: argparse.Namespace) -> Any:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command in ('status', 'preflight') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
+        if args.command in ('status', 'preflight', 'export-names') or (args.command in ('reader-selection', 'requeue-series', 'approve-names',
                                                                'restore-duplicate', 'reset-identification',
                                                                'recheck-reviews') and not args.apply):
             output = run(args)

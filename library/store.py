@@ -311,6 +311,23 @@ class Store:
                               'ORDER BY source_ref,id LIMIT 2', (prefix, prefix[:-1] + '0')).fetchall()
         return [(oid, self.restore(payload, media=False)) for oid, payload in rows]
 
+    def telegram_assets(self, scopes: Iterable[str]) -> list[str]:
+        """List the files received from these Telegram feeds, including bundle members."""
+        from library.telegram_paths import ARCHIVE_PREFIX, SCOPES
+
+        keys: set[str] = set()
+        with self._database.connection() as db:
+            self.verify(db)
+            for scope in scopes:
+                # Both ranges use the source_ref index. A bundle member keeps the source of its bundle.
+                # The caller checks the receipt.
+                folder, channel = f'external:{ARCHIVE_PREFIX}{scope}', f'external:booksys/telegram/{SCOPES[scope][0]}'
+                keys.update(row[0] for row in db.execute(
+                    'SELECT asset_id FROM origins WHERE asset_id IS NOT NULL AND '
+                    '(source_ref >= %s AND source_ref < %s OR source_ref >= %s AND source_ref < %s)',
+                    (folder + '/', folder + '0', channel + '_', channel + '`')))
+        return sorted(keys)
+
     def registered_intake_origin(self, oid: str) -> dict[str, Any] | None:
         """Read both durable effects of external intake registration in one snapshot."""
         with self._database.connection() as db:

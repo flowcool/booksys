@@ -556,6 +556,8 @@ reviews a list and marks each approved file name.
   reading publication. A published asset and a kept copy are never excluded.
   No row and no file is deleted, so the same bytes are not taken in again.
   The content screen reason has priority and is never replaced.
+- A review list can propose a name from the file name and its caption. A
+  proposal is not a decision. Only the operator writes `OUI`.
 
 ## References
 

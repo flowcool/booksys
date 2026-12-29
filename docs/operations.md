@@ -352,6 +352,43 @@ kept copy must have a confirmed reading publication, otherwise the report says
 `kept_copy_not_published` and a later run applies the row. The excluded asset
 gets no new evidence, metadata, copy or reading work. Its row and files stay.
 
+### Review list of new files
+
+`export-names` writes the files that wait for a name in the format that
+`approve-names` reads. It changes no record and approves nothing. It needs the
+same reading root as `approve-names`. It refuses an output file that exists,
+so it never replaces a list that the operator edited.
+
+```bash
+python -m library.cli --state <state-directory> export-names --source BD_X18 --source BD_Adults --output <new-list.csv>
+```
+
+A row gets a proposed name only when the file name, and the first caption line
+if it has a name, give one series and one volume or chapter without a conflict.
+Each word of the file name must be in the proposed name. The command checks
+the name against the reading library and the earlier rows. A row with a
+proposal has an empty `decision`. All other rows have `A VOIR` and a reason in
+`motif`:
+
+- `no_number`: the file name and the caption give no volume or chapter.
+- `doubtful_name`: a range, an extract, extra words, or a conflict between names.
+- `same_work_in_list`, `work_already_published`, `series_conflict` and
+  `path_differs`: see above. `note` gives the existing path.
+
+The extra columns are `canal`, `message`, `etat` and `legende`. `etat` is the
+reason for manual treatment, or `automatic` while Booksys can still search the
+file. `legende` is the first caption line. A text cell that a spreadsheet can
+read as a formula starts with an apostrophe.
+
+Check each row. Write `OUI` in `decision` to accept a name. For a row without
+a proposal, also fill in the name fields and `nom_final`. Then run
+`approve-names`. The report counts the files that the list does not contain:
+screened, identified, published, excluded or duplicate files. It also counts
+`bundle_member` files, because `approve-names` accepts only a file with its own
+Telegram receipt.
+
+### Reverse a duplicate
+
 To reverse one exclusion, remove its row from the list, then run:
 
 ```bash
