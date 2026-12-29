@@ -367,6 +367,8 @@ Only a storage snapshot or a new download can return the files.
 
 Booksys cannot lock the reader application. It checks the public file again just
 before each deletion. A change to the public file after that check is not seen.
+A source that another program replaces under the same name after the last check
+is not seen either. Only Booksys and its Telegram producer write there.
 
 Review the `operator_duplicate` class in the `retire-sources` preview before the
 first lot.

@@ -156,8 +156,10 @@ class NativeStages:
         if task.stage == 'collection':
             return ''
         if task.stage == 'intake' and task.entity.startswith('external-'):
-            from library.origins import archive_source_wait, is_archive_origin
+            from library.origins import SOURCE_RETIRED, archive_source_wait, is_archive_origin
             origin = self.catalog.get('origins', task.entity.removeprefix('external-'))
+            if origin is not None and origin.get('availability') in SOURCE_RETIRED:
+                return ''
             if origin is not None and is_archive_origin(origin) and archive_source_wait(origin):
                 return 'recovery_wait'
             return ''
@@ -220,7 +222,10 @@ class NativeStages:
         value: Any
         if task.stage == 'intake' and task.entity.startswith('external-'):
             from library.intake import receive_external
-            from library.origins import TelegramSourceUnavailable
+            from library.origins import SOURCE_RETIRED, TelegramSourceUnavailable
+            origin = self.catalog.get('origins', task.entity.removeprefix('external-'))
+            if origin is not None and origin.get('availability') in SOURCE_RETIRED:
+                return StepResult('done')  # Intake finished before the file was deleted.
             try:
                 successors: list[Obligation] = []
                 prepared = receive_external(self.catalog, task.entity.removeprefix('external-'), at=now,

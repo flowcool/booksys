@@ -160,7 +160,9 @@ def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) 
 
 
 class ReadingRetirement:
-    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher):
+    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher, *,
+                 cache: JournalCache | None = None):
+        self.cache: JournalCache = {} if cache is None else cache
         self.store, self.reception, self.root, self.reading = store, reception, root, reading
         if any(not path.is_absolute() or path.resolve() != path for path in (reception, root, reading.root)):
             raise LibraryError('Retirement requires absolute roots without symlinks')
@@ -190,7 +192,7 @@ class ReadingRetirement:
              sources: SourceRetirement | None = None) -> dict[str, Any]:
         directory = retirement_path(self.root, operation)
         self.reading.guard()
-        reservations = self.reading.records()
+        reservations = self.reading.records(cache=self.cache)
         matches = [(issue, row) for issue, row in reservations.items() if row['asset'] == asset]
         if len(matches) != 1 or matches[0][1]['pending'] or matches[0][1]['sha256'] != published_sha:
             raise LibraryError('Exact completed reading handoff is missing')
@@ -353,9 +355,8 @@ class ReadingRetirement:
         relative = target_path(records[issue]['target'])
         if self.reading.paused or relative.parts[0] == ADULT_ROOT:
             return None
-        cache: JournalCache = {}
         try:
-            locations = self.reading.locations(records, cache=cache)
+            locations = self.reading.locations(records, cache=self.cache)
         except LibraryLockBusy:
             return None
         target = path_key(str(relative))
@@ -364,7 +365,7 @@ class ReadingRetirement:
         ) != 1:
             return None
         if relative.parts[0] == FAMILY_ROOTS['Periodical']:
-            relocation = ReadingRelocation(self.reading, adult=True, cache=cache).state()
+            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache).state()
             if relocation and relocation['phase'] == 'complete' and any(
                 move.issue == issue for move in moves_from(relocation['plan'], adult=True)
             ):

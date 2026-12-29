@@ -28,6 +28,7 @@ from library.publication import private_tree, publication_lock
 from library.reader_inputs import FileIdentity, fingerprint, sha256
 from library.reading import HASH, ReadingPublisher, configured, target_path
 from library.reading_adult import adult_origin
+from library.reading_journal import JournalCache
 from library.reading_retirement import receipt_for, retirement_path, seal_for, verify_private_admission
 from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
 from library.work_items import WorkHeld, WorkWait
@@ -49,10 +50,22 @@ FILES = """(SELECT md5(string_agg(src.id, ',' ORDER BY src.id)) FROM asset_origi
             JOIN origins src ON src.id=link.target
             WHERE link.source=a.id AND src.availability IN ('validated','retiring')
               AND src.source_ref LIKE ANY(%(prefixes)s))"""
-# These holds clear without an operator. The other holds need a decision.
-RECHECK = """(w.state='blocked' AND (w.wait_reason=%(setting_off)s OR (w.wait_reason=%(work_pending)s
-              AND NOT EXISTS (SELECT 1 FROM work_items other WHERE other.stage=ANY(%(stages)s)
-                              AND other.item=a.id AND other.state=ANY(%(active)s)))))"""
+
+
+def other_work(asset: str, published: str) -> str:
+    """SQL that finds work that can still use the files of an asset. Both arguments are SQL expressions."""
+    # An excluded asset can keep an old hold for ever. Nothing releases it.
+    return f"""EXISTS (SELECT 1 FROM work_items other WHERE other.stage=ANY(%(stages)s)
+        AND other.item=ANY(ARRAY(SELECT {asset} UNION ALL SELECT 'external-' || link.target
+                                 FROM asset_origin link WHERE link.source={asset}))
+        AND (other.state=ANY(%(active)s)
+             OR (other.state='blocked' AND ({published} OR other.wait_reason='effect_uncertain'))))"""
+
+
+def recheck(published: str) -> str:
+    """SQL for the holds that clear without an operator. The other holds need a decision."""
+    return f"""(w.state='blocked' AND (w.wait_reason=%(setting_off)s
+                OR (w.wait_reason=%(work_pending)s AND NOT {other_work('a.id', published)})))"""
 
 
 def automatic() -> bool:
@@ -92,7 +105,7 @@ def operator_work(db: DeadlineConnection, method: str) -> list[tuple[str, str, s
           AND (sources.files IS NOT NULL OR decision.reason=%(blocked)s)
           AND (w.input_rev IS DISTINCT FROM decision.reason
                OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || sources.files)
-               OR {RECHECK})
+               OR {recheck('FALSE')})
         ORDER BY a.id LIMIT %(page)s
         """, {**parameters(), 'method': method}).fetchall()
 
@@ -174,10 +187,12 @@ def _entry(name: str, directory: int) -> FileIdentity | None:
 
 
 class SourceRetirement:
-    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher):
+    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher, *,
+                 cache: JournalCache | None = None):
         self.catalog, self.root, self.reading = catalog, library.resolve(), reading
         self.store = catalog.backend()
         self.operations = CopyOperations(self.store._database, 'admission')
+        self.cache: JournalCache = {} if cache is None else cache
         # Full hashes of the private CBZ step. The next source step uses them if the file identity is the same.
         self.verified: dict[Path, tuple[FileIdentity, str]] = {}
 
@@ -221,12 +236,12 @@ class SourceRetirement:
             raise SourceHeld('not_eligible')
         return PUBLISHED
 
-    def _idle(self, db: DeadlineConnection, key: str, origins: list[str], reason: str) -> None:
-        rows = db.execute('SELECT state,wait_reason FROM work_items WHERE stage=ANY(%s) AND item=ANY(%s)',
-                          (STAGES, [key, *('external-' + oid for oid in origins)])).fetchall()
-        # An excluded asset can keep an old hold for ever. Nothing releases it.
-        if any(state in ACTIVE or (state == 'blocked' and (reason == PUBLISHED or wait == 'effect_uncertain'))
-               for state, wait in rows):
+    @staticmethod
+    def _idle(db: DeadlineConnection, key: str, reason: str) -> None:
+        row = db.execute('SELECT ' + other_work('%(asset)s', '%(published)s::boolean'),
+                         {'stages': STAGES, 'active': list(ACTIVE), 'asset': key,
+                          'published': reason == PUBLISHED}).fetchone()
+        if row != (False,):
             raise SourceHeld(WORK_PENDING)
 
     @staticmethod
@@ -241,19 +256,19 @@ class SourceRetirement:
 
     def _unpublished(self, key: str, reason: str) -> None:
         """An excluded asset with a reading receipt, even a pending one, needs an operator decision."""
-        if any(row['asset'] == key for row in self.reading.records().values()):
+        if any(row['asset'] == key for row in self.reading.records(cache=self.cache).values()):
             raise SourceHeld('blocked_but_published' if reason == BLOCKED else 'duplicate_published')
 
     def _published(self, asset: str, *, hashes: bool) -> tuple[dict[str, str], tuple[Path, FileIdentity]]:
         self.reading.publication_guard()
-        records = self.reading.records()
+        records = self.reading.records(cache=self.cache)
         rows = [(issue, row) for issue, row in records.items() if row['asset'] == asset]
         if not rows:
             raise SourceHeld('reading_not_published')
         if len(rows) != 1 or rows[0][1]['pending']:
             raise SourceHeld('reading_unconfirmed')
         issue, row = rows[0]
-        target = target_path(self.reading.locations(records).get(issue, (row['target'], ''))[0])
+        target = target_path(self.reading.locations(records, cache=self.cache).get(issue, (row['target'], ''))[0])
         path = self.reading.root / target
         try:
             self.reading.directory(path.parent.parent)
@@ -383,7 +398,7 @@ class SourceRetirement:
         asset = state['assets'][key]
         pending = (asset.get('source_retirement') or {}).get('pending') or {}
         with self.store._database.connection() as db:
-            self._idle(db, key, asset['origins'], plan.reason)
+            self._idle(db, key, plan.reason)
         if self.operations.has_nonterminal(key):
             raise SourceHeld('copy_recovery_pending')
         if plan.reason == PUBLISHED:
@@ -420,7 +435,8 @@ class SourceRetirement:
                 'entity:assets:' + asset for asset in (plan.reading.get('asset'),) if asset})
             state = self.store.working_set('publish', {'assets': [key]}, media=False, _db=db)
             if (self._reason(state, key) != plan.reason
-                    or (state['assets'][key].get('source_retirement') or {}).get('pending') != intent):
+                    or (state['assets'][key].get('source_retirement') or {}).get('pending') != intent
+                    or state['assets'][key]['origins'] != plan.state['assets'][key]['origins']):
                 raise SourceHeld('inputs_changed')
             if self.operations.has_nonterminal(key):
                 raise SourceHeld('copy_recovery_pending')
@@ -429,7 +445,7 @@ class SourceRetirement:
             if plan.reason == DUPLICATE and self._kept(state['assets'][key], db) != plan.reading['asset']:
                 raise SourceHeld('inputs_changed')
             # A stage that claimed the asset before the intent can still read the source.
-            self._idle(db, key, state['assets'][key]['origins'], plan.reason)
+            self._idle(db, key, plan.reason)
             for row in plan.sources:
                 self._exclusive(db, row['origin'], state['origins'][row['origin']])
             yield

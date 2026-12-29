@@ -111,15 +111,16 @@ class ReadingContinuous:
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.publication_gate, claim=self.claim, receipt=self.readback)
-        self.retirement = ReadingRetirement(catalog, reception, library, publisher) if reception else None
+        self.journal_cache: JournalCache = {}
+        self.retirement = (ReadingRetirement(catalog, reception, library, publisher, cache=self.journal_cache)
+                           if reception else None)
         self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
-        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher)
+        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher, cache=self.journal_cache)
                         if self.retirement and retire_sources else None)
         self.retirement_after = ''
-        self.journal_cache: JournalCache = {}
         self.records: dict[str, Record] = {}
         self.retirement_records: dict[str, Record] = {}
         self.admissions: AdmissionInputs = {}
@@ -285,7 +286,7 @@ class ReadingContinuous:
                 AND (w.input_rev IS DISTINCT FROM p.operation
                      OR NOT coalesce(starts_with(w.method, %(method)s), FALSE)
                      OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || %(suffix)s || sources.files)
-                     OR {source_retirement.RECHECK})
+                     OR {source_retirement.recheck('TRUE')})
             ORDER BY a.id
             """, {**source_retirement.parameters(), 'assets': assets, 'method': RETIRE_METHOD,
                   'suffix': source_retirement.METHOD}).fetchall()

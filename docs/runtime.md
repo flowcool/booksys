@@ -267,7 +267,9 @@ Spec 0001 defines the rules. The values are:
 Set the variable on the `copies` worker only. Give this worker a writable mount
 of the Telegram archive. Keep the mount read-only for the other workers. The
 `reading-retire` queue first retires the private CBZ, then deletes the source.
-There is no delay. The setting also selects the earlier publications.
+There is no delay. The setting also selects the earlier publications. The worker
+does at most one retirement between two copies or publications. It takes the
+newest admission first, so the earlier publications wait for the new ones.
 
 For an accepted source, the private step does not rebuild the CBZ. It hashes the
 source and the public file once, and the source step uses the same hashes if the

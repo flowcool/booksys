@@ -19,6 +19,9 @@ class TelegramSourceUnavailable(OSError):
     """The archive source is temporarily unavailable."""
 
 
+SOURCE_RETIRED = ('retiring', 'retired')  # Origin states after the durable deletion intent.
+
+
 def source_retired(asset: dict[str, Any]) -> bool:
     """The source is deleted, or its deletion has started. This state is final for every stage."""
     return bool(asset.get('source_retirement'))

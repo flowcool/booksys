@@ -797,6 +797,94 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertEqual(manual.run(*arguments, action='restore', published_sha=published)['status'], 'restored')
         self.assertEqual(hashlib.sha256(self.private(asset).read_bytes()).hexdigest(), arguments[2])
 
+    def test_an_origin_that_joins_after_the_intent_stops_the_deletion(self):
+        asset = self.retired_private()
+        intend = SourceRetirement._intend
+
+        def then_join(retirement, key, plan):
+            intent = intend(retirement, key, plan)
+
+            def join(state):
+                state['origins']['f' * 64] = {
+                    'source': 'https://example.invalid/item', 'path': 'package/file.cbz', 'pid': 1, 'fid': 1,
+                    'size': 1, 'sha256': asset, 'availability': 'validated'}
+                state['assets'][asset]['origins'].append('f' * 64)
+            self.save(join)
+            return intent
+        with patch.object(SourceRetirement, '_intend', autospec=True, side_effect=then_join):
+            self.assertEqual(self.refusal(asset), 'inputs_changed')
+        self.assertTrue(self.files[0].exists())
+        self.assertEqual(self.availability(asset), ['validated', 'validated'])
+
+    def test_a_held_asset_returns_only_when_no_other_work_is_left(self):
+        asset = self.retired_private()
+        oid, = self.record(asset)['origins']
+        now = datetime.now(timezone.utc)
+        worker = self.service()
+        for stage, item in (('intake', 'external-' + oid), ('reading', asset)):
+            with self.subTest(stage), self.catalog.backend()._database.connection(write=True) as db:
+                db.execute('DELETE FROM work_items WHERE stage=ANY(%s)', ([stage, 'reading-retire'],))
+            self.work.add(stage, item, input_rev='r', method='m', now=now)
+            with self.catalog.backend()._database.connection(write=True) as db:
+                db.execute("UPDATE work_items SET state='blocked', wait_reason='conflict_wait' "
+                           'WHERE (stage,item)=(%s,%s)', (stage, item))
+            worker.retirement_full_at = 0
+            self.assertEqual(worker.retire_step(), 'blocked')
+            self.assertEqual(self.queue(asset)[:2], ('blocked', 'source_work_pending'))
+            for _ in range(2):
+                worker.retirement_full_at = 0
+                self.assertEqual(worker.retire_step(), 'idle')
+            with self.catalog.backend()._database.connection(write=True) as db:
+                db.execute("UPDATE work_items SET state='done', wait_reason='' WHERE (stage,item)=(%s,%s)",
+                           (stage, item))
+        worker.retirement_full_at = 0
+        self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(self.files[0].exists())
+
+    def test_late_intake_of_a_retired_origin_ends_without_file_access(self):
+        from library.stage_model import METHODS
+        from library.stage_runtime import StageRuntime
+
+        asset = self.retired_private()
+        oid, = self.record(asset)['origins']
+        runtime = StageRuntime(self.catalog.directory.parent, self.reception, self.base / 'collector',
+                               providers=MagicMock(), client=None, browser=None, isolated=True)
+
+        def intake():
+            with self.catalog.backend()._database.connection(write=True) as db:
+                db.execute("DELETE FROM work_items WHERE stage='intake'")
+            self.work.add('intake', 'external-' + oid, input_rev='late', method=METHODS['intake'],
+                          now=datetime.now(timezone.utc))
+            with patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'intake,metadata,copies'}), \
+                    patch.object(runtime, 'queue_gate', return_value=''), \
+                    patch('library.origins.external_source_path', side_effect=AssertionError('file access')):
+                return runtime.actor('intake').step(now=datetime.now(timezone.utc))
+        with patch.object(SourceRetirement, '_serialized', side_effect=RuntimeError('stop')), \
+                self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.retirement.retire(asset)
+        self.assertEqual((self.availability(asset), intake()), (['retiring'], 'done'))
+        with self.catalog.backend()._database.connection(write=True) as db:
+            db.execute("DELETE FROM work_items WHERE stage='intake'")
+        self.retirement.retire(asset)
+        self.assertEqual((self.availability(asset), intake()), (['retired'], 'done'))
+
+    def test_the_newest_admission_retires_first_and_the_journal_is_parsed_once(self):
+        from library.reading_journal import load_yaml
+
+        first, second = self.publish(0), self.publish(1)
+        worker = self.service()
+        now = datetime.now(timezone.utc)
+        # The earlier publication has the older queue time.
+        for age, asset in ((2, first), (1, second)):
+            worker.retirement_work.add('reading-retire', asset, input_rev=self.record(asset)['admission']['operation'],
+                                       method='old', now=now - timedelta(hours=age))
+        with patch('library.reading_journal.load_yaml', side_effect=load_yaml) as parsed:
+            self.assertEqual(worker.retire_step(), 'done')
+            self.assertEqual((self.files[0].exists(), self.files[1].exists()), (True, False))
+            self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(self.files[0].exists())
+        self.assertEqual(parsed.call_count, 1)
+
     def test_disabled_setting_holds_queued_work_until_it_returns(self):
         asset = self.retired_private()
         with patch.object(SourceRetirement, 'retire', side_effect=WorkWait('later', reason='nas_unavailable')):

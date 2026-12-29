@@ -238,6 +238,10 @@ class WorkItems:
         if adult_only and stage == 'collection':
             return None
         priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        if stage == 'reading-retire':
+            # The catch-up of earlier publications must not delay a new one.
+            priority = ("(SELECT created_at FROM copy_operations WHERE namespace='admission' AND id=work_items.input_rev)"
+                        " DESC NULLS LAST, ")
         expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
                     f" OR ({expired})")
