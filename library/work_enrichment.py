@@ -455,6 +455,22 @@ def _isbn_series_labels(candidate: dict[str, Any], assertions: list[dict[str, An
     return names
 
 
+def _isbn_creator_series(label: dict[str, Any], candidate: dict[str, Any],
+                         assertions: list[dict[str, Any]]) -> bool:
+    source = label.get('source', '')
+    prefix, _, series = str(label['value']).partition(' - ')
+    if (not source.startswith('origin:') or label.get('method') != NAME_METHOD
+            or not informative(series) or normalized(series, 'series') != normalized(candidate.get('series'), 'series')
+            or not present(candidate.get('number')) or not any(
+                row['field'] == 'number' and row.get('source') == source
+                and normalized(row['value'], 'number') == normalized(candidate['number'], 'number')
+                for row in assertions)):
+        return False
+    creator = normalized(prefix)
+    return len(creator.split()) >= 2 and any(
+        creator == normalized(name) for field in ('writers', 'artists') for name in (candidate.get(field) or []))
+
+
 def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
                               candidate: dict[str, Any], providers: Any) -> bool:
     """Apply the cached ISBN fallback after the existing album decisions."""
@@ -471,6 +487,7 @@ def enrich_printed_isbn_album(state: dict[str, Any], key: str, isbn: str,
     if (result['evidence'].get('identity_conflicts') or evidence.get('identity_conflicts')
             or set(IDENTITY_FIELDS).intersection(result.get('field_conflicts', {}))
             or any(normalized(label['value'], 'series') not in series_labels
+                   and not _isbn_creator_series(label, candidate, assertions)
                    for label in assertions if label['field'] == 'series' and informative(label['value']))
             or (present(number) and any(normalized(label['value'], 'number') != normalized(number, 'number')
                                         for label in assertions if label['field'] == 'number'))
