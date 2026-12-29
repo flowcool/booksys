@@ -575,5 +575,139 @@ class ApprovalPublicationTests(unittest.TestCase):
                              (series, title, None, None, 'Adults Only 18+'))
 
 
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class OutOfScopeDuplicateTests(unittest.TestCase):
+    """The BD_X18 copy was settled as a duplicate of a copy that reading never publishes."""
+
+    def setUp(self):
+        from library.admission import AdmissionPublisher
+        from test_library_readers import image_bytes
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = base = Path(temporary.name)
+        archive, originals, reception = base / 'archive', base / 'originals', base / 'reception'
+        for folder in (archive / 'BD_X18', originals, reception, base / 'work'):
+            folder.mkdir(parents=True)
+        for target, value in (('library.origins.ARCHIVE_ROOT', archive), ('library.intake.EXTERNAL_ROOT', originals),
+                              ('library.decode.WORK_ROOT', str(base / 'work'))):
+            patched = patch(target, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        manifest = [{'name': '001.png', 'size': len(image_bytes()),
+                     'sha256': hashlib.sha256(image_bytes()).hexdigest()}]
+        work = {'family': 'BD', 'series': 'Old Saga', 'number': '2', 'title': 'Shared Night',
+                'author': 'A. Writer'}
+        state = empty()
+        files = []
+        for index, path in enumerate((originals / 'original.cbz', archive / 'BD_X18/1_file.cbz'), 1):
+            with zipfile.ZipFile(path, 'w') as book:
+                book.comment = str(index).encode()
+                book.writestr('001.png', image_bytes())
+            files.append((path, hashlib.sha256(path.read_bytes()).hexdigest()))
+        (path, self.original), (copy, self.asset) = files
+        stamp = path.stat()
+        origin = {'source': 'external:original.cbz', 'path': 'original.cbz', 'pid': None, 'fid': None,
+                  'sha256': self.original, 'size': stamp.st_size, 'mtime_ns': stamp.st_mtime_ns,
+                  'availability': 'validated'}
+        oid = digest({'external': 'original.cbz', 'size': stamp.st_size, 'mtime_ns': stamp.st_mtime_ns})
+        state['origins'][oid] = origin
+        state['assets'][self.original] = {
+            'sha256': self.original, 'origins': [oid], 'size': stamp.st_size, 'format': 'cbz', 'pages': 1,
+            'status': 'validated', 'page_manifest': manifest,
+            'work_result': {'status': 'identified', 'work': work}}
+        add(state, 1, digest=self.asset, size=copy.stat().st_size, page_manifest=manifest,
+            work_result={'status': 'identified', 'work': work})
+        self.catalog = create_catalog(self, base / 'state', state)
+        self.publisher = reading_publisher(self, base)
+        self.cutoff = datetime.now(timezone.utc)
+        self.admit = AdmissionPublisher(self.catalog, reception, base / 'library', isolated=True)
+        self.admit.publish_asset(self.original)
+        self.admit.publish_asset(self.asset)
+        self.assertEqual(self.record(self.asset)['reader_selection']['duplicate_of'], self.original)
+        self.business = BusinessStages(self.catalog, reception, base / 'library', MagicMock())
+        self.rows = [row(self.asset, series='Old Saga', volume='2', title='Shared Night', author='A. Writer')]
+
+    def record(self, asset):
+        return self.catalog.backend().get('assets', asset, media=False)
+
+    def original_enters_the_reading_scope(self):
+        """The kept copy also arrives through Telegram."""
+        channel, _ = SCOPES['BD_X18']
+        state = self.catalog.read()
+        asset = state['assets'][self.original]
+        oid, origin = receipt_origin({
+            'peer': channel, 'topic': None, 'message': 9, 'path': 'BD_X18/9_file.cbz',
+            'original_name': 'file.cbz', 'size': asset['size'], 'sha256': self.original,
+            'completion_proof': 'native', 'completion_ref': 'receipts/9.json'}, 'BD_X18')
+        state['origins'][oid] = {**origin, 'availability': 'validated', 'sha256': self.original}
+        asset['origins'].append(oid)
+        self.catalog.save(state, expected=state['revision'])
+
+    def approve(self, apply=True):
+        from library.operator_names import approve_names
+
+        return approve_names(self.catalog, approval(self.base, *self.rows), 'review',
+                             apply_changes=apply)['counts']
+
+    def obligations(self, asset):
+        closure = self.catalog.working_set('identify', {'assets': [asset]}, media=False)
+        with patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'metadata,copies'}):
+            return {item.stage: item for item in self.business.obligations(closure, asset,
+                                                                          now=datetime.now(timezone.utc))}
+
+    def test_approval_publishes_the_copy_and_leaves_the_original(self):
+        from library.reading_continuous import ReadingContinuous
+
+        original = self.record(self.original)
+        files = sorted((path, path.read_bytes()) for path in (self.base / 'library').rglob('*') if path.is_file())
+        self.assertEqual(self.approve(apply=False), {'approved': 1})
+        self.assertEqual(self.approve(), {'approved': 1})
+        proof = self.record(self.asset)['work_result']['operator_name']
+        self.assertEqual(proof['replaced_selection']['duplicate_of'], self.original)
+
+        copies = self.obligations(self.asset)['copies']
+        self.admit.publish_asset(self.asset, expected_signature=copies.input_revision)
+        record = self.record(self.asset)
+        self.assertNotIn('reader_selection', record)
+        self.assertEqual(record['admission']['status'], 'classified')
+        service = ReadingContinuous(self.catalog, self.base / 'library', self.publisher, self.cutoff)
+        self.addCleanup(service.close)
+        # The queue also gives the original its ordinary check, outside the reading scope.
+        self.assertEqual([service.step() for _ in range(3)], ['done', 'done', 'idle'])
+        self.assertEqual([(item['asset'], item['target']) for item in self.publisher.records().values()],
+                         [(self.asset, 'adult/Old Saga/Old Saga v02 - Shared Night.cbz')])
+
+        # A second pass finds nothing to do, and no new duplicate link.
+        self.assertEqual(self.obligations(self.asset), {})
+        self.assertEqual(self.obligations(self.original), {})
+        self.admit.publish_asset(self.asset)
+        self.assertNotIn('reader_selection', self.record(self.asset))
+        self.assertEqual(service.step(), 'idle')
+        self.assertEqual(self.approve(), {'already_approved': 1})
+        self.assertEqual(self.record(self.original), original)
+        for path, content in files:
+            if self.original in str(path):
+                self.assertEqual(path.read_bytes(), content)
+
+    def test_other_duplicates_keep_todays_outcomes(self):
+        # A kept copy in the reading scope has only to wait its turn.
+        self.original_enters_the_reading_scope()
+        for apply in (False, True):
+            self.assertEqual(self.approve(apply), {'kept_copy_pending': 1})
+        self.publisher.private.mkdir(mode=0o700, exist_ok=True)
+        self.publisher.save({f'{key(1)}:{key(1)}': {
+            'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
+            'previous': '', 'pending': False}})
+        self.assertEqual(self.approve(), {'already_identified': 1})
+        self.assertNotIn('operator_name', self.record(self.asset)['work_result'])
+
+    def test_two_in_scope_copies_still_follow_the_duplicate_rules(self):
+        self.approve()
+        self.original_enters_the_reading_scope()
+        self.admit.publish_asset(self.asset)
+        self.assertEqual(self.record(self.asset)['reader_selection']['duplicate_of'], self.original)
+
+
 if __name__ == '__main__':
     unittest.main()

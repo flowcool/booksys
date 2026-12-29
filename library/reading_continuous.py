@@ -17,7 +17,8 @@ from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError, LibraryLockBusy
-from library.reader_selection import identity, output_pages, same_scan_work, scan_resolution
+from library.reader_selection import (
+    READING_ORIGIN, identity, output_pages, same_scan_work, scan_resolution)
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
@@ -497,12 +498,9 @@ class ReadingContinuous:
 
     def reading_scope(self, asset: str, operation: str) -> tuple[bool, bool] | None:
         with self.store._database.connection() as db:
-            return db.execute("""
+            return db.execute(f"""
                 SELECT %s OR coalesce(o.committed_at >= %s, FALSE), EXISTS (
-                    SELECT 1 FROM origins src
-                    WHERE src.asset_id=p.asset AND src.availability='validated'
-                        AND (NOT starts_with(src.source_ref, 'external:')
-                             OR src.payload::json #> '{record,telegram}' IS NOT NULL)
+                    SELECT 1 FROM origins src WHERE src.asset_id=p.asset AND {READING_ORIGIN}
                 )
                 FROM asset_admission p
                 JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation

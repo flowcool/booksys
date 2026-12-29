@@ -313,6 +313,13 @@ not change. Three outcomes write nothing:
   gives its path.
 - `same_work_in_list`: an earlier row names the same work.
 
+An `OUI` row can name a copy that Booksys settled as a duplicate. The approval
+accepts it when reading never publishes the kept copy: no origin of that copy is
+in the reading scope, and it has no reading reservation. The approval records the
+replaced link in `operator_name.replaced_selection`, and the copies stage does
+not set it again. The kept copy does not change. When the kept copy is in the
+reading scope and only waits, the outcome is `kept_copy_pending`.
+
 ```bash
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>'
 python -m library.cli --state <state-directory> approve-names <list.csv> --label '<reference>' --limit 20 --apply

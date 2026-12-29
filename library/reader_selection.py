@@ -13,6 +13,18 @@ from library.work_identity import IDENTITY_FIELDS, accepted_work, creator_names,
 
 if TYPE_CHECKING:
     from library.catalog import Catalog
+    from library.store import Store
+
+# Continuous reading publishes a copy only when one of its origins satisfies this.
+READING_ORIGIN = """src.availability='validated'
+    AND (NOT starts_with(src.source_ref, 'external:') OR src.payload::json #> '{record,telegram}' IS NOT NULL)"""
+
+
+def outside_reading_scope(store: Store, asset: str) -> bool:
+    """Continuous reading never publishes this copy."""
+    with store._database.connection() as db:
+        return db.execute(f'SELECT 1 FROM origins src WHERE src.asset_id=%s AND {READING_ORIGIN} LIMIT 1',
+                          (asset,)).fetchone() is None
 
 
 def identity(asset: dict[str, Any]) -> dict[str, Any]:

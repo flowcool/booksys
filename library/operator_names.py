@@ -14,6 +14,7 @@ from booksys_core.errors import ResultInputsChanged
 from library import content_screen
 from library.catalog import Catalog
 from library.primitives import LibraryError
+from library.reader_selection import outside_reading_scope
 from library.reading_adult import adult_origin
 from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
 from library.work_identity import normalized
@@ -369,7 +370,13 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
         return 'content_screen'
     if approved(asset):
         return 'already_approved'
-    if (asset.get('work_result') or {}).get('status') in IDENTIFIED:
+    # A copy settled as a duplicate of a peer that reading never publishes can take its place.
+    selection = asset.get('reader_selection') or {}
+    peer = str(selection.get('duplicate_of') or '')
+    replaces = bool(peer) and peer not in publications.reserved
+    if replaces and not outside_reading_scope(catalog.backend(), peer):
+        return 'kept_copy_pending'
+    if not replaces and (asset.get('work_result') or {}).get('status') in IDENTIFIED:
         return 'already_identified'
     if key in publications.reserved or (asset.get('admission') or {}).get('status', 'holding') != 'holding':
         return 'already_published'
@@ -391,6 +398,8 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
             paths[key] = placement.path
         return placement.outcome
     proof = {**row['proof'], 'family': placement.family, 'approval': approval}
+    if replaces:
+        proof['replaced_selection'] = asset.pop('reader_selection')
     work = work_fields(proof)
     if row['author']:
         work['author'] = row['author']
