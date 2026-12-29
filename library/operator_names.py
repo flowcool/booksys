@@ -1,4 +1,4 @@
-"""Operator decisions for BD_X18: approved names and confirmed duplicates."""
+"""Operator decisions for the adult Telegram sources: approved names and confirmed duplicates."""
 from __future__ import annotations
 
 import csv
@@ -10,22 +10,24 @@ import re
 from typing import Any, TYPE_CHECKING
 import unicodedata
 
-from booksys_core.errors import ResultInputsChanged
+from booksys_core.errors import LibraryLockBusy, ResultInputsChanged
 from library import content_screen
 from library.catalog import Catalog
 from library.primitives import LibraryError
 from library.reader_selection import outside_reading_scope
 from library.reading_adult import adult_origin
 from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
+from library.telegram_paths import ADULT_SCOPES
 from library.work_identity import normalized
 from library.work_items import WorkHeld
 
 if TYPE_CHECKING:
     from library.reading import Candidate, ReadingPublisher, Record
+    from library.reading_journal import JournalCache
 
 REASON = 'operator_name'
 METHOD = 'operator-name-v1'
-SCOPE = 'BD_X18'
+FAMILY = 'BD_X18'  # The adult family. It is not the source: every adult scope uses it.
 # The family only owns the series key. Scope, adult marking and screen do not depend on it.
 FAMILIES = tuple(family for family in FAMILY_ROOTS if family != 'Periodical')
 DUPLICATE_REASON = 'operator_duplicate'
@@ -103,7 +105,7 @@ def reading_name(result: dict[str, Any], fields: dict[str, Any],
 
 
 def in_scope(origins: dict[str, dict[str, Any]]) -> bool:
-    return adult_origin(origins, scopes=(SCOPE,))
+    return adult_origin(origins, scopes=ADULT_SCOPES)
 
 
 def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
@@ -145,7 +147,7 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
         try:
             volume, chapter = row['tome'], row['chapitre']
             proof = {'method': METHOD, 'kind': _kind(volume, chapter), 'series': row['serie'],
-                     'title': row['titre'], 'volume': volume, 'chapter': chapter, 'family': SCOPE}
+                     'title': row['titre'], 'volume': volume, 'chapter': chapter, 'family': FAMILY}
             name_of(proof)  # Refuse a number that is not a reading number before normalization.
             for field in ('volume', 'chapter'):
                 if proof[field]:
@@ -193,6 +195,7 @@ class Publications:
     reserved: frozenset[str]  # Every receipt, pending or not.
     confirmed: frozenset[str]  # Confirmed receipts with their file present.
     targets: dict[str, str]  # Reading path key to confirmed asset.
+    cache: JournalCache = field(default_factory=dict)
 
 
 def _publications(catalog: Catalog) -> Publications:
@@ -248,7 +251,7 @@ def _owned_family(book: Candidate, publications: Publications,
 @dataclass
 class Placement:
     outcome: str
-    family: str = SCOPE
+    family: str = FAMILY
     path: str = ''  # The existing copy of the same work.
 
 
@@ -329,7 +332,7 @@ def _exclude(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
     if asset.get('disposition') in ('exclude', 'defer'):
         return 'not_eligible'
     if not in_scope(content_screen.linked_origins(state, key)):
-        return 'not_bd_x18'
+        return 'not_adult_source'
     if key in publications.reserved:
         return 'already_published'
     if key in keepers:
@@ -338,8 +341,11 @@ def _exclude(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
         return 'kept_copy_missing'
     if kept is None or kept == key or kept not in publications.confirmed:
         return 'kept_copy_not_published'
+    # Workers can run. Check the claim first: a publication that ended before it is in this fresh read.
     if _claimed(catalog, key):
         return 'in_progress'
+    if any(record['asset'] == key for record in publications.publisher.records(cache=publications.cache).values()):
+        return 'already_published'
     proof = {'kept_asset': kept, 'kept_target': next(
         (target for target, owner in publications.targets.items() if owner == kept), ''), 'approval': approval}
     proof['previous'] = {name: asset[name] for name in ('disposition', 'disposition_reason') if name in asset}
@@ -353,6 +359,8 @@ def _save(catalog: Catalog, state: dict[str, Any], outcome: str, *, apply_change
             catalog.save(state, expected=state['revision'])
         except ResultInputsChanged:
             return 'inputs_changed'
+        except LibraryLockBusy:
+            return 'in_progress'  # A worker holds this asset. A later run takes the row.
     return outcome
 
 
@@ -401,7 +409,7 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
     if not eligible_asset(asset) or not valid:
         return 'not_eligible'
     if not in_scope(valid) or webtoon_origins(state, key):
-        return 'not_bd_x18'
+        return 'not_adult_source'
     if _claimed(catalog, key):
         return 'in_progress'
     placement = _place(row, publications, listed)

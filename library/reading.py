@@ -40,7 +40,7 @@ UNCONFIRMED_NUMBER = 'Reading issue number is missing or ambiguous'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
 ISSUE_KEY = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
-MAX_READING_JOURNAL_BYTES = 4 * 1024**2
+MAX_READING_JOURNAL_BYTES = 16 * 1024**2
 MAX_NAME_KEYS_BYTES = MAX_READING_JOURNAL_BYTES
 
 

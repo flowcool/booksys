@@ -1,4 +1,4 @@
-"""Operator-approved BD_X18 names, with synthetic names only."""
+"""Operator-approved adult names, with synthetic names only."""
 from __future__ import annotations
 
 from base64 import b64encode
@@ -17,7 +17,7 @@ from library.business_stages import BusinessStages
 from library.catalog import Catalog
 from library.primitives import LibraryError, digest, empty
 from library.reading_names import ReadingName
-from library.telegram_paths import SCOPES
+from library.telegram_paths import ADULT_SCOPES, SCOPES
 from library.telegram_pull import receipt_origin
 from library.work_identity import normalized
 from tests.postgres_fixture import create_catalog
@@ -277,7 +277,7 @@ class ApprovalTests(unittest.TestCase):
         state = empty()
         published, pending, by_path, by_selection, waiting, unnamed, chained, screened, dependent = [
             add(state, index) for index in range(1, 10)]
-        foreign = add(state, 10, scope='BD_Adults')
+        foreign = add(state, 10, scope='BD_FrBe')
         state['assets'][published]['disposition'] = 'pending'
         state['assets'][by_path]['disposition'] = 'pending'
         state['assets'][by_selection]['reader_selection'] = {'duplicate_of': published}
@@ -293,7 +293,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(report['assets'], {
             'already_published': [published, pending], 'excluded': [by_path, by_selection],
             'kept_copy_not_published': [waiting, dependent], 'kept_copy_missing': [unnamed],
-            'kept_by_another_row': [chained], 'content_screen': [screened], 'not_bd_x18': [foreign]})
+            'kept_by_another_row': [chained], 'content_screen': [screened], 'not_adult_source': [foreign]})
 
         record = catalog.backend().get('assets', by_path, media=False)
         self.assertEqual((record['disposition'], record['disposition_reason']),
@@ -364,7 +364,7 @@ class ApprovalTests(unittest.TestCase):
     def test_skips_each_unusable_asset_with_a_reason_and_reruns_without_writes(self):
         state = empty()
         good = add(state, 1)
-        other_scope = add(state, 2, scope='BD_Adults')
+        other_scope = add(state, 2, scope='BD_FrBe')
         screened = add(state, 3, label='underage.cbz')
         identified = add(state, 4, work_result={'status': 'identified', 'work': {'series': 'Known'}})
         deferred = add(state, 5, disposition='defer')
@@ -386,13 +386,60 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(limited['assets'], {'approved': [good]})
         report = self.approve(catalog, *rows)
         self.assertEqual(report['assets'], {
-            'already_approved': [good], 'not_bd_x18': [other_scope],
+            'already_approved': [good], 'not_adult_source': [other_scope],
             'content_screen': [screened, approved_text], 'already_identified': [identified],
             'not_eligible': [deferred], 'in_progress': [claimed], 'unknown_asset': [key(99)],
             'approved': [second]})
         revision = catalog.revision
         self.assertNotIn('approved', self.approve(catalog, *rows)['counts'])
         self.assertEqual(catalog.revision, revision)
+
+    def test_accepts_every_adult_source(self):
+        state = empty()
+        keys = [add(state, index, scope=scope) for index, scope in enumerate(ADULT_SCOPES, 1)]
+        catalog = self.catalog(state)
+        report = self.approve(catalog, *(row(asset, chapter=str(number)) for number, asset in enumerate(keys, 1)))
+        self.assertEqual(report['assets'], {'approved': keys})
+        for asset in keys:
+            self.assertTrue(self.describe(catalog, asset).name.target().startswith('adult/Sample Saga/'))
+
+    def test_a_publication_during_the_run_stops_the_exclusion(self):
+        from library import operator_names
+
+        state = empty()
+        kept, late = add(state, 1), add(state, 2)
+        catalog = self.catalog(state)
+        records = [(kept, '', 'adult/Kept/Kept v01.cbz', False)]
+        self.publish(records)
+        read = operator_names._publications
+
+        def then_publish(value):
+            snapshot = read(value)
+            self.publish([*records, (late, '', 'adult/Late/Late v01.cbz', False)])
+            return snapshot
+
+        with patch.object(operator_names, '_publications', side_effect=then_publish):
+            report = self.approve(catalog, double(late, kept))
+        self.assertEqual(report['assets'], {'already_published': [late]})
+        self.assertNotIn('disposition_reason', catalog.backend().get('assets', late, media=False))
+
+    def test_a_busy_asset_waits_for_a_later_run(self):
+        from booksys_core.errors import LibraryLockBusy
+
+        state = empty()
+        busy, free = add(state, 1), add(state, 2)
+        catalog = self.catalog(state)
+        rows = (row(busy, volume='1'), row(free, volume='2'))
+        save = catalog.save
+
+        def contended(value, *, expected):
+            if busy in value['assets']:
+                raise LibraryLockBusy('Another library operation is active')
+            save(value, expected=expected)
+
+        with patch.object(catalog, 'save', side_effect=contended):
+            self.assertEqual(self.approve(catalog, *rows)['assets'], {'in_progress': [busy], 'approved': [free]})
+        self.assertEqual(self.approve(catalog, *rows)['assets'], {'approved': [busy], 'already_approved': [free]})
 
     def test_discovery_keeps_the_approval_and_schedules_the_copy(self):
         from library.metadata import prepare_enrichment
@@ -458,7 +505,7 @@ class ApprovalTests(unittest.TestCase):
         current = catalog.read()
         current['assets'][asset] = original
         other = empty()
-        add(other, 1, scope='BD_Adults')
+        add(other, 1, scope='BD_FrBe')
         (oid, origin), = other['origins'].items()
         current['origins'][oid] = origin
         current['assets'][asset] = {**original, 'origins': [oid]}
@@ -483,6 +530,35 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         report = json.loads(output.getvalue())
         self.assertEqual((report['applied'], report['counts']), (False, {'approved': 1}))
+
+    def test_cli_applies_beside_discovery_and_another_open_copy(self):
+        from contextlib import redirect_stdout
+        import io
+        import json
+        import sys
+        from library.cli import main
+        from library.operational_state import CopyOperations
+        from library.primitives import lock
+
+        state = empty()
+        asset, copying = add(state, 1), add(state, 2)
+        catalog = self.catalog(state)
+        path = approval(self.folder, row(asset, volume='1'), row(copying, volume='2'))
+        arguments = ['cli', '--state', str(catalog.directory), 'approve-names', str(path), '--label', 'review', '--apply']
+
+        def run():
+            output = io.StringIO()
+            with (patch.object(sys, 'argv', arguments), patch('library.launcher.verify_startup'),
+                  patch.object(CopyOperations, 'has_nonterminal', lambda _, item=None: item in (None, copying)),
+                  redirect_stdout(output)):
+                return main(), json.loads(output.getvalue())
+
+        cycle = catalog.directory / 'library-cycle.lock'
+        with lock(cycle):  # An exclusive manual cycle still stops the command.
+            self.assertEqual(run()[0], 2)
+        with lock(cycle, shared=True):  # Discovery holds the shared lock.
+            code, report = run()
+        self.assertEqual((code, report['assets']), (0, {'approved': [asset], 'in_progress': [copying]}))
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
