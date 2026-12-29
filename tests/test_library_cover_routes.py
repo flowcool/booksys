@@ -6,7 +6,7 @@ from typing import Any
 import unittest
 from unittest.mock import Mock, patch
 
-from library.metadata import prepare_enrichment
+from library.metadata import Providers, prepare_enrichment
 from library.work_enrichment import apply_bdnex_decision, enrich_work
 from library.french_metadata import DiscoveryResult, ReferenceCandidate
 import test_library_cover_guard as guard_tests
@@ -36,6 +36,89 @@ class CoverRouteTests(unittest.TestCase):
                 return []
         return state, row, Public()
 
+    def test_cover_exempt_album_uses_available_metadata_in_the_cbz(self):
+        from datetime import datetime, timezone
+        from xml.etree import ElementTree
+
+        from library.admission import projection, publication_comicinfo
+        from library.metadata import search
+
+        state, row, _ = self.setup_route()
+        key = 'a' * 64
+        state['assets'][key]['embedded']['Title'] = 'Informative Album'
+        state['assets'][key]['origins'] = ['o']
+        state['origins']['o'] = {'sha256': key, 'path': 'Series.cbz'}
+        row.pop('author')
+        row.pop('contributors')
+        url = row['url']
+        policy = 'https://www.bedetheque.com/robots.txt'
+        body = (f'<link rel="canonical" href="{url}">'
+                '<h1><a href="/serie-42-BD-Series.html">Series</a></h1>'
+                '<meta itemprop="name" content="Series - Informative album">'
+                '<meta itemprop="alternativeheadline" content="Tome 2">'
+                '<meta itemprop="datePublished" content="2022-04-03">'
+                '<meta itemprop="genre" content="Franco-Belge - Adventure">'
+                '<span itemprop="description">A short summary.</span>'
+                '<span itemprop="publisher">Sample Press</span>'
+                '<div class="liste-auteurs"><span><a>Sample Writer</a><small>Scénario</small></span>'
+                '<span><a>Sample Artist</a><small>Dessin</small></span></div>')
+        response = {'status': 'ok', 'candidates': [row], 'decision': {'status': 'selected',
+                    'reason': 'strong', 'edition_ref': row['edition_ref']}}
+        snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        description = {'Summary': 'A short summary.', 'Year': '2022', 'Month': '4', 'Day': '3',
+                       'Publisher': 'Sample Press', 'Writer': 'Sample Writer', 'Penciller': 'Sample Artist',
+                       'Genre': 'Adventure'}
+        for case, page_status, requested in (
+            ('cached', 'parsed', []),
+            ('cache miss', 'parsed', [policy, url]),
+            ('edition conflict', 'parsed', [policy, url]),
+            ('unavailable', 'unavailable', [policy, url]),
+            ('budget exhausted', 'unavailable', [policy]),
+            ('wrong reference', 'album_identity_mismatch', [policy, url]),
+            ('wrong title', 'album_identity_mismatch', [policy, url]),
+            ('wrong series', 'album_identity_mismatch', [policy, url]),
+            ('wrong number', 'album_identity_mismatch', [policy, url]),
+        ):
+            with self.subTest(case=case):
+                page = {'wrong reference': body.replace('123.html', '456.html'),
+                        'wrong title': body.replace('Informative album', 'Different album'),
+                        'wrong series': body.replace('>Series<', '>Other series<'),
+                        'wrong number': body.replace('Tome 2', 'Tome 3'),
+                        'edition conflict': body + '<dl class="bdt-sheet--compact">'
+                        '<dt>Identifiant</dt><dd>456</dd><dt>Editeur</dt><dd>Other Press</dd></dl>',
+                        }.get(case, body)
+                fetch = Mock(side_effect={policy: (200, 'User-agent: *\nAllow: /'),
+                                          url: (503, '') if case == 'unavailable' else (200, page)}.__getitem__)
+                retained = {url: {'status': 'ok', 'body': page, 'expires': 0, 'retrieved_at': now.isoformat()}}
+                cache = Mock()
+                cache.get.side_effect = (retained if case == 'cached' else {}).get
+                budget = {'cached': 0, 'budget exhausted': 1}.get(case, 2)
+                with (patch('library.operational_state.ProviderCache', return_value=cache),
+                      patch('booksys_core.network_admission.configured_budget', return_value=None),
+                      patch('library.bdnex.configured_client', return_value=SimpleNamespace(match=lambda *a, **kw: response)),
+                      patch('library.metadata.time.sleep')):
+                    providers = Providers(Path('cache'), fetch=fetch, binary_fetch=self.fail, budget=budget)
+                    found, outcome = search(snapshot, key, providers, [], now=now)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], requested)
+                self.assertEqual(providers.budget, budget - len(requested))
+                asset = found['assets'][key]
+                result = asset['work_result']
+                self.assertEqual(outcome.outcome, 'done')
+                self.assertEqual(result['status'], 'identified')
+                self.assertEqual(result['evidence']['cover_confirmation']['result'], 'exempt')
+                self.assertEqual(result['exact_page_attempts'], [{'edition_ref': row['edition_ref'], 'status': page_status}])
+                root = ElementTree.fromstring(publication_comicinfo(asset, projection(found, key), key))
+                self.assertEqual([root.findtext(tag) for tag in ('Title', 'Series', 'Number')],
+                                 ['Informative Album', 'Series', '2'])
+                exported = {tag: root.findtext(tag) for tag in description}
+                if case == 'edition conflict':
+                    self.assertIn('publisher', result['field_conflicts'])
+                    self.assertEqual(exported, {**dict.fromkeys(description),
+                                                'Summary': 'A short summary.', 'Genre': 'Adventure'})
+                else:
+                    self.assertEqual(exported, description if page_status == 'parsed' else dict.fromkeys(description))
+
     def test_numbered_comicinfo_title_requires_an_agreeing_issue(self):
         from bdnex_service.engine import Engine
 
@@ -60,7 +143,7 @@ class CoverRouteTests(unittest.TestCase):
         snapshot = SimpleNamespace(result_set=lambda *a, media=True: deepcopy(state))
         with patch('library.work_enrichment.discover', return_value=DiscoveryResult('no_candidate')):
             result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
-            self.assertEqual(result['exact_page_attempts'], [])
+            self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'parsed'}])
             self.assertEqual(result['status'], 'identified')
             self.assertEqual(result['work']['title'], 'Informative Album')
             self.assertEqual(result['candidate_concordance']['mode'], 'cov')
@@ -86,7 +169,7 @@ class CoverRouteTests(unittest.TestCase):
                 with self.subTest(captured_issue=bool(hints)):
                     state['assets'][key]['captured_hints'] = hints
                     result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
-                    self.assertEqual(result['exact_page_attempts'], [])
+                    self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'parsed'}])
                     self.assertEqual(result['status'], 'identified')
                     self.assertEqual(result['candidate_concordance']['mode'], 'cov')
 
@@ -141,16 +224,17 @@ class CoverRouteTests(unittest.TestCase):
             candidates[:] = [row, {**other, 'title': 'Other Album'}]
             pages.clear()
             result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
-            self.assertEqual(pages, [])
+            self.assertEqual(pages, [row['url']])
             self.assertEqual(result['status'], 'identified')
             self.assertEqual(result['candidate_concordance']['mode'], 'cov')
 
             title = 'Conflicting Album'
             pages.clear()
             result = prepare_enrichment(snapshot, key, providers, [])['assets'][key]['work_result']
-            self.assertEqual(pages, [])
+            self.assertEqual(pages, [row['url']])
             self.assertEqual(result['status'], 'identified')
             self.assertEqual(result['candidate_concordance']['mode'], 'cov')
+            self.assertEqual(result['exact_page_attempts'], [{'edition_ref': '123', 'status': 'album_identity_mismatch'}])
 
             for label, embedded, row_changes, expected in (
                 ('ambiguous', {'Series': 'Series', 'Number': '2'}, {'series': 'Series'}, 'review'),

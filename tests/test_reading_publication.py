@@ -893,6 +893,7 @@ class ContinuousReadingTests(unittest.TestCase):
             ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('rejected-page', {}, 'bd/_oneshots/Album seul.cbz', ''),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
             ('adult-series', {'family': 'BD_X18', 'series': 'Old series', 'number': '2'},
@@ -930,10 +931,13 @@ class ContinuousReadingTests(unittest.TestCase):
                     'work': {'family': 'BD', 'title': 'Album seul', **fields},
                     ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
                 }
-                if case == 'special-cached':
+                if case in ('special-cached', 'rejected-page'):
                     cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
                     cache.retain(album_url, {'status': 'ok', 'body':
                         '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>'})
+                if case == 'rejected-page':
+                    state['assets'][asset_id]['work_result']['attempts'] = [
+                        {'url': album_url, 'status': 'album_identity_mismatch', 'reason': ''}]
                 proof = {'method': 'bedetheque-one-shot-v1',
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',

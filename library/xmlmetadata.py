@@ -208,8 +208,11 @@ def work_comicinfo(asset: dict[str, Any], work: dict[str, Any], *, source_count:
         if field not in fields:
             continue
         value = fields[field]
-        if field == 'genres' and isinstance(value, list):
-            value = ', '.join(str(item) for item in value)
+        if field == 'genres':
+            if isinstance(value, list):
+                value = ', '.join(str(item) for item in value)
+            if not value and field not in overrides:
+                continue  # An empty classification gives no genre assertion.
         elements.pop(tag, None)
         if value is not None and value != '':
             element = ElementTree.Element(tag)

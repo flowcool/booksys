@@ -208,6 +208,24 @@ affected assets. The copies worker uses the existing journal and keeps the
 previous copies for recovery. Verify the holding copies before resuming
 metadata. Keep the originals, receipts, and evidence fields.
 
+## Album metadata on first publication
+
+New concordant BDneX matches that pass the cover exemption can add descriptions,
+dates, publishers, credits and genres from their Bedetheque album page. A stored
+successful page costs no album request. On a cache miss, the worker uses the
+existing Bedetheque request budget. A failed or contradictory page stays in the
+attempt history. The accepted identity continues without its metadata.
+
+Check the accepted record and `ComicInfo.xml` in a newly published CBZ. An empty
+accepted genre keeps the source `Genre`. Booksys does not schedule a backfill for
+accepted records. The reading receipt still reserves the first published file.
+
+Rollback uses the v0.4.12 worker images with the existing PostgreSQL state and
+reading receipts. The older workers read the same record fields and keep stored
+metadata. They skip album metadata on new cover-exempt matches and can omit the
+source genre on later exports with an empty genre list. Their one-shot check
+reads cached special edition markers without the new page mismatch check.
+
 ## Submit completed Telegram documents
 
 Prepare a private JSON Lines file with one line per completed document.

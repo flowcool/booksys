@@ -265,7 +265,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise WorkHeld('Current metadata does not match the committed admission', reason='identity_unknown')
     if book.naming().kind == 'one-shot':
-        albums = set(accepted_bedetheque_albums(asset['work_result']))
+        albums = set(accepted_bedetheque_albums(asset['work_result'], use_page=True))
         if albums:
             cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
             for url in albums:

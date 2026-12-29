@@ -336,8 +336,21 @@ publisher, dates, ISBN, genres and adult/age fields when supported. Unknown valu
 stay empty. Preserve explicit operator corrections across later enrichment.
 A secondary-field conflict does not erase other supported fields.
 
+After a new R3 match passes the existing cover exemption, read its album page
+for metadata. Use a retained successful page first, even after its refresh
+date. On a cache miss, use the normal robots policy, pacing and request budget.
+Check the canonical album ID, series, issue and known title against the accepted
+reference. A standalone page may repeat its title as the series heading.
+Keep the accepted identity. Record a mismatch and ignore the page, including its
+series link and special edition markers. Record a failed read without deferring
+the identification. Keep only the descriptive fields supported across the
+visible edition records and keep the sources of those fields.
+
 Keep a readable fiche and the central machine-readable reference. Write supported
 ComicInfo fields into each CBZ. Retain the original ComicInfo bytes in the asset.
+Keep the source `Genre` if the accepted work supplies no genre. A qualified
+genre replaces it. An explicit override or unresolved genre conflict still takes
+priority.
 
 Publish each reading copy once. Use the accepted family, series and issue at first
 publication. Keep the asset and issue in the durable reading journal. A later
