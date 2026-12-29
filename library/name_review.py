@@ -16,10 +16,11 @@ from library.catalog import Catalog
 from library.identification_limit import manual_reason
 from library.names import parse_name
 from library.primitives import LibraryError
+from library.reading_adult import adult_origin
 from library.printed_model import words
 from library.private_units import CHAPTER, CHAPTER_RANGE, EXTRACT, FULL_ALBUM, IMAGE_COMPILATION
 from library.series_evidence import series_name
-from library.telegram_paths import ADULT_SCOPES, SCOPES
+from library.telegram_paths import ADULT_SCOPES, SCOPES, without_signature
 
 if TYPE_CHECKING:
     from library.operator_names import Publications
@@ -51,7 +52,7 @@ def _accounted(label: str, name: Name) -> bool:
 
 def parse_label(value: str) -> Name | None:
     """Read one complete name. Return None when the label has no volume or chapter."""
-    value = normalize('NFC', value.split('@', 1)[0]).strip()  # A channel tag is not part of the name.
+    value = without_signature(normalize('NFC', value)).strip()
     label = value.replace('_', ' ').strip()
     if (FULL_ALBUM.search(words(label)) or EXTRACT.search(label) or IMAGE_COMPILATION.match(words(label))
             or CHAPTER_RANGE.search(label)):
@@ -140,7 +141,7 @@ def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]], publica
 def export_names(catalog: Catalog, scopes: list[str], output: Path) -> dict[str, Any]:
     """Write a new list. Read the catalogue and the reading journal only."""
     from library.admission import eligible_asset
-    from library.operator_names import IDENTIFIED, MAX_LIST_BYTES, _publications, in_scope
+    from library.operator_names import IDENTIFIED, MAX_LIST_BYTES, _publications
 
     if not scopes or set(scopes) - set(ADULT_SCOPES):
         raise LibraryError('Name review accepts only the adult Telegram sources')
@@ -164,9 +165,10 @@ def export_names(catalog: Catalog, scopes: list[str], output: Path) -> dict[str,
         elif (asset.get('reader_selection') or {}).get('duplicate_of'):
             skipped['duplicate_copy'] += 1
         else:
+            # Another channel can give the same file another name. Use only the requested sources.
             origins = sorted((origin for origin in content_screen.linked_origins(state, key).values()
                               if origin.get('availability') == 'validated' and origin.get('sha256') == key
-                              and in_scope({'': origin})), key=lambda origin: origin['telegram']['message'])
+                              and adult_origin({'': origin}, scopes=tuple(scopes))), key=lambda origin: origin['telegram']['message'])
             if origins:
                 rows.append(_row(key, asset, origins, publications, listed))
             else:

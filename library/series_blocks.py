@@ -14,7 +14,7 @@ from library.content_screen import excluded, folded, linked_origins, operator_bl
 from library.names import parse_name
 from library.primitives import LibraryError, digest
 from library.reading_adult import adult_origin
-from library.telegram_paths import SCOPES
+from library.telegram_paths import SCOPES, without_signature
 
 SETTING = 'BOOKSYS_SERIES_BLOCKS_FILE'
 MAX_BYTES = 1024**2
@@ -127,7 +127,7 @@ def _forms(value: str) -> Iterator[str]:
     """The whole text, and the series that precedes an explicit volume or chapter number."""
     from library.private_units import CHAPTER
 
-    value = value.split('@', 1)[0].strip()[:MAX_TEXT]  # A channel tag is not part of the name.
+    value = without_signature(value).strip()[:MAX_TEXT]
     text = value.replace('_', ' ').strip()
     yield folded(text)
     if marker := CHAPTER.search(text):

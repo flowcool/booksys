@@ -383,7 +383,9 @@ read as a formula starts with an apostrophe.
 Check each row. Write `OUI` in `decision` to accept a name. For a row without
 a proposal, also fill in the name fields and `nom_final`. Then run
 `approve-names`. The report counts the files that the list does not contain:
-screened, identified, published, excluded or duplicate files. It also counts
+screened, identified, published, excluded or duplicate files. If another
+channel sent the same file, the list uses only the names and captions of the
+requested sources. The report also counts
 `bundle_member` files, because `approve-names` accepts only a file with its own
 Telegram receipt.
 
@@ -405,7 +407,8 @@ files when they read them.
 
 To resolve a file, approve its name with `approve-names`, or give an exact
 catalogue reference with `enrich --asset <asset-sha256> --source <provider>:<reference>`.
-To search exact files again, use:
+`enrich` without `--source` is a search like the others: it counts, and it does
+not search a file in manual treatment. To search exact files again, use:
 
 ```bash
 python -m library.cli --state <state-directory> reset-identification <asset-sha256>...
@@ -449,7 +452,10 @@ rules:
 - `sources` are Telegram source names, such as the funnel shows.
 - `names` ignore case, accents and punctuation. `Example Series` matches
   `Example_Series T03.cbz`, `Example Series - 03.cbz` and `example series ch 4.cbz`.
-  It does not match `Example Series 3.cbz` or `[Author] Example Series T03.cbz`:
+  A final channel signature is not part of the name: a known handle, such as
+  `@BD_X18`, or an `@handle` after a space or in brackets. `Example Series@Home` is
+  another name and does not match. The rule also does not match
+  `Example Series 3.cbz` or `[Author] Example Series T03.cbz`:
   a bare number or a prefix can belong to another series. Use a pattern for these.
 - `patterns` are regular expressions for the same text. The text has lower
   case letters without accents and one space between words. A pattern must start

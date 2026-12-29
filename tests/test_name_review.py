@@ -29,6 +29,9 @@ class ProposalTests(unittest.TestCase):
                 ([('Quiet Saga T03.cbz', 'Quiet Saga - Tome 3 - Night')], ('Quiet Saga', '3', '', 'Night')),
                 ([('Quiet Saga 3.cbz', 'Quiet Saga - Tome 3')], ('Quiet Saga', '3', '', '')),
                 ([('Quiet Saga T03.cbz', ''), ('quiet saga - 03.cbz', '')], ('Quiet Saga', '3', '', '')),
+                ([('Quiet Saga T03@BD_X18.cbz', '')], ('Quiet Saga', '3', '', '')),
+                ([('Quiet Saga T03 [@Uploader].cbz', '')], ('Quiet Saga', '3', '', '')),
+                ([('Quiet@Home ch 3.cbz', '')], ('Quiet@Home', '', '3', '')),
                 ([('Lonely Title.cbz', 'New this week')], None)):
             with self.subTest(labels):
                 self.assertEqual(propose(labels), expected)
@@ -38,6 +41,7 @@ class ProposalTests(unittest.TestCase):
                 [('Quiet Saga ch 1-3.cbz', '')], [('Quiet Saga ch 1 ch 2.cbz', '')],
                 [('Quiet Saga T03 ch 4.cbz', '')], [('Quiet Saga ch 3.5.cbz', '')],
                 [('Quiet Saga ch 3 extra words.cbz', '')], [('[Artist] Quiet Saga T03.cbz', '')],
+                [('Quiet Saga T03@Home.cbz', '')], [('Quiet Saga T03.cbz', 'Quiet Saga@Home - Tome 3')],
                 [('Quiet Saga T03 [preview].cbz', '')], [('Quiet Saga - T03 - Album complet.cbz', '')],
                 [('Quiet Saga T03.cbz', 'Quiet Saga - Tome 4')], [('Quiet Saga T03.cbz', 'Other Saga - Tome 3')],
                 [('Quiet Saga - T03 - Night.cbz', 'Quiet Saga - T03 - Day')],
@@ -125,6 +129,21 @@ class NameReviewTests(unittest.TestCase):
         catalog = create_catalog(self, self.folder / 'state', state)
         report = export_names(catalog, ['BD_X18'], self.folder / 'review.csv')
         self.assertEqual((report['rows'], report['skipped']), (0, {'bundle_member': 1}))
+
+    def test_uses_only_the_receipts_of_the_requested_sources(self):
+        state = empty()
+        asset = add(state, 1, label='Other Story T09.cbz', scope='Hentais_Scans_World')
+        first = dict(state['assets'][asset])
+        add(state, 2, label='Quiet Saga T03.cbz', digest=asset)
+        state['assets'][asset]['origins'] += first['origins']
+        catalog = create_catalog(self, self.folder / 'state', state)
+        for scope, message, name in (('BD_X18', '2', 'Quiet Saga v03'), ('Hentais_Scans_World', '1', 'Other Story v09')):
+            output = self.folder / f'{scope}.csv'
+            export_names(catalog, [scope], output)
+            row = self.rows(output)[asset]
+            self.assertEqual((row['canal'], row['message'], Path(row['nom_final']).stem), (scope, message, name))
+        export_names(catalog, ['BD_X18', 'Hentais_Scans_World'], self.folder / 'both.csv')
+        self.assertEqual(self.rows(self.folder / 'both.csv')[asset]['motif'], 'doubtful_name')
 
     def test_refuses_another_source(self):
         catalog = create_catalog(self, self.folder / 'state', empty())

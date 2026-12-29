@@ -25,6 +25,16 @@ ADULT_SCOPES = ("BD_X18", "Hentais_Scans_World", "BD_Adults")
 FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 
 
+# A channel signs a file name with its handle. An `@` inside a name is part of the name.
+_SIGNATURE = re.compile(
+    r"(?:[\s_]*@(?:" + "|".join(scope.replace("_", "[_ ]") for scope in SCOPES)
+    + r")|[\s_]+@\w+|[\s_]*(?:\[\s*@\w+\s*\]|\(\s*@\w+\s*\)))\s*$", re.I)
+
+
+def without_signature(text: str) -> str:
+    return _SIGNATURE.sub("", text)
+
+
 def telegram_filename(value: object) -> str:
     if (not isinstance(value, str) or not value or value.startswith((".", "ug-tmp"))
             or re.search(r"[/\\\x00-\x1f\x7f-\x9f\ud800-\udfff]", value)
