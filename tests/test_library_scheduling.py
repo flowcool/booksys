@@ -29,6 +29,43 @@ class SchedulingTests(unittest.TestCase):
             queue[0]['links'][0]['status'] = 6  # temporary offline
             self.assertEqual(routing_candidates(queue, {source: entry}, state, {}), [])
 
+    def test_completed_truncated_image_can_route_but_partial_or_changed_input_waits(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        from library.scheduling import routing_candidates
+        from mirror_routing import route_package
+
+        source = 'https://fixture.bookys-ebooks.com/comics/example'
+        url = 'https://primary.example/one'
+        entry = {'status': 'queued', 'package_id': 7, 'name': 'Booksys-fixture',
+                 'primary_host': 'primary', 'primary_links': [url]}
+        package = {'pid': 7, 'name': entry['name'], 'folder': 'original', 'dest': 1,
+                   'links': [{'fid': 4, 'url': url, 'status': 0}]}
+        origin = {'source': source, 'pid': 7, 'fid': 4, 'availability': 'rejected'}
+        state = {'origins': {'o': origin}}
+        client = Mock(admission=None, mutation=None)
+        client.call.return_value = package
+        with TemporaryDirectory() as temp, patch('mirror_routing.NativeHistory') as history, \
+                patch.dict('os.environ', BOOKSYS_NATIVE_DOWNLOAD_HOSTS='primary.example'):
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
+            history.return_value.routing.return_value = {'schema': 1, 'packages': {}}
+            root = Path(temp)
+            for status, reason, eligible in (
+                (0, 'OSError: image file is truncated (2 bytes not processed)', True),
+                (12, 'OSError: image file is truncated (2 bytes not processed)', False),
+                (0, 'Bundle source changed since extraction intent', False),
+                (0, 'image decoding timed out', False),
+            ):
+                with self.subTest(status=status, reason=reason):
+                    package['links'][0]['status'] = status
+                    origin['reason'] = reason
+                    self.assertEqual(routing_candidates([package], {source: entry}, state, {}),
+                                     [source] if eligible else [])
+                    result = route_package(client, source, entry, {}, state, root / 'in',
+                                           root / 'routing.yaml')
+                    self.assertEqual(result['outcome'], 'exhausted' if eligible else 'pending')
+
     def test_native_fallback_uses_qualified_complete_set_or_leaves_failure_in_pyload(self):
         from copy import deepcopy
         from pathlib import Path
