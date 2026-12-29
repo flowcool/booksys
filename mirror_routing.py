@@ -78,14 +78,15 @@ def route_package(client: Any, source: str, entry: dict[str, Any], record: dict[
                   state: dict[str, Any], reception: Path, path: Path, *, apply: bool = False,
                   availability: dict[str, Any] | None = None,
                   completions: list[OperationalCompletion] | None = None,
-                  task_attempt: tuple[str, int] | None = None) -> dict[str, Any]:
+                  task_attempt: tuple[str, int] | None = None, allow_new_fallback: bool = True) -> dict[str, Any]:
     from booksys_core.downloader import references
     from booksys_core.values import digest
     with references([{'kind': 'source', 'id': digest(source)},
                      {'kind': 'operation', 'id': digest(['routing', entry.get('package_id')])}]):
         with native_operation(client, 'routing:' + source, path):
             result = _route_package(client, source, entry, record, state, reception, path,
-                                    apply=apply, availability=availability,completions=completions, task_attempt=task_attempt)
+                                    apply=apply, availability=availability,completions=completions,
+                                    task_attempt=task_attempt, allow_new_fallback=allow_new_fallback)
             if apply and result['outcome'] in ('retired', 'unchanged', 'parked', 'fallback_wait', 'fallback_active'):
                 native_receipt(digest(result))
             return result
@@ -95,7 +96,7 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
                    state: dict[str, Any], reception: Path, path: Path, *, apply: bool = False,
                    availability: dict[str, Any] | None = None,
                   completions: list[OperationalCompletion] | None = None,
-                  task_attempt: tuple[str, int] | None = None) -> dict[str, Any]:
+                   task_attempt: tuple[str, int] | None = None, allow_new_fallback: bool = True) -> dict[str, Any]:
     """Read-only plan unless apply=True; caller owns operation authorization."""
     if path.resolve().is_relative_to(reception.resolve()):
         raise CollectionError('Private routing journal must stay outside reception')
@@ -126,6 +127,8 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
             operation = None  # an entry of an earlier package that had this id
         if operation and operation.get('phase') in ('stopped', 'active', 'restored') and (operation.get('kind') == 'park' or operation.get('phase') in ('active', 'restored')):
             return {'outcome': 'unchanged', 'pid': pid}
+        if not allow_new_fallback and operation is None:
+            return {'outcome': 'fallback_paused', 'pid': pid}
         configured_hosts = os.environ.get(NATIVE_DOWNLOAD_HOSTS_ENV)
         primary = entry.get('primary_links') or (entry.get('links') if entry.get('primary_host') else None)
         if not primary:
@@ -227,6 +230,8 @@ def _route_package(client: Any, source: str, entry: dict[str, Any], record: dict
             return {'outcome': 'fallback_active', 'pid': pid}
         attempt = 'Booksys-fallback-' + hashlib.sha256((source + operation['fallback_host']).encode()).hexdigest()[:24]
         if operation['phase'] == 'stopped':
+            if not allow_new_fallback:
+                return {'outcome': 'fallback_paused', 'pid': pid}
             due_at = operation.get('fallback_not_before')
             if due_at is not None:
                 current = owned_package(client, entry)

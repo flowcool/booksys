@@ -15,6 +15,7 @@ from library.catalog import Catalog
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.postgres import DeadlineConnection
+from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError, LibraryLockBusy
 from library.reader_selection import identity, output_pages, same_scan_work, scan_resolution
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
@@ -105,7 +106,7 @@ class ReadingContinuous:
                               lease_seconds=STEP_SECONDS + 10)
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
-                               gate=self.publication_gate, claim=self.claim)
+                               gate=self.publication_gate, claim=self.claim, receipt=self.readback)
         self.retirement = ReadingRetirement(catalog, reception, library, publisher) if reception else None
         self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
@@ -465,8 +466,16 @@ class ReadingContinuous:
         previous += tuple(f'{version}:{self.cutoff.isoformat()}{scope}{proof}'
                           for version in ('reading-copy-v3', PREVIOUS_METHOD)
                           for scope in scopes for proof in ('', ':one-shot'))
+        pending = [record['asset'] for record in self.records.values() if record['pending']] if adult_only_enabled() else None
         return self.work.claim('reading', 'reading', now=now, method=methods, expired_methods=previous,
-                               wait_for_stage='metadata')
+                               wait_for_stage='metadata', recovery_items=pending)
+
+    def readback(self, task: Task) -> StepResult:
+        records = self.publisher.records(cache=self.journal_cache)
+        prior = reservation(records, task.entity)
+        if prior is None:
+            return StepResult('absent')
+        return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
 
     def publication_view(self, now: datetime) -> tuple[str, dict[str, Record]]:
         if self.publisher.paused:

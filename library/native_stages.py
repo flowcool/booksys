@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ import yaml
 from booksys_core.errors import CollectionError
 from library.catalog import Catalog
 from library.primitives import LibraryError, digest, lock
+from library.processing_scope import adult_only_enabled
 from library.stage_model import Task, StepResult, Obligation, METHODS
 from library.stage_tasks import StageTasks
 from library.intake import intake_revision
@@ -291,7 +292,11 @@ class NativeStages:
                     state if is_retired else self.catalog.result_set('retire', origin_refs(self.catalog, source), media=False),
                     self.reception, self.collector/'mirror-routing.yaml', apply=True,
                     availability=None if is_retired or has_primary or NATIVE_DOWNLOAD_HOSTS_ENV in os.environ else public_hosts(),
-                    completions=completions,task_attempt=attempt)
+                    completions=completions, task_attempt=attempt, allow_new_fallback=not adult_only_enabled())
+                if value['outcome'] == 'fallback_paused':
+                    return StepResult('defer', due_at=now + timedelta(minutes=5),
+                                      diagnostic={'reason': 'domain_prerequisites',
+                                                  'message': 'New Bookys fallback is paused in adult-only mode'})
                 if value['outcome'] == 'fallback_wait':
                     return StepResult('defer', due_at=datetime.fromtimestamp(value['due_at'], timezone.utc),
                                       diagnostic={'reason': 'domain_prerequisites',

@@ -75,7 +75,8 @@ def task_view(item: Item, *, source_guard: str = '') -> Task:
     stamp = instant(item.ready_at)
     key = Obligation(item.stage, item.item, item.input_rev, item.method).key
     return Task(key, item.stage, item.item, item.input_rev, item.method, stamp, stamp, source=item.source,
-                generation=item.attempts, attempts=item.attempts, status='active', source_guard=source_guard)
+                generation=item.attempts, attempts=item.attempts, status='active', source_guard=source_guard,
+                recovery_only=item.recovery_only)
 
 
 class WorkActor:
@@ -176,8 +177,9 @@ class WorkActor:
                     self.report('completed', item=item, outcome='done')
                     return 'done'
                 return 'idle'
-            if reason != 'inputs_changed' and self.receipt is not None:
-                readback = item.attempts > 1
+            if (reason != 'inputs_changed' and self.receipt is not None
+                    and (item.stage != 'reading' or item.recovery_only)):
+                readback = item.recovery_only or item.attempts > 1
                 if not readback and item.stage == 'copies' and reason and reason != 'nas_unavailable':
                     from library.operational_state import CopyOperations
 
@@ -196,6 +198,12 @@ class WorkActor:
                     settled = self._reconcile(item, task, now=self._now(now))
                     if settled != 'absent':
                         return settled
+            if item.recovery_only and item.stage in ('copies', 'reading'):
+                # The filter opened only this journal. A missing or changed proof
+                # must never fall through to a fresh copy or reading publication.
+                return self._wait(item, reason or 'copy_readback_pending',
+                                  work_diagnostic({'reason': reason or 'copy_readback_pending'}, deferred=True),
+                                  stamp=self._now(now))
             if reason != 'inputs_changed' and item.attempts > self.work.max_attempts.get(item.stage, item.attempts):
                 raise LibraryError('Attempts exhausted after claim expiry')
             if reason is None:

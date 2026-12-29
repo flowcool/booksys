@@ -53,6 +53,126 @@ class WorkActorTests(unittest.TestCase):
         with self.store._database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
 
+    def test_adult_only_pauses_standard_intake_and_preserves_its_place(self) -> None:
+        from library.telegram_paths import SCOPES
+        from library.primitives import telegram_origin_folder
+        from library.telegram_pull import TelegramPull, receipt_origin
+
+        catalog = Catalog(self.store.directory, store=self.store)
+        state = catalog.read()
+        items = []
+        for index, scope in enumerate(('BD_FrBe', 'BD_X18', 'BD_Adults'), 1):
+            channel, topic = SCOPES[scope]
+            key, origin = receipt_origin({
+                'peer': channel, 'topic': topic, 'message': index,
+                'path': f'{scope}/{index}_Album.cbz',
+                'original_name': 'Album.cbz', 'size': 100, 'sha256': 'a' * 64,
+                'completion_proof': 'native', 'completion_ref': f'receipts/{index}.json',
+            }, scope)
+            if scope == 'BD_Adults':
+                path = str(telegram_origin_folder(channel, index) / origin['telegram']['original_name'])
+                origin.update(source='external:' + path, path=path)
+            state['origins'][key] = origin
+            item = 'external-' + key
+            self.work.add('intake', item, input_rev='r', method='m', now=T0 + timedelta(seconds=index))
+            items.append(item)
+        catalog.save(state, expected=state['revision'])
+
+        now = T0 + timedelta(minutes=1)
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1', 'BOOKSYS_TELEGRAM_PULL': '1',
+                                     'BOOKSYS_TELEGRAM_SCOPES': 'BD_FrBe,BD_X18,BD_Adults'}):
+            self.assertEqual(TelegramPull.configured(catalog).scopes, ('BD_X18', 'BD_Adults'))
+            for expected in items[1:]:
+                claimed = self.work.claim('intake', 'worker', now=now)
+                self.assertIsNotNone(claimed)
+                self.assertEqual(claimed.item, expected)
+            self.assertIsNone(self.work.claim('intake', 'worker', now=now))
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '0'}):
+            resumed = self.work.claim('intake', 'worker', now=now)
+            self.assertIsNotNone(resumed)
+            self.assertEqual((resumed.item, resumed.ready_at, resumed.attempts),
+                             (items[0], T0 + timedelta(seconds=1), 1))
+
+    def test_adult_only_limits_asset_claims_and_preserves_saved_effects(self) -> None:
+        catalog = Catalog(self.store.directory, store=self.store)
+        state = catalog.read()
+        standard, adult = 'a' * 64, 'b' * 64
+        self.copies_asset(state, standard)
+        self.copies_asset(state, adult)
+        state['assets'][adult]['work_result'] = {
+            'status': 'identified', 'work': {'family': 'BD_X18'},
+        }
+        catalog.save(state, expected=state['revision'])
+        now = T0 + timedelta(minutes=1)
+
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1'}):
+            for stage in ('evidence', 'metadata', 'copies', 'reading'):
+                with self.subTest(stage=stage):
+                    self.work.add(stage, standard, input_rev='c' * 64, method='m', now=T0)
+                    self.work.add(stage, adult, input_rev='c' * 64, method='m', now=T0 + timedelta(seconds=1))
+                    claimed = self.work.claim(stage, 'worker', now=now)
+                    self.assertIsNotNone(claimed)
+                    self.assertEqual(claimed.item, adult)
+                    self.assertIsNone(self.work.claim(stage, 'worker', now=now))
+            self.work.add('collection', 'mixed', input_rev='r', method='m', now=T0)
+            self.assertIsNone(self.work.claim('collection', 'worker', now=now))
+            self.work.add('routing', 'existing', input_rev='r', method='m', now=T0)
+            claimed = self.work.claim('routing', 'worker', now=now)
+            self.assertEqual(claimed.item, 'existing')
+
+            proof = copy_operation(standard, standard[:32], phase='prepared')
+            CopyOperations(self.store._database, 'admission').phase(proof)
+            writer = Mock(side_effect=AssertionError('The adult pause allowed a new standard copy'))
+            receipt = Mock(return_value=('absent', 'no durable result'))
+            actor = self.actor(writer, queue='copies', receipt=receipt)
+            actor.step(now=now)
+            receipt.assert_called_once()
+            writer.assert_not_called()
+            claimed = self.work.claim('evidence', 'worker', now=now,
+                                      batch_phase='finished', batch_members=[standard])
+            self.assertEqual(claimed.item, standard)
+            self.assertTrue(claimed.recovery_only)
+
+    def test_reading_does_not_replace_a_missing_recovery_journal_during_the_pause(self) -> None:
+        from library.reading_continuous import ReadingContinuous
+
+        catalog = Catalog(self.store.directory, store=self.store)
+        publisher = Mock()
+        reading = ReadingContinuous(catalog, self.dir / 'library', publisher, T0)
+        self.addCleanup(reading.close)
+        asset = 'a' * 64
+        reading.records = {'old': {'asset': asset, 'pending': True}}
+        reading.work.add('reading', asset, input_rev='r', method=reading.method, now=T0)
+        # Discovery saw a pending journal. Only read it back, even if it is now absent.
+        publisher.records.return_value = {}
+        with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1'}):
+            self.assertEqual(reading.actor.step(now=T0, gate_result=''), 'defer')
+        publisher.records.assert_called_once()
+        publisher.publish.assert_not_called()
+
+    def test_adult_only_stops_new_mixed_fallbacks_even_after_parking(self) -> None:
+        from contextlib import nullcontext
+        from mirror_routing import route_package
+
+        source = 'https://bookys-ebooks.com/item'
+        url = 'https://example.invalid/book'
+        client = Mock()
+        package = {'pid': 1, 'links': [{'fid': 1, 'url': url, 'status': 8}]}
+        entry = {'package_id': 1, 'primary_links': [url]}
+        with patch('mirror_routing.native_operation', return_value=nullcontext()), \
+                patch('mirror_routing.owned_package', return_value=package), \
+                patch('mirror_routing.NativeHistory') as history:
+            history.return_value.retirements.return_value = {'schema': 1, 'acquisitions': {}}
+            for packages in ({}, {'1': {'source': source, 'phase': 'stopped', 'kind': 'fallback',
+                                        'fallback_host': 'example.invalid'}}):
+                with self.subTest(packages=packages):
+                    history.return_value.routing.return_value = {'schema': 1, 'packages': packages}
+                    result = route_package(client, source, entry, {}, {'origins': {}}, self.dir / 'downloads',
+                                           self.dir / 'mirror-routing.yaml', apply=True, allow_new_fallback=False)
+                    self.assertEqual(result['outcome'], 'fallback_paused')
+            client.call.assert_not_called()
+            history.return_value.route.assert_not_called()
+
     def copies_actor(self, execute: Mock) -> WorkActor:
         runtime = StageRuntime(self.dir, self.dir / 'reception', self.dir / 'collector',
                                providers=Mock(), client=None, browser=None, isolated=True)

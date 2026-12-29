@@ -73,6 +73,7 @@ class Task:
     wait_until: str | None = None
     source_guard: str = ''
     native_attempt: dict[str, Any] | None = None
+    recovery_only: bool = False
 
 
     def __post_init__(self) -> None:

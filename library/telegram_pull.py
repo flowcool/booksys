@@ -18,7 +18,8 @@ from library.operational_state import CollectorState
 from library.primitives import digest, telegram_origin_id, valid_telegram_index_title
 from library.reception import reception_path
 from library.telegram_intake import submit_origin
-from library.telegram_paths import ARCHIVE_PREFIX, SCOPES, archive_relative, telegram_filename
+from library.processing_scope import adult_only_enabled
+from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES, archive_relative, telegram_filename
 from library.webtoons import series_key
 
 FEED_ROOT = Path("/data/booksys/telegram-receipts")
@@ -155,6 +156,10 @@ class TelegramPull:
             if scope not in scopes or scope in streams or not STREAM_ID.fullmatch(stream):
                 raise LibraryError("Invalid BOOKSYS_TELEGRAM_STREAMS scope or stream ID")
             streams[scope] = stream
+        if adult_only_enabled():
+            scopes = tuple(scope for scope in scopes if scope in ADULT_SCOPES)
+            if not scopes:
+                return None
         return cls(catalog, scopes, streams=streams)
 
     def poll(self, *, now: datetime) -> None:
