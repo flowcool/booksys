@@ -413,15 +413,92 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertFalse(self.files[1].exists())
         receipt, = self.record(other)['source_retirement']['sources']
         self.assertEqual((receipt['reason'], receipt['reading']['asset']), ('operator_duplicate', kept))
-        with self.assertRaisesRegex(LibraryError, 'was deleted'):
+        with self.assertRaisesRegex(LibraryError, 'is complete'):
             restore_duplicate(self.catalog, other, apply_changes=True)
 
-    def test_operator_duplicate_with_a_private_copy_is_kept(self):
+    def duplicate_with_private_copy(self):
         kept = self.publish()
         other = self.assets[1]
-        self.admit(other)
+        admission = self.admit(other)
         self.assertEqual(self.approve(double(other, kept)), {'excluded': [other]})
-        self.assertEqual(self.refusal(other), 'private_copy_present')
+        return kept, other, self.library / admission['target'] / 'book.cbz'
+
+    def test_operator_duplicate_loses_its_source_and_private_copy(self):
+        kept, other, private = self.duplicate_with_private_copy()
+        source_bytes, private_bytes = self.files[1].stat().st_size, private.stat().st_size
+        report = retire_sources(self.catalog, self.library)
+        self.assertEqual(report['classes'], {'operator_duplicate': {
+            'assets': 1, 'source_bytes': source_bytes, 'private_bytes': private_bytes}})
+        self.assertEqual(report['refused'], {'private_copy_present': [kept]})
+        self.assertTrue(private.exists() and self.files[1].exists())
+        listed = self.base / 'lot.txt'
+        listed.write_text(other + '\n')
+        report = retire_sources(self.catalog, self.library, assets=listed, apply_changes=True)
+        self.assertEqual(report['classes']['operator_duplicate']['private_bytes'], private_bytes)
+        self.assertFalse(private.exists() or self.files[1].exists())
+        self.assertTrue((private.parent / 'fiche.md').exists())
+        self.assertTrue(self.files[0].exists() and self.public(kept).exists())
+        record = self.record(other)['source_retirement']
+        self.assertEqual([len(record['sources']), len(record['private'])], [1, 1])
+        self.assertEqual(record['private'][0]['sha256'], self.record(other)['admission']['manifest']['book.cbz'])
+        self.assertEqual({row['reading']['asset'] for row in record['sources'] + record['private']}, {kept})
+        AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).reconcile()
+
+    def test_operator_duplicate_resumes_between_its_two_deletions(self):
+        from library.operator_names import restore_duplicate
+
+        _, other, private = self.duplicate_with_private_copy()
+        unlink = Path.unlink
+
+        def stop(path, *args, **kwargs):
+            if path == self.files[1]:
+                raise RuntimeError('stop')
+            return unlink(path, *args, **kwargs)
+        with patch.object(Path, 'unlink', stop), self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.retirement.retire(other)
+        self.assertEqual((private.exists(), self.files[1].exists()), (False, True))
+        self.assertIn('pending', self.record(other)['source_retirement'])
+        for apply in (False, True):
+            with self.assertRaisesRegex(LibraryError, 'has started'):
+                restore_duplicate(self.catalog, other, apply_changes=apply)
+        self.assertEqual(self.retirement.retire(other)['kept'], 0)
+        self.assertFalse(self.files[1].exists())
+        record = self.record(other)['source_retirement']
+        self.assertEqual([len(record['sources']), len(record['private']), 'pending' in record], [1, 1, False])
+
+    def test_operator_duplicate_refuses_an_unproven_replacement(self):
+        kept, other, private = self.duplicate_with_private_copy()
+        records = self.reading.records()
+        (issue, own), = records.items()
+        for pending in (True, False):
+            self.reading.save({issue: own, f'{other}:{other}': {
+                **own, 'asset': other, 'target': 'adult/Sample Saga/Sample Saga c002.cbz', 'pending': pending}})
+            self.assertEqual(self.refusal(other), 'duplicate_published')
+        self.reading.save(records)
+
+        def update(asset, **fields):
+            self.save(lambda state: state['assets'][asset].update(fields))
+        update(kept, reader_selection={'duplicate_of': self.assets[2]})
+        self.assertEqual(self.refusal(other), 'kept_copy_not_eligible')
+        self.save(lambda state: state['assets'][kept].pop('reader_selection'))
+
+        # The kept copy changes after the intent, before the deletion.
+        intend = SourceRetirement._intend
+
+        def then_exclude(retirement, key, plan):
+            intent = intend(retirement, key, plan)
+            update(kept, disposition='exclude', disposition_reason='operator_duplicate')
+            return intent
+        with patch.object(SourceRetirement, '_intend', autospec=True, side_effect=then_exclude):
+            self.assertEqual(self.refusal(other), 'kept_copy_not_eligible')
+        self.assertTrue(private.exists() and self.files[1].exists())
+        self.assertNotIn('source_retirement', self.record(other))
+
+    def test_an_automatic_duplicate_is_not_eligible(self):
+        kept = self.publish()
+        other = self.assets[1]
+        self.save(lambda state: state['assets'][other].update(reader_selection={'duplicate_of': kept}))
+        self.assertIn(self.refusal(other), ('private_copy_unproven', 'private_copy_present'))
         self.assertTrue(self.files[1].exists())
 
     def test_operator_block_deletes_the_source_and_every_private_copy(self):

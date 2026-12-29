@@ -114,10 +114,6 @@ class Plan:
     files: dict[Path, FileIdentity | None] = field(default_factory=dict)
     public: tuple[Path, FileIdentity] | None = None
 
-    @property
-    def size(self) -> int:
-        return sum(row['size'] for row in (*self.sources, *self.private))
-
 
 def _absent(path: Path) -> bool:
     try:
@@ -170,6 +166,11 @@ class SourceRetirement:
         if row != (1, 1, 0):
             raise SourceHeld('source_shared')
 
+    def _unpublished(self, key: str) -> None:
+        """A duplicate with a reading receipt, even a pending one, is not redundant."""
+        if any(row['asset'] == key for row in self.reading.records().values()):
+            raise SourceHeld('duplicate_published')
+
     def _published(self, asset: str, *, hashes: bool) -> tuple[dict[str, str], tuple[Path, FileIdentity]]:
         self.reading.publication_guard()
         records = self.reading.records()
@@ -194,14 +195,22 @@ class SourceRetirement:
             raise SourceHeld('reading_changed')
         return {'asset': asset, 'target': str(target), 'sha256': row['sha256']}, (path, identity)
 
-    def _private_retired(self, key: str, asset: dict[str, Any], reason: str) -> None:
+    def _kept(self, asset: dict[str, Any], db: DeadlineConnection | None = None) -> str:
+        """Return the copy that replaces an operator duplicate. It must stand on its own."""
+        kept = str((asset.get('operator_duplicate') or {}).get('kept_asset') or '')
+        state = self.store.working_set('publish', {'assets': [kept]}, media=False, _db=db) if HASH.fullmatch(kept) else {}
+        copy = state.get('assets', {}).get(kept)
+        if (copy is None or copy.get('disposition') in ('exclude', 'defer') or content_screen.blocked(state, kept)
+                or (copy.get('reader_selection') or {}).get('duplicate_of')):
+            raise SourceHeld('kept_copy_not_eligible')
+        return kept
+
+    def _private_retired(self, key: str, asset: dict[str, Any]) -> None:
         admission = asset.get('admission')
         if (asset.get('reader_selection') or {}).get('journal'):
             raise SourceHeld('private_copy_present')
         if not admission:
-            if reason == PUBLISHED:
-                raise SourceHeld('private_copy_unproven')
-            return
+            raise SourceHeld('private_copy_unproven')
         path = admission_path(self.root, admission['target'])
         directory = retirement_path(self.root, admission['operation'])
         receipt = receipt_for(self.root, admission)
@@ -210,14 +219,15 @@ class SourceRetirement:
             raise SourceHeld('private_copy_present')
         verify_private_admission(self.root, path, admission)
 
-    def _check(self, path: Path, digests: set[str] | None, *, hashes: bool) -> FileIdentity:
-        """Refuse a link, a special file and changed bytes. Partial output has no digest."""
+    def _check(self, path: Path, digests: set[str] | None, *, hashes: bool) -> tuple[FileIdentity, str]:
+        """Refuse a link, a special file and changed bytes. Partial output has no known digest."""
         if any(parent.is_symlink() for parent in (path, *path.parents)):
             raise SourceHeld('unsafe_path')
         identity = fingerprint(path)
-        if hashes and digests is not None and (sha256(path) not in digests or fingerprint(path) != identity):
+        digest = sha256(path) if hashes else ''
+        if hashes and ((digests is not None and digest not in digests) or fingerprint(path) != identity):
             raise SourceHeld('file_changed')
-        return identity
+        return identity, digest
 
     def _sources(self, plan: Plan, key: str, pending: dict[str, Any], *, hashes: bool) -> None:
         origins = plan.state['origins']
@@ -245,7 +255,7 @@ class SourceRetirement:
             identity = None
             if not _absent(path):
                 try:
-                    identity = self._check(path, {key}, hashes=hashes)
+                    identity, _ = self._check(path, {key}, hashes=hashes)
                 except SourceHeld:
                     raise
                 except LibraryError as exc:
@@ -258,7 +268,7 @@ class SourceRetirement:
             plan.files[path] = identity
 
     def _private(self, plan: Plan, key: str, pending: dict[str, Any], *, hashes: bool) -> None:
-        """List every private CBZ of a blocked asset. Its operations own all these directories."""
+        """List every private CBZ of an excluded asset. Its operations own all these directories."""
         asset = plan.state['assets'][key]
         operations = self.operations.for_asset(key, lambda op, owner: bool(op['asset'] == owner))
         known = {sha for op in operations if (sha := op['manifest'].get('book.cbz'))}
@@ -283,10 +293,11 @@ class SourceRetirement:
             raise SourceHeld('unsafe_path')
         for path, digests in copies.items():
             if os.path.lexists(path):
-                identity = self._check(path, digests, hashes=hashes)
+                identity, digest = self._check(path, digests, hashes=hashes)
                 plan.files[path] = identity
                 if path not in listed:
-                    plan.private.append({'path': str(path.relative_to(self.root)), 'size': identity[2]})
+                    plan.private.append({'path': str(path.relative_to(self.root)), 'size': identity[2],
+                                         'sha256': digest})
             elif path in listed:
                 plan.files[path] = None
 
@@ -302,15 +313,16 @@ class SourceRetirement:
             self._idle(db, key, asset['origins'], plan.reason)
         if self.operations.has_nonterminal(key):
             raise SourceHeld('copy_recovery_pending')
-        if plan.reason == BLOCKED:
-            private_tree(self.root)
-            self._private(plan, key, pending, hashes=hashes)
+        if plan.reason == PUBLISHED:
+            self._private_retired(key, asset)
         else:
-            self._private_retired(key, asset, plan.reason)
+            if plan.reason == DUPLICATE:
+                self._unpublished(key)
+            private_tree(self.root)
+            self._private(plan, key, pending, hashes=hashes)  # Before the sources, so that they go last.
         self._sources(plan, key, pending, hashes=hashes)
-        if plan.reason != BLOCKED and plan.sources:
-            shown = key if plan.reason == PUBLISHED else str(
-                (asset.get('operator_duplicate') or {}).get('kept_asset') or '')
+        if plan.reason != BLOCKED and plan.files:
+            shown = key if plan.reason == PUBLISHED else self._kept(asset)
             plan.reading, plan.public = self._published(shown, hashes=hashes)
         return plan
 
@@ -332,11 +344,18 @@ class SourceRetirement:
     def _serialized(self, key: str, plan: Plan, intent: dict[str, Any]) -> Iterator[None]:
         """Repeat the catalogue checks and keep the asset unchanged until the last deletion."""
         with self.store._database.connection(write=True) as db:
-            guards(db, self.store._guard_keys(plan.state))
+            guards(db, self.store._guard_keys(plan.state) | {
+                'entity:assets:' + asset for asset in (plan.reading.get('asset'),) if asset})
             state = self.store.working_set('publish', {'assets': [key]}, media=False, _db=db)
             if (self._reason(state, key) != plan.reason
                     or (state['assets'][key].get('source_retirement') or {}).get('pending') != intent):
                 raise SourceHeld('inputs_changed')
+            if self.operations.has_nonterminal(key):
+                raise SourceHeld('copy_recovery_pending')
+            if plan.reason == DUPLICATE:
+                self._unpublished(key)
+                if self._kept(state['assets'][key], db) != plan.reading['asset']:
+                    raise SourceHeld('inputs_changed')
             # A stage that claimed the asset before the intent can still read the source.
             self._idle(db, key, state['assets'][key]['origins'], plan.reason)
             for row in plan.sources:
@@ -374,25 +393,28 @@ class SourceRetirement:
         record = asset.get('source_retirement') or {}
         if not (pending := record.pop('pending', None)):
             return None
-        at, kept, size = now(), 0, 0
+        at, kept = now(), 0
+        size = {'source': 0, 'private': 0}
+        proof = {'reason': pending['reason'], 'reading': pending['reading'], 'at': at}
         for row in pending['sources']:
             origin = state['origins'][row['origin']]
             gone = _absent(external_source_path(origin))
             origin['availability'] = 'retired' if gone else 'validated'
             if gone:
-                record['sources'].append({**row, 'reason': pending['reason'], 'reading': pending['reading'], 'at': at})
-                size += row['size']
+                record['sources'].append({**row, **proof})
+                size['source'] += row['size']
             kept += not gone
         for row in pending['private']:
             if os.path.lexists(self.root / row['path']):
                 kept += 1
             else:
-                record['private'].append({**row, 'at': at})
-                size += row['size']
+                record['private'].append({**row, **proof})
+                size['private'] += row['size']
         if not (record['sources'] or record['private']):
             del asset['source_retirement']
         self.catalog.save(state, expected=state['revision'])
-        return {'status': 'retired', 'reason': pending['reason'], 'bytes': size, 'kept': kept}
+        return {'status': 'retired', 'reason': pending['reason'], 'kept': kept, 'bytes': sum(size.values()),
+                'source_bytes': size['source'], 'private_bytes': size['private']}
 
     def retire(self, key: str) -> dict[str, Any]:
         with (publication_lock(self.catalog.directory, self.root),
@@ -400,7 +422,8 @@ class SourceRetirement:
             try:
                 plan = self.plan(key)
                 if not plan.files:
-                    return {'status': 'retired', 'reason': plan.reason, 'bytes': 0, 'kept': 0}
+                    return {'status': 'retired', 'reason': plan.reason, 'kept': 0, 'bytes': 0,
+                            'source_bytes': 0, 'private_bytes': 0}
                 self._remove(key, plan, self._intend(key, plan))
             except SourceHeld:
                 settled = self._settle(key)
@@ -457,10 +480,13 @@ def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = Non
         try:
             if apply_changes:
                 result = retirement.retire(key)
-                accepted.append({'asset': key, 'reason': result['reason'], 'bytes': result['bytes']})
+                accepted.append({'asset': key, **{name: result[name] for name in (
+                    'reason', 'bytes', 'source_bytes', 'private_bytes')}})
             else:
                 plan = retirement.plan(key, hashes=not quick)
-                accepted.append({'asset': key, 'reason': plan.reason, 'bytes': plan.size,
+                source, private = (sum(row['size'] for row in rows) for rows in (plan.sources, plan.private))
+                accepted.append({'asset': key, 'reason': plan.reason, 'bytes': source + private,
+                                 'source_bytes': source, 'private_bytes': private,
                                  'reading': plan.reading.get('target', ''),
                                  'files': [row['path'] for row in (*plan.sources, *plan.private)]})
         except SourceHeld as exc:
@@ -471,7 +497,11 @@ def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = Non
             errors[key] = str(exc)
             if apply_changes:
                 break  # Report the completed deletions. The intent of this asset can resume.
+    classes = {reason: {'assets': len(rows), 'source_bytes': sum(row['source_bytes'] for row in rows),
+                        'private_bytes': sum(row['private_bytes'] for row in rows)}
+               for reason in (PUBLISHED, DUPLICATE, BLOCKED)
+               if (rows := [row for row in accepted if row['reason'] == reason])}
     return {'applied': apply_changes, 'scope': 'adult', 'hashes_checked': not quick, 'candidates': len(keys),
             'examined': len(accepted) + len(errors) + sum(map(len, refused.values())),
             'retired' if apply_changes else 'eligible': accepted, 'bytes': sum(row['bytes'] for row in accepted),
-            'refused_counts': {reason: len(rows) for reason, rows in refused.items()}, 'refused': refused, 'errors': errors}
+            'classes': classes, 'refused_counts': {reason: len(rows) for reason, rows in refused.items()}, 'refused': refused, 'errors': errors}

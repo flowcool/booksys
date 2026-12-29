@@ -360,7 +360,11 @@ To reverse one exclusion, remove its row from the list, then run:
 python -m library.cli --state <state-directory> restore-duplicate <asset-sha256> --apply
 ```
 
-The command refuses an asset whose source was deleted.
+Source retirement makes a `DOUBLON` decision irreversible. It deletes the source
+and the private CBZ of the duplicate when the kept copy is published and
+verified. `restore-duplicate` refuses the asset as soon as that deletion starts.
+Only a storage snapshot or a new download can return the files. Review the
+`operator_duplicate` class in the `retire-sources` preview before the first lot.
 
 ## Library funnel
 

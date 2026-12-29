@@ -104,10 +104,13 @@ Three classes are eligible:
 
 - A published asset. Its reading receipt is committed, its public file has the
   SHA-256 of that receipt now, and its private CBZ is already retired.
-- An operator duplicate. The same publication checks apply to the kept copy. The
-  duplicate must have no private CBZ.
+- An operator duplicate (`DOUBLON`). The same publication checks apply to the kept
+  copy, which must not be excluded or be a duplicate of another asset. The
+  duplicate must have no reading receipt of its own. Booksys also deletes its
+  private CBZ files. A duplicate that reader selection found alone is not in
+  this class.
 - An asset that an operator series rule blocks. No publication is necessary.
-  Booksys also deletes its private CBZ files, with the retained generations.
+  Booksys also deletes its private CBZ files.
   The automatic text screen alone does not make an asset eligible.
 
 All linked files of the asset must pass, or none is deleted. Each file must be a
@@ -116,9 +119,11 @@ SHA-256 of the intake receipt. No other asset or origin can use it, and no work
 can be active for the asset. Bundles, bundle members, multipart sets, pyLoad
 downloads and files outside the adult feeds are not eligible.
 
-Booksys records the intent first. It repeats the checks under the publication
-and catalogue locks, deletes the files, syncs the directories and records one
-receipt for each file. An interrupted run resumes from the intent.
+Private CBZ files include the retained generations. The fiche stays.
+
+Booksys first records one intent for all files of the asset. It repeats the
+checks under the publication and catalogue locks, deletes the files, syncs the
+directories and records one receipt for each file. An interrupted run resumes from the intent.
 
 A retired source is a final state. No stage reads the asset again, converts it
 or reports the absent file as a failure. A later metadata or method change does

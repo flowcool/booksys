@@ -534,8 +534,8 @@ reviews a list and marks each approved file name.
   with reason `operator_duplicate` only when the copy to keep has a confirmed
   reading publication. A published asset and a kept copy are never excluded.
   The row stays, so the same bytes are not taken in again. The exclusion deletes
-  no file. Source retirement can delete the source later. The exclusion then
-  has no reversal.
+  no file. Source retirement can delete the source and private CBZ later. The
+  exclusion then has no reversal.
   The content screen reason has priority and is never replaced.
 
 ## References

@@ -45,7 +45,7 @@ def approved(asset: dict[str, Any]) -> bool:
 
 
 def duplicate(asset: dict[str, Any]) -> bool:
-    """An operator-confirmed duplicate gets no further work. The row and files stay."""
+    """An operator-confirmed duplicate gets no further work. The row stays."""
     return asset.get('disposition') == 'exclude' and asset.get('disposition_reason') == DUPLICATE_REASON
 
 
@@ -382,7 +382,7 @@ def restore_duplicate(catalog: Catalog, key: str, *, apply_changes: bool) -> dic
     if not duplicate(asset):
         raise LibraryError('Asset is not an operator duplicate')
     if source_retired(asset):
-        raise LibraryError('The source of this duplicate was deleted')
+        raise LibraryError('The deletion of the files of this duplicate has started or is complete')
     previous = (asset.pop('operator_duplicate', None) or {}).get('previous', {})
     del asset['disposition'], asset['disposition_reason']
     asset.update(previous)

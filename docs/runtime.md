@@ -277,6 +277,8 @@ A refused asset keeps all its files. Its `reading-retire` item is `blocked` and
 | `reading_missing`, `reading_changed` | The public file is absent or differs from its receipt. |
 | `reading_not_published`, `reading_unconfirmed` | No committed reading receipt. |
 | `private_copy_present`, `private_copy_unproven` | The private CBZ is not retired. |
+| `duplicate_published` | The duplicate has a reading receipt of its own. |
+| `kept_copy_not_eligible` | The kept copy is excluded, or is a duplicate. |
 | `source_work_pending`, `copy_recovery_pending` | Other work uses the asset. |
 | `source_shared`, `source_unsupported`, `source_not_validated` | The file or its feed is not eligible. |
 | `source_missing`, `file_changed`, `unsafe_path` | The file is not the received file. |
@@ -297,7 +299,9 @@ python -m library.cli --state STATE retire-sources --library LIBRARY --limit 20
 ```
 
 The report gives the eligible assets, files and bytes, and the refused assets
-for each reason. It reads each file in full, as the apply does. `--quick`
+for each reason. `classes` gives separate totals for `published`,
+`operator_duplicate` and `operator_block`, with the source bytes and the private
+CBZ bytes. It reads each file in full, as the apply does. `--quick`
 compares sizes only: use it for the full list. Put the approved SHA-256 values in
 a file, one on each line, then apply that exact list:
 
@@ -320,5 +324,7 @@ The asset field `source_retirement` holds the receipts. The origin availability
 is `retiring` after the intent and `retired` after the deletion. A release before
 this function reads these records. It ignores origins that are not `validated`, so
 it schedules no evidence or copy. It does not resume an intent: finish the
-pending assets before the rollback. A command that needs the source, such as
+pending assets before the rollback. Its manual `reconcile` and `admit` commands
+stop on an operator duplicate whose private CBZ was deleted. Its workers check
+one asset at a time and do not read that duplicate. A command that needs the source, such as
 `rebuild-check` or `restore` after a reclaim, fails with a clear error.
