@@ -241,9 +241,11 @@ class BusinessStages:
             if family_only:
                 return StepResult('done', prepared=self.catalog.prepare(state),
                                   successors=self.obligations(state, task.entity, now=now))
+            # An invalid BDneX request belongs to this asset and stays in its receipt.
             events = [event for event in self.providers.events[start:]
                       if not (event.get('dependency') == 'bdnex'
-                              and asset.get('work_result', {}).get('status') == 'identified')]
+                              and (event.get('reason') == 'BDneX request invalid'
+                                   or asset.get('work_result', {}).get('status') == 'identified'))]
             cooldowns = [event for event in events if event.get('reason') == 'BDneX cooldown']
             other_events = [event for event in events if event.get('reason') != 'BDneX cooldown']
             temporary = any(event.get('status') == 'unavailable' and (event.get('http_status', 0) == 429
