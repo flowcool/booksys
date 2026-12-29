@@ -86,7 +86,7 @@ class ProviderTests(unittest.TestCase):
                 store = Mock(directory=Path(folder))
                 store.result_set.return_value = {'assets': {key: asset}, 'origins': {'o': {
                     'sha256': key, 'path': 'Unrelated_Release_French@Uploader.cbz', 'source': 'fixture'}}}
-                providers = Mock(spec=Providers)
+                providers = Mock(spec=Providers, events=[])
                 providers.get.side_effect = page
                 responses = [(429, reply), (200, reply)] if case == 'recovered' else [(http_status, reply)] * 2
                 with (patch('library.file_evidence.configured_key', return_value='fixture'),

@@ -470,6 +470,36 @@ class EvidenceStageTests(unittest.TestCase):
         self.assertEqual(self.batch.call_count, 4)
         self.sync.assert_not_called()
 
+    def test_an_excluded_or_manual_member_does_not_hold_the_batch(self):
+        blocked, screened, manual, next_member = (letter * 64 for letter in 'abcd')
+        for key in (blocked, screened, manual, next_member):
+            self.add_asset(key)
+        actor = self.use_store()
+        for key in (blocked, screened, manual):
+            self.discover(key, self.now)
+            self.assertEqual(actor.step(now=self.now), 'defer')
+        submitted_at = self.now + timedelta(minutes=30)
+        self.assertEqual(actor.step(now=submitted_at), 'idle')
+        state = self.catalog.read()
+        # Metadata excluded one file, a rule names another one, and the third reached the limit.
+        state['assets'][screened].update(disposition='exclude', disposition_reason='minor_sexual_content')
+        state['assets'][manual]['identification_failures'] = {'count': 3, 'manual': 'three_failed_searches'}
+        self.catalog.save(state, expected=state['revision'])
+
+        def rule(state, key, rules=None):
+            return 'rule-1' if key == blocked and not state['assets'][key].get('disposition') else ''
+
+        poll_at = submitted_at + timedelta(seconds=POLL_SECONDS)
+        with patch('library.content_screen.operator_rule', side_effect=rule):
+            for _ in range(4):
+                actor.step(now=poll_at)
+        self.assertEqual(self.catalog.get('assets', blocked)['operator_block']['rule'], 'rule-1')
+        self.assertIn('batch_receipt', self.catalog.get('assets', manual)['file_evidence'])
+        self.assertEqual(json.loads((self.root / 'mistral-batch.json').read_text()), {})
+        self.discover(next_member, poll_at)
+        self.assertEqual(actor.step(now=poll_at), 'defer')
+        self.assertEqual(list(json.loads((self.root / 'mistral-batch.json').read_text())['members']), [next_member])
+
     def test_staged_batch_reopens_metadata_only_when_printed_proof_arrives(self):
         from library.automatic import evidence_version
         from library.business_stages import BusinessStages

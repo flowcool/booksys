@@ -617,7 +617,10 @@ class ApprovalPublicationTests(unittest.TestCase):
             comicinfo = b64encode(b'<ComicInfo><Title>Wrong</Title><Series>Wrong</Series>'
                                   b'<Number>9</Number></ComicInfo>').decode()
             assets.append(add(state, index, digest=digest, size=path.stat().st_size,
-                              page_manifest=manifest, source_comicinfo_base64=comicinfo, assertions=[]))
+                              page_manifest=manifest, source_comicinfo_base64=comicinfo, assertions=[],
+                              # Manual treatment must not stop an approved name.
+                              work_result={'status': 'review', 'work': {}},
+                              identification_failures={'count': 3, 'manual': 'three_failed_searches'}))
         catalog = create_catalog(self, base / 'state', state)
         state = catalog.read()
         state['assets'][assets[2]]['work_result'] = {'status': 'identified', 'work': {

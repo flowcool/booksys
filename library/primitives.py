@@ -10,7 +10,7 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 import yaml
 from booksys_core.values import digest as digest
 
@@ -212,11 +212,18 @@ def validate_bundle_child(origin: dict[str, Any], parent: dict[str, Any] | None)
         raise LibraryError('Invalid bundle child provenance')
 
 
-class WorkingState(dict[str, Any]):
+class CatalogState(dict[str, Any]):
+    """A relation closure whose store can answer from the admission history."""
+    def __init__(self, state: dict[str, Any], was_classified: Callable[[str], bool]):
+        super().__init__(state)
+        self.was_classified = was_classified
+
+
+class WorkingState(CatalogState):
     """A mutable domain closure and its original values for a targeted commit."""
     def __init__(self, state: dict[str, Any]):
-        super().__init__(state)
-        self.original = copy.deepcopy(state)
+        super().__init__(state, state.was_classified if isinstance(state, CatalogState) else lambda key: False)
+        self.original = copy.deepcopy(dict(state))
         self.media_omitted = False
         self.conflict: dict[str, Any] | None = None
 

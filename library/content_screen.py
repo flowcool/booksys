@@ -8,10 +8,11 @@ import time
 from typing import Any, TYPE_CHECKING
 import unicodedata
 
-from library.primitives import LibraryError
+from library.primitives import CatalogState, LibraryError, now
 from library.reading_adult import ADULT_GENRES, adult_metadata, adult_origin
 
 if TYPE_CHECKING:
+    from library.series_blocks import Rules
     from library.catalog import Catalog
 
 REASON = "minor_sexual_content"
@@ -38,7 +39,8 @@ class ScreenedPublication(LibraryError):
 
 
 def folded(text: str) -> str:
-    normalized = unicodedata.normalize("NFKD", text.casefold())
+    # Compatibility forms, such as mathematical letters, become ordinary capitals only here.
+    normalized = unicodedata.normalize("NFKD", text.casefold()).casefold()
     return " ".join(re.sub(r"[\W_]+", " ", "".join(
         char for char in normalized if not unicodedata.combining(char)
     )).split())
@@ -137,22 +139,55 @@ def excluded(asset: dict[str, Any]) -> bool:
     return asset.get("disposition") == "exclude" and asset.get("disposition_reason") == REASON
 
 
+def operator_blocked(asset: dict[str, Any]) -> bool:
+    """An operator series rule excluded this asset. The automatic text screen alone does not."""
+    return excluded(asset) and isinstance(asset.get("operator_block"), dict)
+
+
+def operator_rule(state: dict[str, Any], key: str, rules: Rules | None = None) -> str:
+    """Return the operator series rule that applies now, or no text.
+
+    A file that is or was in the classified collection can have a reading receipt, so a rule does not change it here.
+    """
+    from library import series_blocks
+
+    asset = state["assets"][key]
+    if (asset.get("disposition") == "exclude"
+            or (asset.get("admission") or {}).get("status", "holding") != "holding"):
+        return ""
+    rule = series_blocks.match(rules or series_blocks.current(), linked_origins(state, key))
+    if rule and asset.get("admission") and isinstance(state, CatalogState) and state.was_classified(key):
+        return ""
+    return rule
+
+
 def blocked(state: dict[str, Any], key: str) -> bool:
     asset = state["assets"][key]
-    return excluded(asset) or matches(asset, linked_origins(state, key))
+    origins = linked_origins(state, key)
+    return excluded(asset) or matches(asset, origins) or bool(operator_rule(state, key))
 
 
-def exclude(asset: dict[str, Any]) -> None:
+def publication_blocked(state: dict[str, Any], key: str) -> bool:
+    """Before a first publication, a series rule also applies to a classified file."""
+    from library import series_blocks
+
+    return blocked(state, key) or bool(series_blocks.match(series_blocks.current(), linked_origins(state, key)))
+
+
+def exclude(asset: dict[str, Any], rule: str = "") -> None:
     from library.telegram_family import without_telegram_family
 
     if asset.get("work_result"):
         asset["work_result"] = without_telegram_family(asset["work_result"])
     asset.update(disposition="exclude", disposition_reason=REASON)
+    if rule:
+        asset["operator_block"] = {"rule": rule, "at": now()}
 
 
 def apply(state: dict[str, Any], key: str) -> bool:
     if blocked(state, key):
-        exclude(state["assets"][key])
+        asset = state["assets"][key]
+        exclude(asset, operator_rule(state, key))
         return True
     return False
 
@@ -164,7 +199,7 @@ def check_catalogue(asset: dict[str, Any], origins: dict[str, dict[str, Any]],
 
 
 @contextmanager
-def publication_clear(catalog: Catalog, key: str) -> Iterator[None]:
+def publication_clear(catalog: Catalog, key: str, *, first: bool = False) -> Iterator[None]:
     """Serialize final exposure with durable changes to the asset."""
     from library.postgres import DB_DEADLINE, guards
 
@@ -172,7 +207,7 @@ def publication_clear(catalog: Catalog, key: str) -> Iterator[None]:
     with backend._database.connection(write=True) as db:
         guards(db, {"entity:assets:" + key})
         state = backend.working_set("publish", {"assets": [key]}, media=False, _db=db)
-        if key not in state["assets"] or blocked(state, key):
+        if key not in state["assets"] or (publication_blocked if first else blocked)(state, key):
             raise ScreenedPublication()
         yield
         # Keep the asset lock through exposure, then budget COMMIT separately
