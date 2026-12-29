@@ -73,6 +73,31 @@ With the qualified reading bind configured it includes retained paths.
 Use `--include-integrals` to preview an integral. Keep `.booksys/` with the
 reading root as part of storage recovery. It holds the publication receipts.
 
+For an approved historical standalone or integral outside the continuous
+source scope, use one exact manifest with at most 50 entries. Each entry
+must give the asset SHA-256, current committed admission operation, CBZ
+SHA-256 and exact reading target. Use schema 1 with an `entries` array of
+objects with fields `asset`, `operation`, `sha256` and `target`.
+
+Preview the complete manifest with the current copies role's state, private
+library and reading mount.
+
+```sh
+python -m library.reading --state <state> --library <admission-root> \
+  --exact-manifest <approved.json> --manifest-sha256 <approved-sha256>
+```
+
+After approval of the exact manifest and live operation, add `--apply-exact`
+to the same command. It uses the existing copy and reading locks and the
+publish-once journal. It does not schedule another worker or change the
+continuous source scope. A pending metadata task, conflicting copy, changed
+admission, changed target or uncertain receipt stops the command. Completed
+receipts for the same asset and approved target do not cause another copy.
+Check the journal after any interrupted execution before deciding to resume.
+The output includes the published SHA-256 for each complete receipt. An adult
+copy can have a different published digest because the normal publisher sets
+its required ComicInfo rating.
+
 Set the cutoff no earlier than activation of the worker version that records
 `committed_at` on admission journals. The cutoff applies to the terminal
 admission transaction time. An operation that started before the cutoff and
