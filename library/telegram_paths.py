@@ -20,8 +20,9 @@ SCOPES: dict[str, tuple[int, int | None]] = {
     "N_art_BDP": (2001072465, None),
     "N_art_Mangas": (2203574051, None),
     "BD_Adults": (2379919217, None),
+    "N_art_BD_AAA": (2401179401, None),
 }
-ADULT_SCOPES = ("BD_X18", "Hentais_Scans_World", "BD_Adults")
+ADULT_SCOPES = ("BD_X18", "Hentais_Scans_World", "BD_Adults", "N_art_BD_AAA")
 FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 
 

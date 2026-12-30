@@ -56,8 +56,8 @@ and retirement. Each read checks the bytes on disk. A restart rebuilds the cache
 The journal format is unchanged. To roll back, restore the previous worker image
 with the same database schema.
 
-Discovery reads only the configured `BD_X18`, `Hentais_Scans_World` and
-`BD_Adults` Telegram streams. Collection pauses the mixed Bookys feed.
+Discovery reads only the configured `BD_X18`, `Hentais_Scans_World`,
+`BD_Adults` and `N_art_BD_AAA` Telegram streams. Collection pauses the mixed Bookys feed.
 Intake claims verified adult Telegram receipts. Evidence, metadata, copies
 and reading claim assets with those receipts or an established adult
 classification. Standard work keeps its queue age and due time.

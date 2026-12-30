@@ -25,6 +25,7 @@ CHANNEL_SCOPES = (
     ("N_art_BDP", 2001072465, False),
     ("N_art_Mangas", 2203574051, False),
     ("BD_Adults", 2379919217, True),
+    ("N_art_BD_AAA", 2401179401, True),
 )
 
 

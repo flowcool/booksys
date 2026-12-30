@@ -382,8 +382,8 @@ Classify a reading copy as adult when one of these signals applies
 
 - The accepted family is `BD_X18`.
 - A linked Telegram receipt agrees with the path and identity of an adult
-  Telegram scope. The adult scopes are `BD_X18`, `Hentais_Scans_World` and
-  `BD_Adults` (Florent, 2026-12-06, infra-qq5e0).
+  Telegram scope. The adult scopes are `BD_X18`, `Hentais_Scans_World`,
+  `BD_Adults` and `N_art_BD_AAA` (Florent, 2026-12-06 and 2026-12-30).
 - The accepted Bedetheque classification has a positive adult assertion or an
   explicit genre in this list. Use `Adulte`, `Adultes`, `Adult`, `Érotique`,
   `Érotisme`, `Erotic`, `Erotica`, `Pornographique` or `Hentai`. Ignore case and
@@ -568,7 +568,7 @@ qualified historical fields.
 
 This is an operator exception to catalogue proof. It applies only to assets
 with a validated origin in an adult Telegram scope: `BD_X18`,
-`Hentais_Scans_World` or `BD_Adults`. No other source can use it. The operator
+`Hentais_Scans_World`, `BD_Adults` or `N_art_BD_AAA`. No other source can use it. The operator
 reviews a list and marks each approved file name.
 
 - The work result is `identified` with reason `operator_name` and method
