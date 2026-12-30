@@ -11,13 +11,15 @@ from typing import Any
 
 from library.content_screen import excluded, matches
 from library.primitives import LibraryError
-from library.reading import HASH, MAX_READING_JOURNAL_BYTES, ReadingPublisher, reservation_status
-from library.reading_journal import read_journal
+from library.reading import HASH
 from library.reading_names import ADULT_ROOT
 from library.telegram_paths import ARCHIVE_PREFIX, SCOPES
 
 QUERY = Path(__file__).with_suffix(".sql")
-JOURNAL_ERROR = "Invalid reading publication journal"
+# The same rows as reservation_status(...) == "already_published".
+PUBLISHED = """SELECT coalesce(jsonb_object_agg(asset, target), '{}')::text
+FROM reading_publications WHERE NOT pending OR previous <> '';
+"""
 
 
 def source(origin: dict[str, Any]) -> str:
@@ -75,16 +77,9 @@ def measure(rows: Iterable[str], published: dict[str, str]) -> tuple[set[str], d
     return published_matches, {"sources": report, "published_without_catalogue": {"count": len(missing), "ids": missing}}
 
 
-def run(command: str, journal: Path, output: Path | None) -> None:
-    phase = 'reading journal'
+def run(command: str, output: Path | None) -> None:
+    phase = 'PostgreSQL projection'
     try:
-        records = read_journal(journal, MAX_READING_JOURNAL_BYTES, JOURNAL_ERROR,
-                               ReadingPublisher._validate_records)
-        published = {entry["asset"]: entry["target"] for entry in records.values()
-                     if reservation_status(entry) == "already_published"}
-        phase = 'PostgreSQL projection'
-        # Journal validation restricts these values to hex asset IDs.
-        published_input = ",".join(sorted(published))
         query = QUERY.read_text()
         # Range scans bound each projection while keeping one read-only snapshot.
         parts = [
@@ -96,7 +91,7 @@ def run(command: str, journal: Path, output: Path | None) -> None:
                "\\pset format unaligned\n\\pset tuples_only on\n"
                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
                "SET LOCAL search_path TO booksys;\nSET LOCAL statement_timeout = '60s';\n"
-               f"SET LOCAL booksys.screen_published = '{published_input}';\n"
+               + PUBLISHED +
                f"PREPARE screen_asset_cohort AS {query}\n"
                + "\n".join(parts) + "\nCOMMIT;\n")
         # Both child streams stay private. Report only a recognized SQLSTATE.
@@ -105,6 +100,7 @@ def run(command: str, journal: Path, output: Path | None) -> None:
             assert process.stdin is not None and process.stdout is not None and process.stderr is not None
             process.stdin.write(sql)
             process.stdin.close()
+            published = json.loads(next(process.stdout, "{}"))
             ids, report = measure(process.stdout, published)
             diagnostics = process.stderr.read()
             if process.wait():

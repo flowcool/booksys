@@ -35,6 +35,7 @@ from test_library_intake import SOURCE
 from test_library_publish import setup_library
 from test_library_readers import image_bytes, rar_bytes
 from tests.postgres_fixture import create_catalog
+from tests.reading_journal_fixture import set_publications, snapshot
 
 
 class ReaderSelectionTests(unittest.TestCase):
@@ -360,9 +361,9 @@ class ReaderSelectionTests(unittest.TestCase):
         public.parent.chmod(0o755)
         edited = b'edited Komga file'
         reading.private.mkdir(mode=0o700)
-        reading.save({book.issue_key: {'asset': key, 'sha256': book.sha256, 'target': legacy,
+        set_publications(reading, {book.issue_key: {'asset': key, 'sha256': book.sha256, 'target': legacy,
                                       'previous': '', 'pending': False}})
-        immutable = reading.journal.read_bytes()
+        immutable = snapshot(reading)
 
         self.identify(store, key, {**work, 'title': 'Revised'}, '12345')
         current = publisher.publish_asset(key)
@@ -396,7 +397,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(effective.read_bytes(), edited)
         self.assertEqual(effective.stat().st_ino, original_inode)
         self.assertFalse(public.exists())
-        self.assertEqual(reading.journal.read_bytes(), immutable)
+        self.assertEqual(snapshot(reading).records, immutable.records)
         self.assertEqual(receipt_for(publisher.root, admission), receipt)
         worker.retire_step()
         arguments = ['reading_retirement', '--state', str(store.directory), '--reception', str(reception),
@@ -436,14 +437,14 @@ class ReaderSelectionTests(unittest.TestCase):
             reservations = reading.records()
             legacy = public.with_name('T01 - First.cbz')
             public.rename(legacy)
-            reading.save({book.issue_key: {**reservations[book.issue_key], 'target': str(legacy.relative_to(root))}})
+            set_publications(reading, {book.issue_key: {**reservations[book.issue_key], 'target': str(legacy.relative_to(root))}})
             legacy.rename(public)
             record_move(reading, book.issue_key, str(legacy.relative_to(root)), str(public.relative_to(root)))
             with self.assertRaisesRegex(AssertionError, 'unexpected reconstruction'):
                 retirement.run(*args, action='retire-and-reclaim')
             from library.reading_relocation import ReadingRelocation
             ReadingRelocation(reading).journal.unlink()
-            reading.save(reservations)
+            set_publications(reading, reservations, {})
 
             public.unlink()
             with self.assertRaises(FileNotFoundError):
@@ -572,12 +573,12 @@ class ReaderSelectionTests(unittest.TestCase):
         records = reading.records()
         receipt, = records.values()
         receipt['pending'] = True
-        reading.save(records)
+        set_publications(reading, records)
         with self.assertRaisesRegex(LibraryError, 'Exact completed reading handoff is missing'):
             retirement.run(*args, action='retire')
         self.assertEqual(manifest(path), current['manifest'])
         receipt['pending'] = False
-        reading.save(records)
+        set_publications(reading, records)
 
         self.assertEqual(retirement.run(*args)['status'], 'provisional')
         self.assertEqual(manifest(path), current['manifest'])

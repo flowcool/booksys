@@ -1,45 +1,92 @@
-"""Bounded YAML reads for the reading publication and relocation journals."""
-from collections.abc import Callable
-from hashlib import sha256
-from pathlib import Path
-from typing import Any
+"""The reading publication journal: one row per published issue."""
+from __future__ import annotations
 
-import yaml
+from typing import Any, NamedTuple, TYPE_CHECKING, cast
 
+import psycopg
+
+from library.postgres import Database, DeadlineConnection
 from library.primitives import LibraryError
+from library.versioned import cached, install_in
+
+if TYPE_CHECKING:
+    from library.reading import Record
+
+TABLE = 'reading_publications'
+COLUMNS = ('issue', 'asset', 'sha256', 'target', 'previous', 'pending', 'location', 'alias', 'legacy_key')
+
+# location: the current path of a comic that a completed relocation moved, otherwise ''.
+# alias: the issue key that the relocation gave. legacy_key: the older key of a qualified name.
+# The code still holds an asset with two rows, so asset has an ordinary index.
+DDL = """
+CREATE TABLE IF NOT EXISTS reading_publications(
+  issue      text COLLATE "C" PRIMARY KEY CHECK (issue ~ '^[0-9a-f]{64}:[0-9a-f]{64}$'),
+  asset      text COLLATE "C" NOT NULL CHECK (asset ~ '^[0-9a-f]{64}$'),
+  sha256     text COLLATE "C" NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  target     text COLLATE "C" NOT NULL CHECK (target <> ''),
+  previous   text COLLATE "C" NOT NULL DEFAULT '' CHECK (previous ~ '^([0-9a-f]{64})?$'),
+  pending    boolean NOT NULL,
+  location   text COLLATE "C" NOT NULL DEFAULT '',
+  alias      text COLLATE "C" NOT NULL DEFAULT '' CHECK (alias = '' OR location <> ''),
+  legacy_key text COLLATE "C" NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS reading_publications_asset ON reading_publications(asset);
+DO $grants$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'booksys_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON reading_publications TO booksys_app;
+  END IF;
+END $grants$;
+"""
 
 
-JournalCache = dict[Path, tuple[bytes, dict[str, Any]]]
+class Journal(NamedTuple):
+    """One consistent read. The process shares it: never change it."""
+    records: dict[str, Record]
+    locations: dict[str, tuple[str, str]]  # Current path and alias of each relocated issue.
+    legacy_keys: dict[str, str]
 
 
-def load_yaml(raw: bytes) -> Any:
-    loader = getattr(yaml, 'CSafeLoader', None)
-    # LibYAML accepts tabs as token separators. Keep the legacy scanner's rules.
-    if loader is not None and b'\t' not in raw:
-        try:
-            return yaml.load(raw, Loader=loader)
-        except yaml.YAMLError:
-            # Preserve the legacy parser's handling of nonstandard input.
-            pass
-    return yaml.safe_load(raw)
+def create(db: DeadlineConnection, schema: str) -> None:
+    """Additive and repeatable. Run with the migration role."""
+    db.execute(DDL)
+    install_in(db, schema, (TABLE,))
 
 
-def read_journal(path: Path, limit: int, error: str, validate: Callable[[object], dict[str, Any]],
-                 cache: JournalCache | None = None) -> dict[str, Any]:
-    with path.open('rb') as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise LibraryError(error)
-    if cache is not None:
-        content = sha256(raw).digest()
-        entry = cache.get(path)
-        if entry is not None and entry[0] == content:
-            return entry[1]
+def read(db: DeadlineConnection) -> Journal:
+    journal = Journal({}, {}, {})
+    for issue, asset, sha256, target, previous, pending, location, alias, legacy_key in db.execute(
+            f'SELECT {",".join(COLUMNS)} FROM {TABLE} ORDER BY issue'):
+        journal.records[issue] = {'asset': asset, 'sha256': sha256, 'target': target,
+                                  'previous': previous, 'pending': pending}
+        if location:
+            journal.locations[issue] = location, alias
+        if legacy_key:
+            journal.legacy_keys[issue] = legacy_key
+    return journal
+
+
+def load(database: Database) -> Journal:
+    """Read every row once after each change of the table."""
     try:
-        value = load_yaml(raw)
-    except (yaml.YAMLError, RecursionError) as exc:
-        raise LibraryError(error) from exc
-    result = validate(value)
-    if cache is not None:
-        cache[path] = (content, result)
-    return result
+        return cast(Journal, cached(database, TABLE, (TABLE,), read, detached=False))
+    except psycopg.errors.UndefinedTable as exc:
+        raise LibraryError('The reading publication table is missing: run library.reading_import, '
+                           'or restore the database if reading.yaml was imported') from exc
+
+
+def insert(db: DeadlineConnection, journal: Journal) -> None:
+    rows = [(issue, *(record[field] for field in ('asset', 'sha256', 'target', 'previous', 'pending')),
+             *journal.locations.get(issue, ('', '')), journal.legacy_keys.get(issue, ''))
+            for issue, record in cast(dict[str, dict[str, Any]], journal.records).items()]
+    db.cursor().executemany(
+        f"INSERT INTO {TABLE}({','.join(COLUMNS)}) VALUES ({','.join(['%s'] * len(COLUMNS))})", rows)
+
+
+def replace(database: Database, issue: str, old: Record, new: Record) -> None:
+    """Change the state of one exact row. The caller holds the publication lock."""
+    with database.connection(write=True) as db:
+        if db.execute(f"""
+                UPDATE {TABLE} SET sha256=%s, pending=%s
+                WHERE (issue,asset,sha256,target,previous,pending)=(%s,%s,%s,%s,%s,%s)
+                """, (new['sha256'], new['pending'], issue, old['asset'], old['sha256'], old['target'],
+                      old['previous'], old['pending'])).rowcount != 1:
+            raise LibraryError('Reading publication changed during its update')

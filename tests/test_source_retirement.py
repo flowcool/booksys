@@ -24,6 +24,7 @@ from library.telegram_paths import SCOPES
 from library.telegram_pull import receipt_origin
 from library.work_items import WorkItems, WorkWait
 from tests.postgres_fixture import create_catalog
+from tests.reading_journal_fixture import set_publications
 from tests.test_operator_names import add, approval, double, row
 
 
@@ -255,9 +256,9 @@ class SourceRetirementTests(unittest.TestCase):
         public.write_bytes(content)
         records = self.reading.records()
         issue, = records
-        self.reading.save({issue: {**records[issue], 'pending': True}})
+        set_publications(self.reading, {issue: {**records[issue], 'pending': True}})
         self.assertEqual(self.refusal(asset), 'reading_unconfirmed')
-        self.reading.save({})
+        set_publications(self.reading, {})
         self.assertEqual(self.refusal(asset), 'reading_not_published')
         self.assertTrue(self.files[0].exists())
         self.assertNotIn('source_retirement', self.record(asset))
@@ -277,7 +278,7 @@ class SourceRetirementTests(unittest.TestCase):
         public.parent.mkdir(parents=True, mode=0o755)
         public.parent.parent.chmod(0o755)
         (self.reading.root / target).rename(public)
-        self.reading.save({issue: {**records[issue], 'target': original}})
+        set_publications(self.reading, {issue: {**records[issue], 'target': original}})
         self.assertEqual(self.service(sources=False).retire_step(), 'done')
         old_receipt = self.retirement_receipt(asset)
         tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
@@ -322,7 +323,7 @@ class SourceRetirementTests(unittest.TestCase):
         public.parent.mkdir(parents=True, mode=0o755)
         public.parent.parent.chmod(0o755)
         (self.reading.root / target).rename(public)
-        self.reading.save({issue: {**records[issue], 'target': original}})
+        set_publications(self.reading, {issue: {**records[issue], 'target': original}})
         tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
         worker = self.service()
         run = worker.retirement.run
@@ -568,10 +569,10 @@ class SourceRetirementTests(unittest.TestCase):
         records = self.reading.records()
         (issue, own), = records.items()
         for pending in (True, False):
-            self.reading.save({issue: own, f'{other}:{other}': {
+            set_publications(self.reading, {issue: own, f'{other}:{other}': {
                 **own, 'asset': other, 'target': 'adult/Sample Saga/Sample Saga c002.cbz', 'pending': pending}})
             self.assertEqual(self.refusal(other), 'duplicate_published')
-        self.reading.save(records)
+        set_publications(self.reading, records)
 
         def update(asset, **fields):
             self.save(lambda state: state['assets'][asset].update(fields))
@@ -697,7 +698,7 @@ class SourceRetirementTests(unittest.TestCase):
         records = self.reading.records()
         (issue, own), = records.items()
         for pending in (True, False):
-            self.reading.save({issue: {**own, 'pending': pending}})
+            set_publications(self.reading, {issue: {**own, 'pending': pending}})
             self.assertEqual(self.refusal(asset), 'blocked_but_published')
         self.assertEqual(retire_sources(self.catalog, self.library)['refused'], {'blocked_but_published': [asset]})
         worker.retirement_full_at = 0
@@ -715,7 +716,7 @@ class SourceRetirementTests(unittest.TestCase):
 
         def then_reserve(retirement, key, plan):
             intent = intend(retirement, key, plan)
-            self.reading.save({f'{asset}:{asset}': {
+            set_publications(self.reading, {f'{asset}:{asset}': {
                 'asset': asset, 'sha256': asset, 'target': 'adult/Sample Saga/Sample Saga c002.cbz',
                 'previous': '', 'pending': True}})
             return intent
@@ -1024,8 +1025,8 @@ class SourceRetirementTests(unittest.TestCase):
         self.retirement.retire(asset)
         self.assertEqual((self.availability(asset), intake()), (['retired'], 'done'))
 
-    def test_the_newest_admission_retires_first_and_the_journal_is_parsed_once(self):
-        from library.reading_journal import load_yaml
+    def test_the_newest_admission_retires_first_and_the_journal_is_read_once(self):
+        from library import reading_journal
 
         first, second = self.publish(0), self.publish(1)
         worker = self.service()
@@ -1034,7 +1035,7 @@ class SourceRetirementTests(unittest.TestCase):
         for age, asset in ((2, first), (1, second)):
             worker.retirement_work.add('reading-retire', asset, input_rev=self.record(asset)['admission']['operation'],
                                        method='old', now=now - timedelta(hours=age))
-        with patch('library.reading_journal.load_yaml', side_effect=load_yaml) as parsed:
+        with patch('library.reading_journal.read', side_effect=reading_journal.read) as parsed:
             self.assertEqual(worker.retire_step(), 'done')
             self.assertEqual((self.files[0].exists(), self.files[1].exists()), (True, False))
             self.assertEqual(worker.retire_step(), 'done')

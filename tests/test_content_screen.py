@@ -69,8 +69,10 @@ class ContentScreenTests(unittest.TestCase):
                 self.assertNotIn("work_result", asset)
                 catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
                                          conflict=prepared.conflict)
+                with catalog.backend()._database.connection(write=True) as db:
+                    db.execute("""INSERT INTO reading_publications(issue,asset,sha256,target,pending)
+                               VALUES (%s,%s,%s,'adult/Sample/Issue.cbz',false)""", (key + ':' + key, key, key))
                 with catalog.backend()._database.connection() as db:
-                    db.execute("SELECT set_config('booksys.screen_published', %s, true)", (key,))
                     db.execute("SET LOCAL booksys.screen_first = 'a'")
                     db.execute("SET LOCAL booksys.screen_last = 'b'")
                     ids, output = measure((row[0] for row in db.execute(QUERY.read_text())),

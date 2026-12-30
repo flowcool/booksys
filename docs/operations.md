@@ -51,10 +51,9 @@ Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,
 metadata and copies. Recreate these worker services. The copies worker also
 runs the reading queue. Keep pyLoad running.
 
-Use one copies worker. It shares a process-local journal cache across publication
-and retirement. Each read checks the bytes on disk. A restart rebuilds the cache.
-The journal format is unchanged. To roll back, restore the previous worker image
-with the same database schema.
+Use one copies worker. Publication and retirement share one copy of the
+[reading publication table](#reading-publication-table). The worker reads the
+table again only after a change.
 
 Discovery reads only the configured `BD_X18`, `Hentais_Scans_World`,
 `BD_Adults` and `N_art_BD_AAA` Telegram streams. Collection pauses the mixed Bookys feed.
@@ -421,18 +420,18 @@ python -m library.cli --state <state-directory> approve-names <list.csv> --label
 
 Before `--apply`, back up the database. The workers can run during the command.
 Each row is one write that checks the inputs of its own asset, against the
-current reading journal. An exclusion and a publication use the same lock. A row
+current reading publications. An exclusion and a publication use the same lock. A row
 whose asset a worker uses gets `in_progress` or `inputs_changed` and is not written: run the same list
 again later. A manual cycle still excludes this command.
 
 Do not return to a release before this command after the first applied row: it
 does not know chapter numbers with a `c` mark, approved one-shots or a replaced
-duplicate link. A release before the 16 MiB journal limit also cannot read a
-`reading.yaml` above 4 MiB, and then publishes nothing: check the size before a
-rollback, and never shorten the journal, because it holds the receipts. Correct
+duplicate link. A release before the reading publication table needs its
+[export](#return-to-an-older-release) first. Correct
 forward with a new release. Otherwise restore the backup
 before any worker runs. If workers already ran, the restored catalogue does not
-know the files that they published: reconcile the journals first.
+know the files that they published and holds no receipt for them: reconcile
+these files with the reading publication table first.
 
 The command writes no work item. Discovery schedules the copy. The ordinary
 copies and reading workers publish the CBZ.
@@ -503,11 +502,88 @@ is not seen either. Only Booksys and its Telegram producer write there.
 Review the `operator_duplicate` class in the `retire-sources` preview before the
 first lot.
 
+## Reading publication table
+
+The table `reading_publications` has one row for each published issue. It
+replaces `reading.yaml` and `reading-name-keys.yaml`. It also has the current
+path and the alias of each comic that a completed relocation moved. The worker
+commits the row with `pending = true` before it links the public file. It sets
+`pending = false` after the link and the directory sync. A source is deleted
+only when its row is final. The table is an addition to schema 3.
+
+### Import the files
+
+Do this once, before the first start of a release that uses the table. Run the
+command from the image of the new release, with the environment and mounts of
+the copies worker. The DSN file must have mode 600 and the migration role. The
+application role cannot create a table.
+
+1. Back up the database.
+2. Preview. This step writes nothing and the workers can run.
+
+   ```bash
+   python -m library.reading_import --state <state-directory>
+   ```
+
+   Compare `publications` and `assets`: they are equal when no file has two
+   rows. `unused_name_keys` counts name keys without a publication. They are
+   not imported.
+3. Stop the copies worker and the discovery worker. Wait 60 seconds.
+4. Import.
+
+   ```bash
+   python -m library.reading_import --state <state-directory> --dsn-file <migration-dsn> --apply
+   ```
+
+5. Check. Run the preview again. It must report `imported`, with the counts and
+   the `sha256` of step 4.
+6. Start the new release.
+
+The import checks the files with the rules of the older releases. It writes all
+rows in one transaction and compares each field with the files. Then it renames
+the two files to `*.imported`. It never deletes them. An error before the
+rename leaves the files active: correct the cause and run the command again.
+A second run after a success changes nothing. The command refuses to write if
+the copies worker gave a heartbeat in the last 60 seconds, if a lock is in use,
+if a relocation is not complete, or if the table has a publication that the
+files do not have. Keep both relocation journals. The old retirement receipts
+and the export need them.
+
+A release that uses the table publishes and retires nothing while
+`reading.yaml` exists, while the table is missing, or while the table is empty
+after an import. The error message gives the cause.
+
+The receipts are now in the database. A restored backup does not have the
+publications made after that backup. Their sources are then kept, and their
+public files block a second publication at the same path. Reconcile these files
+before a worker starts.
+
+### Return to an older release
+
+An older release reads only the files. Without them it sees no publication.
+Export before it starts.
+
+1. Stop the copies worker and the discovery worker. Wait 60 seconds.
+2. Export.
+
+   ```bash
+   python -m library.reading_import --state <state-directory> --export --apply
+   ```
+
+   The status must be `exported`. The command reads the files back with the
+   rules of the older releases and compares them with the table.
+3. Check that the older release can read the size of `reading.yaml`. The limit
+   is 16 MiB, or 4 MiB in the first releases.
+4. Start the older release.
+
+Without `--apply` the export only checks. To use the table again, stop these
+workers and repeat the import: it adds the publications of the older release.
+
 ## Repair historical adult reading hashes
 
 The historical adult relocation applied the adult rating to some published
 CBZs and changed their SHA-256 values. The repair updates the publication
-journal for an exact list of assets. It uses the configured reading root,
+table for an exact list of assets. It uses the configured reading root,
 writer UID, NFS source and library state of the copies worker.
 
 Put one distinct asset SHA-256 on each line of a private list. Use the same
@@ -527,7 +603,7 @@ retirement receipts. Their hashes describe historical operations.
 
 Preview writes nothing. It reports `would_repair` or `already_repaired` for
 each verified file. On apply the command takes the reading publication lock
-for one file at a time. It replaces `reading.yaml` atomically and reports
+for one file at a time. It updates one row and reports
 `repaired` or `already_repaired`. It releases `reading-retire` items blocked
 with `reading_changed` for that asset and operator duplicates that use it as
 the kept copy. The normal worker claims these items and repeats every source
@@ -544,10 +620,8 @@ ran, repeat the repair for that asset after it finishes if it still reports
 
 The command reads each public file once per pass. For 268 files of 70 MB on
 average, preview reads about 18.76 GB and apply reads the same amount. At
-50 MB/s this is about 6.3 minutes per pass for the CBZ reads alone. Apply
-also reads and replaces the journal once per changed row (at most 16 MiB per
-journal). The lock is released between files. No CBZ bytes are written by
-this command.
+50 MB/s this is about 6.3 minutes per pass for the CBZ reads alone. The lock
+is released between files. No CBZ bytes are written by this command.
 
 Before the first applied row, keep a coordinated snapshot of the reading,
 private library, sources and catalogue state. v0.4.12 reads the publication
@@ -631,7 +705,7 @@ rules:
   take a very long time on some names.
 
 Check the file before you activate it. This command reads the catalogue and
-the reading journal, and changes nothing. It needs the reading root:
+the reading publication table, and changes nothing. It needs the reading root:
 
 ```bash
 python -m library.cli --state <state-directory> preview-series-blocks <rules.yaml>
@@ -697,16 +771,15 @@ transaction instead of a psql command.
 
 ### Protective text screen report
 
-Run the funnel from the checkout with the read-only PostgreSQL wrapper and the
-authoritative reading publication journal. The journal argument can be
-`/dev/stdin` when the journal is streamed from the reading mount. The command
-reads no media. Standard output contains only the asset IDs of matching
+Run the funnel from the checkout with the read-only PostgreSQL wrapper. The
+wrapper role must be able to read `reading_publications`. The command reads no
+media. Standard output contains only the asset IDs of matching
 confirmed publications.
 
 ```bash
 umask 077
 python -m ops.library_funnel --psql-command <read-only-psql-wrapper> \
-  --screen-journal <reading-root>/.booksys/reading.yaml \
+  --screen \
   --output <private-directory>/cohorts.json > <private-directory>/published.ids
 ```
 
@@ -715,7 +788,7 @@ source. Held assets have a holding admission or a private work result. Queued
 assets have a ready, claimed, waiting or blocked evidence, metadata, copies or
 reading task. Published assets have a confirmed publication receipt. Cohorts
 can overlap. One asset can belong to more than one source. The database read
-uses a single snapshot. The journal reflects the time it was read. The report
+uses a single snapshot. The report
 also counts receipts whose catalogue record is missing. For those receipts
 the screen can use only the retained reading path.
 

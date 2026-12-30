@@ -13,11 +13,11 @@ import psycopg
 
 from library.catalog import Catalog
 from library.operator_names import DUPLICATE_REASON
-from library.primitives import LibraryError, lock, sync_dir
+from library.primitives import LibraryError, lock
 from library.reader_inputs import fingerprint, sha256
 from library.reading import HASH, ReadingPublisher, configured
-from library.reading_journal import JournalCache, read_journal
-from library.reading_relocation import Move, ReadingRelocation, snapshot_hash
+from library.reading_journal import replace as replace_row
+from library.reading_relocation import Move, ReadingRelocation, read_yaml, snapshot_hash
 from library.source_retirement import read_assets
 from library.work_items import WorkItems
 
@@ -34,7 +34,7 @@ def tagged_proof(publisher: ReadingPublisher, move: Move) -> Move:
             raise LibraryError('Adult rating proof differs from the approved move')
         return data
 
-    data = read_journal(path, 4096, 'Invalid adult rating proof', validate)
+    data = read_yaml(path, 4096, 'Invalid adult rating proof', validate)
     tagged = Move.parse(data['tagged'], adult=True)
     if replace(tagged, file_sha256=move.file_sha256, bytes=move.bytes, device=move.device,
                inode=move.inode, mtime_ns=move.mtime_ns) != move:
@@ -42,23 +42,27 @@ def tagged_proof(publisher: ReadingPublisher, move: Move) -> Move:
     return tagged
 
 
+def approved_moves(publisher: ReadingPublisher) -> dict[str, Move]:
+    publisher.guard()
+    relocation = ReadingRelocation(publisher, adult=True)
+    state = relocation.state()
+    if state is None or state['phase'] != 'complete':
+        raise LibraryError('A completed adult relocation is required')
+    return {move.asset: move for move in relocation.verify_plan(state['plan'], publisher.records()) if move.tag_adult}
+
+
 def repair_hash(publisher: ReadingPublisher, asset: str, *, apply: bool,
-                cache: JournalCache | None = None) -> dict[str, Any]:
+                moves: dict[str, Move] | None = None) -> dict[str, Any]:
     """Verify one public file. A successful apply commits just its journal row."""
     with lock(publisher.state / 'reading-copy.lock', blocking=False) if apply else nullcontext():
         publisher.guard()
-        records = publisher.records(cache=cache)
-        relocation = ReadingRelocation(publisher, adult=True, cache=cache)
-        state = relocation.state()
-        if state is None or state['phase'] != 'complete':
-            raise LibraryError('A completed adult relocation is required')
-        move = next((move for move in relocation.verify_plan(state['plan'], records)
-                     if move.asset == asset and move.tag_adult), None)
+        move = (approved_moves(publisher) if moves is None else moves).get(asset)
         if move is None:
             raise LibraryError('Asset has no approved adult rating move')
-        if sum(row['asset'] == asset for row in records.values()) != 1:
-            raise LibraryError('Asset has multiple reading reservations')
-        row = records[move.issue]
+        rows = {issue: row for issue, row in publisher.records().items() if row['asset'] == asset}
+        if list(rows) != [move.issue] or rows[move.issue]['pending']:
+            raise LibraryError('Asset has no single completed reading reservation')
+        row = rows[move.issue]
         tagged = tagged_proof(publisher, move)
         if row['sha256'] not in (move.receipt_sha256, tagged.file_sha256):
             raise LibraryError('Current reading receipt differs from the original and tagged hashes')
@@ -73,13 +77,9 @@ def repair_hash(publisher: ReadingPublisher, asset: str, *, apply: bool,
         if checksum != tagged.file_sha256 or fingerprint(path) != identity:
             raise LibraryError('Public CBZ differs from adult rating proof')
         status = 'already_repaired' if checksum == row['sha256'] else 'would_repair'
-        if apply:
-            if status == 'would_repair':
-                publisher.save({**records, move.issue: {**row, 'sha256': checksum}})
-                status = 'repaired'
-            else:
-                # A previous save may have stopped after the atomic rename.
-                sync_dir(publisher.private)
+        if apply and status == 'would_repair':
+            replace_row(publisher.database, move.issue, row, {**row, 'sha256': checksum})
+            status = 'repaired'
         return {'asset': asset, 'issue': move.issue, 'target': move.target, 'status': status,
                 'previous_sha256': move.receipt_sha256, 'sha256': checksum, 'bytes': identity[2]}
 
@@ -103,11 +103,11 @@ def repair_assets(publisher: ReadingPublisher, assets: list[str], *, apply: bool
     if not assets or len(set(assets)) != len(assets) or not all(map(HASH.fullmatch, assets)):
         raise LibraryError('Asset list needs distinct SHA-256 values')
     work = WorkItems(Catalog(publisher.state).backend()._database) if apply else None
-    cache: JournalCache = {}
+    moves = approved_moves(publisher)
     with closing(work) if work is not None else nullcontext():
         for asset in assets:
             try:
-                result = repair_hash(publisher, asset, apply=apply, cache=cache)
+                result = repair_hash(publisher, asset, apply=apply, moves=moves)
                 if work is not None:
                     result['released'] = release_retirements(work, asset)
             except (LibraryError, OSError, psycopg.Error) as exc:

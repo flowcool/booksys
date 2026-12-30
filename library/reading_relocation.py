@@ -1,7 +1,8 @@
-"""Read retained relocation maps for published CBZ files."""
+"""Read the retained plans of the completed relocations. Only the import, the hash repair and an old receipt use them."""
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,14 +10,39 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
+import yaml
+
 from library.primitives import LibraryError, LibraryLockBusy
-from library.reading_journal import JournalCache, read_journal
 from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, ONE_SHOTS, adult_relocation_target, path_key
 
 if TYPE_CHECKING:
     from library.reading import ReadingPublisher, Record
 
 MAX_PLAN_BYTES = 4 * 1024**2
+
+
+def load_yaml(raw: bytes) -> Any:
+    loader = getattr(yaml, 'CSafeLoader', None)
+    # LibYAML accepts tabs as token separators. Keep the legacy scanner's rules.
+    if loader is not None and b'\t' not in raw:
+        try:
+            return yaml.load(raw, Loader=loader)
+        except yaml.YAMLError:
+            # Preserve the legacy parser's handling of nonstandard input.
+            pass
+    return yaml.safe_load(raw)
+
+
+def read_yaml(path: Path, limit: int, error: str, validate: Callable[[object], dict[str, Any]]) -> dict[str, Any]:
+    with path.open('rb') as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise LibraryError(error)
+    try:
+        value = load_yaml(raw)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise LibraryError(error) from exc
+    return validate(value)
 
 
 def snapshot_hash(value: Any) -> str:
@@ -101,12 +127,21 @@ def moves_from(data: Any, *, adult: bool = False) -> list[Move]:
     return moves
 
 
+def collision(path: Path) -> None:
+    for candidate in (path.parent.parent, path.parent, path):
+        if candidate.parent.is_symlink():
+            raise LibraryError('Symlink in reading destination')
+        if candidate.parent.is_dir():
+            matches = [item for item in candidate.parent.iterdir()
+                       if path_key(item.name) == path_key(candidate.name)]
+            if any(match.name != candidate.name for match in matches):
+                raise LibraryError('Relocation would create a case or Unicode collision')
+
+
 class ReadingRelocation:
-    def __init__(self, publisher: ReadingPublisher, *, adult: bool = False,
-                 cache: JournalCache | None = None) -> None:
+    def __init__(self, publisher: ReadingPublisher, *, adult: bool = False) -> None:
         self.publisher = publisher
         self.adult = adult
-        self._cache = cache
         self.journal = publisher.private / ('reading-adult-relocation.yaml' if adult else 'reading-relocation.yaml')
 
     def state(self) -> dict[str, Any] | None:
@@ -114,8 +149,7 @@ class ReadingRelocation:
             return None
         self.publisher.directory(self.publisher.private)
         self.publisher.check_file(self.journal)
-        return read_journal(self.journal, MAX_PLAN_BYTES, 'Invalid reading relocation journal',
-                            self._validate_state, self._cache)
+        return read_yaml(self.journal, MAX_PLAN_BYTES, 'Invalid reading relocation journal', self._validate_state)
 
     @staticmethod
     def _validate_state(state: object) -> dict[str, Any]:
@@ -126,35 +160,17 @@ class ReadingRelocation:
         return state
 
     def locations(self, records: dict[str, Record]) -> dict[str, tuple[str, str]]:
-        return self._locations(records, None)
-
-    @classmethod
-    def combined(cls, publisher: ReadingPublisher, records: dict[str, Record],
-                 cache: JournalCache | None) -> dict[str, tuple[str, str]]:
-        # Only this call can reuse the checked map for this exact set of receipts.
-        previous = cls(publisher, cache=cache).locations(records)
-        adult = cls(publisher, adult=True, cache=cache)._locations(records, previous)
-        previous.update(adult)
-        return previous
-
-    def _locations(self, records: dict[str, Record],
-                   previous: dict[str, tuple[str, str]] | None) -> dict[str, tuple[str, str]]:
         state = self.state()
         if state is None or state['phase'] == 'rolled-back':
             return {}
         if state['phase'] != 'complete':
             raise LibraryLockBusy('Reading relocation is in progress')
-        return {move.issue: (move.target, move.alias) for move in self._verify_plan(state['plan'], records, previous)
+        return {move.issue: (move.target, move.alias) for move in self.verify_plan(state['plan'], records)
                 if not move.in_place}
 
     def verify_plan(self, plan: dict[str, Any], records: dict[str, Record]) -> list[Move]:
-        return self._verify_plan(plan, records, None)
-
-    def _verify_plan(self, plan: dict[str, Any], records: dict[str, Record],
-                     previous: dict[str, tuple[str, str]] | None) -> list[Move]:
         moves = moves_from(plan, adult=self.adult)
-        if previous is None:
-            previous = ReadingRelocation(self.publisher, cache=self._cache).locations(records) if self.adult else {}
+        previous = ReadingRelocation(self.publisher).locations(records) if self.adult else {}
         folders: dict[str, str] = {}
         series: dict[str, str] = {}
         if self.adult:
@@ -188,13 +204,3 @@ class ReadingRelocation:
         if any(old_targets[path_key(move.target)] - ({move.issue} if move.in_place else set()) for move in moves):
             raise LibraryError('Relocation target is reserved by a publication')
         return moves
-
-    def collision(self, path: Path) -> None:
-        for candidate in (path.parent.parent, path.parent, path):
-            if candidate.parent.is_symlink():
-                raise LibraryError('Symlink in reading destination')
-            if candidate.parent.is_dir():
-                matches = [item for item in candidate.parent.iterdir()
-                           if path_key(item.name) == path_key(candidate.name)]
-                if any(match.name != candidate.name for match in matches):
-                    raise LibraryError('Relocation would create a case or Unicode collision')

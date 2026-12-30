@@ -6,10 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from library.primitives import LibraryError
+from library.primitives import LibraryError, empty
 from library.reading import Candidate, ReadingPublisher, Record
+from postgres_fixture import create_store
+from reading_journal_fixture import set_publications, snapshot
 
 
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'Requires an isolated PostgreSQL fixture')
 class ReadingPublicationTests(unittest.TestCase):
     def setUp(self) -> None:
         directory = TemporaryDirectory()
@@ -18,6 +21,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.root = base / 'reading'
         self.root.mkdir(mode=0o755)
         self.source = base / 'book.cbz'
+        create_store(self, base, empty())
         self.publisher = ReadingPublisher(self.root, base, check_mount=lambda: None)
 
     def candidate(self, data: bytes = b'first', *, title: str = 'The first', asset: str = 'a',
@@ -26,28 +30,49 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
-    def test_publication_reuses_only_exact_journal_bytes_across_tasks(self) -> None:
+    def test_a_publication_reads_the_table_once_and_changes_one_row(self) -> None:
         from unittest.mock import patch
-        from library.reading_journal import load_yaml
+        from library import reading_journal
 
-        cache = {}
-        first = self.candidate()
-        self.publisher.publish(first, None)
-        original = self.publisher.journal.read_bytes()
-        before = self.publisher.records(cache=cache)
+        self.publisher.publish(self.candidate(), None)
+        before = self.publisher.records()
         second = self.candidate(asset='b', issue='2')
-        with patch('library.reading_journal.load_yaml', wraps=load_yaml) as parse:
-            self.assertEqual(self.publisher.publish(second, None, cache=cache), 'published')
-            after = self.publisher.records(cache=cache)
-            self.assertFalse(after[second.issue_key]['pending'])
-            parse.assert_not_called()
+        with patch('library.reading_journal.read', wraps=reading_journal.read) as read:
+            self.assertEqual(self.publisher.publish(second, None), 'published')
+            read.assert_not_called()  # The read before the publication is still current.
+            after = self.publisher.records()
+            self.assertIs(self.publisher.records(), after)
+            self.assertEqual(read.call_count, 1)
         self.assertNotIn(second.issue_key, before)
-        self.assertEqual(after, self.publisher.records())
-        self.publisher.journal.write_bytes(original)
-        self.assertEqual(self.publisher.records(cache=cache), before)
-        self.publisher.journal.write_bytes(b'issues: [')
-        with self.assertRaises(LibraryError):
-            self.publisher.publish(second, None, cache=cache)
+        self.assertEqual(after, {**before, second.issue_key: after[second.issue_key]})
+        self.assertFalse(after[second.issue_key]['pending'])
+
+    def test_the_row_is_pending_before_the_link_and_final_after_the_directory_sync(self) -> None:
+        from unittest.mock import patch
+        from library.reading import sync_dir
+
+        book = self.candidate()
+        target = self.root / book.naming().target()
+        events = []
+
+        def pending() -> bool:
+            return snapshot(self.publisher).records[book.issue_key]['pending']
+
+        link = os.link
+
+        def linked(source: Path, path: Path) -> None:
+            events.append(('link', pending()))
+            link(source, path)
+
+        def synced(path: Path) -> None:
+            if path == target.parent and target.exists():
+                events.append(('sync', pending()))
+            sync_dir(path)
+
+        with patch('library.reading.os.link', side_effect=linked), patch('library.reading.sync_dir', side_effect=synced):
+            self.assertEqual(self.publisher.publish(book, None), 'published')
+        self.assertEqual(events, [('link', True), ('sync', True)])
+        self.assertFalse(pending())
 
     def test_exact_manifest_uses_existing_publication_journal_and_stops_on_drift(self) -> None:
         import json
@@ -210,7 +235,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
         book = self.candidate(family='BD', series='Series')
         self.assertEqual(self.publisher.publish(book, None), 'published')
-        original_receipts = self.publisher.journal.read_bytes()
+        original_receipts = snapshot(self.publisher).records
         original = self.publisher.records()[book.issue_key]['target']
         named = 'bd/Series/Series v01 - New title.cbz'
         (self.root / original).rename(self.root / named)
@@ -219,9 +244,9 @@ class ReadingPublicationTests(unittest.TestCase):
         (self.root / adult).parent.mkdir(parents=True, mode=0o755)
         (self.root / named).rename(self.root / adult)
         record_move(self.publisher, book.issue_key, named, adult, adult=True)
-        self.assertEqual(self.publisher.locations()[book.issue_key][0], adult)
+        self.assertEqual(self.publisher.journal().locations[book.issue_key][0], adult)
         self.assertEqual(self.publisher.publish(book, None), 'already_published')
-        self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
+        self.assertEqual(snapshot(self.publisher).records, original_receipts)
         next_book = replace(book, asset='b' * 64, issue='2')
         self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - The first.cbz')
 
@@ -243,12 +268,12 @@ class ReadingPublicationTests(unittest.TestCase):
         maps = [ReadingRelocation(self.publisher, adult=flag).journal for flag in (False, True)]
         historical = [path.read_bytes() for path in maps]
         expected = sha256(self.root / adult)
-        before = self.publisher.journal.read_bytes()
+        before = snapshot(self.publisher)
         self.assertEqual(repair_hash(self.publisher, book.asset, apply=False)['status'], 'would_repair')
-        self.assertEqual(self.publisher.journal.read_bytes(), before)
+        self.assertEqual(snapshot(self.publisher), before)
         self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
         self.assertEqual(self.publisher.records()[book.issue_key], {**old, 'sha256': expected})
-        self.assertEqual(self.publisher.locations()[book.issue_key][0], adult)
+        self.assertEqual(self.publisher.journal().locations[book.issue_key][0], adult)
         self.assertEqual(self.publisher.publish(book, None), 'already_published')
         self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None), 'published')
         self.assertEqual([path.read_bytes() for path in maps], historical)
@@ -272,27 +297,25 @@ class ReadingPublicationTests(unittest.TestCase):
         tag_move(self.publisher, book.issue_key, row['target'], target, b'tagged')
         proof = self.publisher.private / 'reading-adult-files' / (book.asset + '.yaml')
         original = yaml.safe_load(proof.read_bytes())
-        journal = self.publisher.journal.read_bytes()
+        journal = snapshot(self.publisher)
         for field, value in (('asset', 'b' * 64), ('issue', 'b' * 64 + ':' + 'c' * 64),
                              ('target', 'adult/Series/Series v02.cbz')):
             with self.subTest(field=field):
                 atomic_yaml(proof, {**original, 'tagged': {**original['tagged'], field: value}})
                 with self.assertRaises(LibraryError):
                     repair_hash(self.publisher, book.asset, apply=True)
-                self.assertEqual(self.publisher.journal.read_bytes(), journal)
+                self.assertEqual(snapshot(self.publisher), journal)
         atomic_yaml(proof, original)
         with lock(self.publisher.state / 'reading-copy.lock'):
             with self.assertRaises(LibraryLockBusy):
                 repair_hash(self.publisher, book.asset, apply=True)
-        with patch.object(self.publisher, 'save', side_effect=KeyboardInterrupt):
+        with patch('library.reading_hash_repair.replace_row', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 repair_hash(self.publisher, book.asset, apply=True)
-        self.assertEqual(self.publisher.journal.read_bytes(), journal)
-        with patch('library.primitives.sync_dir', side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(snapshot(self.publisher), journal)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
         self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
-        self.assertEqual(self.publisher.locations()[book.issue_key][0], target)
+        self.assertEqual(self.publisher.journal().locations[book.issue_key][0], target)
 
     def test_repair_refuses_a_tagged_proof_with_the_wrong_size(self) -> None:
         import yaml
@@ -309,10 +332,10 @@ class ReadingPublicationTests(unittest.TestCase):
         stored = yaml.safe_load(proof.read_bytes())
         stored['tagged']['bytes'] += 1
         atomic_yaml(proof, stored)
-        before = self.publisher.journal.read_bytes()
+        before = snapshot(self.publisher)
         with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
             repair_hash(self.publisher, book.asset, apply=True)
-        self.assertEqual(self.publisher.journal.read_bytes(), before)
+        self.assertEqual(snapshot(self.publisher), before)
 
     def test_repair_accepts_in_place_adult_periodical(self) -> None:
         from reading_relocation_fixture import tag_move
@@ -326,7 +349,7 @@ class ReadingPublicationTests(unittest.TestCase):
         tag_move(self.publisher, book.issue_key, target, target, b'tagged')
         self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
         self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(self.root / target))
-        self.assertEqual(self.publisher.locations(), {})
+        self.assertEqual(self.publisher.journal().locations, {})
         self.assertEqual(self.publisher.publish(book, None), 'already_published')
 
     def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
@@ -383,10 +406,11 @@ class ReadingPublicationTests(unittest.TestCase):
                               allow_integrals=False, proofs={})
         self.assertEqual(book.naming().target(), 'adult/Series/Series v01.cbz')
 
-    def test_retained_relocation_blocks_writes_until_complete_and_reserves_aliases(self) -> None:
+    def test_a_completed_relocation_reserves_its_aliases(self) -> None:
         from dataclasses import replace
 
         from library.primitives import LibraryLockBusy
+        from library.reading_import import moved
         from library.reading_names import ReadingName
         from reading_relocation_fixture import record_move
 
@@ -401,16 +425,16 @@ class ReadingPublicationTests(unittest.TestCase):
         source.write_bytes(edited)
         self.publisher.private.mkdir(mode=0o700)
         immutable = {'asset': book.asset, 'sha256': book.sha256, 'target': old, 'previous': '', 'pending': False}
-        self.publisher.save({book.issue_key: immutable})
-        original_journal = self.publisher.journal.read_bytes()
+        set_publications(self.publisher, {book.issue_key: immutable})
+        original_journal = snapshot(self.publisher).records
         record_move(self.publisher, book.issue_key, old, new, alias=qualified.issue_key, phase='moving')
         with self.assertRaises(LibraryLockBusy):
-            self.publisher.publish(qualified, None)
+            moved(self.publisher, self.publisher.records())
         source.rename(target)
         record_move(self.publisher, book.issue_key, old, new, alias=qualified.issue_key)
-        self.assertEqual(self.publisher.locations()[book.issue_key], (new, qualified.issue_key))
+        self.assertEqual(self.publisher.journal().locations[book.issue_key], (new, qualified.issue_key))
         self.assertEqual(target.read_bytes(), edited)
-        self.assertEqual(self.publisher.journal.read_bytes(), original_journal)
+        self.assertEqual(snapshot(self.publisher).records, original_journal)
         self.assertEqual(self.publisher.publish(replace(qualified, asset='b' * 64), None), 'already_published')
         self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64), None), 'already_published')
         new_issue = self.candidate(b'new issue', title='New', asset='c', family='Comics', series='Batman', issue='2')
@@ -420,23 +444,6 @@ class ReadingPublicationTests(unittest.TestCase):
         another_run = self.candidate(b'different run', asset='d', family='Comics', series='Batman')
         another_run = replace(another_run, name=ReadingName('Comics', 'Batman', year=2011, issue='1'))
         self.assertEqual(self.publisher.publish(another_run, None), 'published')
-
-    def test_oversized_name_intent_does_not_block_ordinary_publication(self) -> None:
-        from dataclasses import replace
-        from unittest.mock import patch
-
-        from library.reading_names import ReadingName
-
-        first = self.candidate(family='Comics', series='Batman')
-        qualified = replace(first, name=ReadingName('Comics', 'Batman', year=2003, issue='1'))
-        with patch('library.reading.MAX_NAME_KEYS_BYTES', 32):
-            with self.assertRaisesRegex(LibraryError, 'YAML exceeds its journal size limit'):
-                self.publisher.publish(qualified, None)
-            self.assertEqual(self.publisher.records(), {})
-            self.assertEqual(self.publisher.name_keys(), {})
-            self.assertFalse((self.root / qualified.naming().target()).exists())
-            fallback = self.candidate(asset='b', family='Comics', series='Other')
-            self.assertEqual(self.publisher.publish(fallback, None), 'published')
 
     def test_existing_tome_keeps_its_path_and_new_tome_joins_the_series(self) -> None:
         first = self.candidate()
@@ -462,7 +469,7 @@ class ReadingPublicationTests(unittest.TestCase):
         target = 'bd/Old series/Old series v01 - The first.cbz'
         destination = self.root / target
         self.assertEqual(self.publisher.publish(first, target), 'published')
-        recorded = self.publisher.journal.read_bytes()
+        recorded = snapshot(self.publisher)
         destination.write_bytes(b'Komga edit')
         revised = self.candidate(b'edited CBZ', family='Manga', series='Corrected series', issue='17')
         restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
@@ -489,7 +496,7 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertFalse(destination.parent.exists())
         self.assertFalse((self.root / 'manga').exists())
         self.assertEqual(self.source.read_bytes(), b'edited CBZ')
-        self.assertEqual(self.publisher.journal.read_bytes(), recorded)
+        self.assertEqual(snapshot(self.publisher), recorded)
 
     def test_screened_publication_clears_the_temporary_copy(self) -> None:
         from contextlib import contextmanager
@@ -597,18 +604,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
         book = self.candidate(family='Manga')
         target = 'manga/Old series/Old series v01 - The first.cbz'
-        original_save = self.publisher.save
-        from library.reading_journal import JournalCache
-
-        def fail_final_readback(records: dict[str, object], *, cache: JournalCache | None = None) -> None:
-            from typing import cast
-            from library.reading import Record
-            typed = cast(dict[str, Record], records)
-            if all(not record['pending'] for record in typed.values()):
-                raise OSError('interrupted after link')
-            original_save(typed, cache=cache)
-
-        with patch.object(self.publisher, 'save', side_effect=fail_final_readback):
+        with patch('library.reading_journal.replace', side_effect=OSError('interrupted after link')):
             with self.assertRaisesRegex(OSError, 'interrupted'):
                 self.publisher.publish(book, target)
         destination = self.root / target
@@ -637,66 +633,31 @@ class ReadingPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'exclusive ownership'):
             self.publisher.publish(self.candidate(), 'bd/Old series/Old series v01 - The first.cbz')
 
-    def test_damaged_journal_blocks_reading_without_replacing_files(self) -> None:
+    def test_refuses_to_publish_when_earlier_publications_can_be_hidden(self) -> None:
+        from library.reading import imported
+
         book = self.candidate()
-        target = 'bd/Old series/Old series v01 - The first.cbz'
-        self.publisher.publish(book, target)
-        (self.root / '.booksys/reading.yaml').write_text('issues: [')
-        update = self.candidate(b'edited CBZ')
-        with self.assertRaisesRegex(LibraryError, 'Invalid reading publication journal'):
-            self.publisher.publish(update, target)
-        self.assertEqual((self.root / target).read_bytes(), b'first')
-
-    def test_locked_publication_rechecks_atomically_replaced_name_intent(self) -> None:
-        from dataclasses import replace
-        from unittest.mock import patch
-
-        from library.primitives import atomic_yaml
-        from library.reading_names import ReadingName
-
-        book = replace(self.candidate(family='Comics', series='Batman'),
-                       name=ReadingName('Comics', 'Batman', 'The first', year=2003, issue='1'))
-        names = self.publisher.names
+        journal = self.publisher.former_journal
         self.publisher.private.mkdir(mode=0o700)
-        atomic_yaml(names, {'schema': 1, 'keys': {book.issue_key: book.legacy_issue_key}})
-        before = names.stat()
-        target = self.publisher.target(book)
-
-        def replace_intent(*args: object) -> str:
-            atomic_yaml(names, {'schema': 1, 'keys': {book.issue_key: 'f' * 64 + ':' + 'e' * 64}})
-            os.utime(names, ns=(before.st_atime_ns, before.st_mtime_ns))
-            self.assertEqual(names.stat().st_size, before.st_size)
-            return target
-
-        with patch.object(self.publisher, 'choose_target', side_effect=replace_intent):
-            with self.assertRaisesRegex(LibraryError, 'differs from the recorded intent'):
-                self.publisher.publish(book, None)
-        self.assertEqual(self.publisher.records(), {})
-        self.assertFalse((self.root / target).exists())
-
-    def test_reading_yaml_keeps_safe_loader_semantics(self) -> None:
-        from unittest.mock import patch
-
-        import yaml
-
-        self.publisher.private.mkdir(mode=0o700)
-        self.publisher.journal.touch(mode=0o600)
-        for raw in ('schema: 0\nschema: !!int 1\nissues: {}\n',
-                    'schema: 1\nissues: !!map {}\n'):
-            with self.subTest(raw=raw):
-                self.publisher.journal.write_text(raw)
-                self.assertEqual(self.publisher.records(), {})
-                with patch.object(yaml, 'CSafeLoader', None, create=True):
-                    self.assertEqual(self.publisher.records(), {})
-        for raw in ('schema: 1\nissues: !unknown {}\n',
-                    'schema: 1\nissues: !!python/object:builtins.object {}\n',
-                    'schema: &a 1\nissues: &a {}\n',
-                    'schema:\t1\nissues: {}\n',
-                    'schema: 1\nissues: {}\n---\nissues: {}\n'):
-            with self.subTest(raw=raw):
-                self.publisher.journal.write_text(raw)
-                with self.assertRaisesRegex(LibraryError, 'Invalid reading publication journal'):
+        with self.publisher.database.connection(write=True) as db:
+            db.execute('ALTER TABLE reading_publications RENAME TO hidden')
+        with self.assertRaisesRegex(LibraryError, 'table is missing'):
+            self.publisher.publish(book, None)
+        with self.publisher.database.connection(write=True) as db:
+            db.execute('ALTER TABLE hidden RENAME TO reading_publications')
+        for path, message in ((journal, 'is not imported'), (imported(journal), 'restore the database')):
+            with self.subTest(path=path.name):
+                path.write_text('schema: 1\nissues: {}\n')
+                with self.assertRaisesRegex(LibraryError, message):
+                    self.publisher.publish(book, None)
+                with self.assertRaisesRegex(LibraryError, message):
                     self.publisher.records()
+                path.unlink()
+        self.assertFalse((self.root / 'bd').exists())
+        self.assertEqual(self.publisher.publish(book, None), 'published')
+        journal.touch()  # Files beside a filled table also stop the worker.
+        with self.assertRaisesRegex(LibraryError, 'is not imported'):
+            self.publisher.records()
 
     def test_legacy_pending_replacement_proves_a_prior_publication(self) -> None:
         book = self.candidate()
@@ -704,8 +665,9 @@ class ReadingPublicationTests(unittest.TestCase):
         self.publisher.publish(book, target)
         revised = self.candidate(b'staged revision')
         records = self.publisher.records()
-        records[book.issue_key].update(previous=book.sha256, sha256=revised.sha256, pending=True)
-        self.publisher.save(records)
+        records = {book.issue_key: {**records[book.issue_key], 'previous': book.sha256,
+                                    'sha256': revised.sha256, 'pending': True}}
+        set_publications(self.publisher, records)
         (self.root / target).unlink()
 
         restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
@@ -738,13 +700,13 @@ class ReadingPublicationTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'),
                      'Requires an isolated PostgreSQL fixture')
 class ContinuousReadingTests(unittest.TestCase):
-    def test_idle_round_reuses_validated_journal_and_skips_discovery_sql(self) -> None:
+    def test_idle_round_reuses_the_journal_and_skips_discovery_sql(self) -> None:
         from datetime import datetime, timezone
         from unittest.mock import patch
 
         from library.postgres import DeadlineConnection
         from library.reading_continuous import ReadingContinuous
-        from library.reading_journal import load_yaml
+        from library import reading_journal
         from postgres_fixture import create_catalog
 
         with TemporaryDirectory() as directory:
@@ -754,7 +716,7 @@ class ContinuousReadingTests(unittest.TestCase):
             root.mkdir(mode=0o755)
             publisher = ReadingPublisher(root, catalog.directory, check_mount=lambda: None)
             publisher.private.mkdir(mode=0o700)
-            publisher.save({'a' * 64 + ':' + 'b' * 64: {
+            set_publications(publisher, {'a' * 64 + ':' + 'b' * 64: {
                 'asset': 'c' * 64, 'sha256': 'd' * 64, 'target': 'bd/Sample/Sample v01.cbz',
                 'previous': '', 'pending': False}})
             service = ReadingContinuous(catalog, base / 'library', publisher, datetime.now(timezone.utc),
@@ -767,7 +729,7 @@ class ContinuousReadingTests(unittest.TestCase):
                 statements.append(str(query))
                 return execute(db, query, *args, **kwargs)
 
-            with patch('library.reading_journal.load_yaml', wraps=load_yaml) as parse:
+            with patch('library.reading_journal.read', wraps=reading_journal.read) as parse:
                 self.assertEqual(service.step(), 'idle')
                 service.retire_step()
                 self.assertEqual(parse.call_count, 1)
@@ -1320,9 +1282,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     with patch('library.reading.qualified_names', return_value={first: {'year': 1990}}):
                         old_book = describe_asset(catalog, first, catalog.get('assets', first),
                                                   allow_integrals=True)
-                    with patch.object(publisher, 'locations', return_value={
-                            old_key: (publisher.records()[old_key]['target'], old_book.issue_key)}), \
-                            patch('library.reading.qualified_names', return_value={second: {'year': 2016}}):
+                    set_publications(publisher, publisher.records(), {
+                        old_key: (publisher.records()[old_key]['target'], old_book.issue_key)})
+                    with patch('library.reading.qualified_names', return_value={second: {'year': 2016}}):
                         admission.publish_asset(second)
                         self.assertEqual(service.step(), 'done')
                     self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
@@ -1718,7 +1680,7 @@ class ContinuousReadingTests(unittest.TestCase):
                 (1, ESTALE, 'defer', 0, 'nas_unavailable'),
                 (2, EACCES, 'defer', 0, 'nas_unavailable'),
                 (3, ENOENT, 'retry', 1, 'retry')):
-            with patch.object(publisher, 'locations', side_effect=OSError(error, 'fixture')):
+            with patch.object(publisher, 'journal', side_effect=OSError(error, 'fixture')):
                 self.assertEqual(continuous.actor.step(now=now + timedelta(minutes=minutes), gate_result=''), outcome)
             with catalog.backend()._database.connection() as db:
                 self.assertEqual(db.execute(
@@ -1784,7 +1746,7 @@ class ContinuousReadingTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         recheck = native.target_available
 
-        def revised_during_check(asset: str, operation: str, records: dict[str, Record]) -> bool:
+        def revised_during_check(asset: str, operation: str, *, published_only: bool = False) -> bool:
             with catalog.backend()._database.connection() as db:
                 self.assertIsNone(db.execute("""
                     SELECT 1 FROM pg_stat_activity
@@ -1792,7 +1754,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     """).fetchone())
             work.add('reading', asset, input_rev='revised', method=native.method, now=now,
                      blocked='conflict_wait')
-            return recheck(asset, operation, records)
+            return recheck(asset, operation)
 
         native.after = ''
         with patch.object(native, 'target_available', side_effect=revised_during_check) as probe:

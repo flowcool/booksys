@@ -55,8 +55,9 @@ Publish each qualified adult chapter under `adult/<series>/`, using its real
 chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
 Read the publication journal under the publication lock before each write sequence.
-Reuse a validated snapshot only when the digest of the bytes on disk matches it.
-Keep the pending receipt before linking the file. Cache the final receipt only after sync.
+The journal is the PostgreSQL table `reading_publications`. Reuse a snapshot only
+when no write changed the table. Commit the pending receipt before linking the
+file. Commit the final receipt only after the link and the directory sync.
 
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
@@ -79,7 +80,7 @@ map before the adult map. Its hashes describe the relocation at that time.
 Keep reader edits and the original retirement proof. Block publication while
 a journal records an unfinished move or rollback.
 
-The SHA-256 in `reading.yaml` records the current bytes installed by Booksys.
+The SHA-256 in `reading_publications` records the current bytes installed by Booksys.
 If Booksys changes a published CBZ, it must verify the new SHA-256 and commit it
 under the reading publication lock, with recovery after an interruption.
 The current publisher only writes new reading files. A separate exact-list

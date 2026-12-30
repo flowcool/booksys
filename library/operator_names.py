@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import csv
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import os
@@ -27,7 +27,6 @@ from library.work_items import WorkHeld
 
 if TYPE_CHECKING:
     from library.reading import Candidate, ReadingPublisher, Record
-    from library.reading_journal import JournalCache
 
 REASON = 'operator_name'
 METHOD = 'operator-name-v1'
@@ -271,7 +270,6 @@ class Publications:
     reserved: frozenset[str]  # Every receipt, pending or not.
     confirmed: frozenset[str]  # Confirmed receipts with their file present.
     targets: dict[str, str]  # Reading path key to confirmed asset.
-    cache: JournalCache = field(default_factory=dict)
 
 
 def _publications(catalog: Catalog, previous: Publications | None = None) -> Publications:
@@ -282,11 +280,9 @@ def _publications(catalog: Catalog, previous: Publications | None = None) -> Pub
     if publisher is None:
         raise LibraryError('Approval requires the reading root and its journal')
     publisher.guard()
-    cache: JournalCache = previous.cache if previous else {}
-    records = publisher.records(cache=cache)
+    records, locations, legacy_keys = publisher.journal()
     if previous and records is previous.records:
         return previous
-    locations = publisher.locations(records, cache=cache)
     confirmed: set[str] = set()
     targets: dict[str, str] = {}
     for key, record in records.items():
@@ -296,9 +292,9 @@ def _publications(catalog: Catalog, previous: Publications | None = None) -> Pub
             confirmed.add(record['asset'])
             for target in (record['target'], current):
                 targets[path_key(target)] = record['asset']
-    return Publications(publisher, records, locations, publisher.legacy_keys(records, cache=cache),
+    return Publications(publisher, records, locations, legacy_keys,
                         frozenset(record['asset'] for record in records.values()),
-                        frozenset(confirmed), targets, cache)
+                        frozenset(confirmed), targets)
 
 
 def _book(asset: str, proof: dict[str, Any]) -> Candidate:

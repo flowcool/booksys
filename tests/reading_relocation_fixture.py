@@ -4,7 +4,9 @@ from dataclasses import asdict, replace
 from library.primitives import atomic_yaml
 from library.readers import sha256
 from library.reading import ReadingPublisher
+from library.reading_import import moved
 from library.reading_relocation import ReadingRelocation, moves_from, snapshot_hash
+from reading_journal_fixture import set_publications
 
 
 def record_move(publisher: ReadingPublisher, issue: str, source: str, target: str, *,
@@ -22,6 +24,8 @@ def record_move(publisher: ReadingPublisher, issue: str, source: str, target: st
     plan = {'schema': 2 if adult else 1, 'moves': [move], 'receipts_sha256': snapshot_hash(records)}
     atomic_yaml(ReadingRelocation(publisher, adult=adult).journal,
                 {'phase': phase, 'plan': plan, 'sha256': snapshot_hash(plan), 'plan_sha256': snapshot_hash(plan)})
+    if phase == 'complete':
+        set_publications(publisher, records, moved(publisher, records))
 
 
 def tag_move(publisher: ReadingPublisher, issue: str, source: str, target: str,
