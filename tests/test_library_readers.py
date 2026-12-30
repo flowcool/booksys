@@ -368,6 +368,9 @@ print(json.dumps({'limit': limit}))
             for timeout_extraction in (False, True):
                 with self.subTest(timeout_extraction=timeout_extraction):
                     def poppler(argv, *, timeout, **_):
+                        if argv[:2] == ['pdfimages', '-list']:
+                            row = b'1 0 image 9 9 rgb 3 8 jpeg no 7 0 72 72 1K 1%'
+                            return subprocess.CompletedProcess(argv, 0, stdout=b'header\n------\n' + row + b'\n')
                         if argv[0] == 'pdfimages':
                             self.assertEqual(timeout, 600)
                             if timeout_extraction:
@@ -384,11 +387,55 @@ print(json.dumps({'limit': limit}))
                             with self.assertRaisesRegex(TimeoutError, 'pdfimages timed out after 600 seconds during extracting PDF images'):
                                 convert_pdf_pages(source, pages.__setitem__)
                             self.assertEqual(pages, {})
-                            self.assertEqual(run.call_count, 1)
+                            self.assertEqual(run.call_count, 2)
                             continue
                         result = convert_pdf_pages(source, pages.__setitem__)
                     self.assertEqual(pages, {'000001.jpg': image_bytes()})
                     self.assertEqual(result['pages'], 1)
+
+    @unittest.skipUnless(shutil.which('pdfimages') and shutil.which('pdftoppm'), 'Poppler required')
+    def test_pdf_does_not_extract_one_long_image_again_for_each_page(self):
+        from library import pdf_pages
+
+        def jpeg(size, color):
+            output = io.BytesIO()
+            Image.new('RGB', size, color).save(output, format='JPEG')
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'printed.pdf'
+            with pikepdf.new() as document:
+                def image(size, color):
+                    return document.make_indirect(pikepdf.Stream(
+                        document, jpeg(size, color), Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image,
+                        Width=size[0], Height=size[1], ColorSpace=pikepdf.Name.DeviceRGB, BitsPerComponent=8,
+                        Filter=pikepdf.Name.DCTDecode))
+
+                def page(picture, matrix):
+                    document.add_blank_page(page_size=(72, 72))
+                    document.pages[-1].obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=picture))
+                    document.pages[-1].obj.Contents = document.make_stream(b'q %s cm /Im0 Do Q' % matrix)
+
+                long = image((72, 216), 'red')
+                for offset in (b'-144', b'-72', b'0'):
+                    page(long, b'72 0 0 216 0 ' + offset)
+                document.save(source)
+                self.assertEqual(pdf_pages.extraction_ranges(source, 3), [])
+                with patch.object(pdf_pages, 'run_poppler', wraps=pdf_pages.run_poppler) as run:
+                    pages = {}
+                    pdf_pages.convert_pdf_pages(source, pages.__setitem__)
+                self.assertFalse([call for call in run.call_args_list if '-all' in call.args[0]])
+                self.assertEqual(list(pages), ['000001.jpg', '000002.jpg', '000003.jpg'])
+                for data in pages.values():
+                    with Image.open(io.BytesIO(data)) as rendered:
+                        self.assertEqual(rendered.size, (150, 150))
+                whole = image((72, 72), 'blue')
+                page(whole, b'72 0 0 72 0 0')
+                document.save(source)
+            self.assertEqual(pdf_pages.extraction_ranges(source, 4), [(4, 4)])
+            pages = {}
+            pdf_pages.convert_pdf_pages(source, pages.__setitem__)
+            self.assertEqual(pages['000004.jpg'], jpeg((72, 72), 'blue'))
 
     @unittest.skipUnless(shutil.which('pdfimages') and shutil.which('pdftoppm'), 'Poppler required')
     def test_pdf_keeps_page_images_beside_a_watermark_and_limits_a_very_large_page(self):
