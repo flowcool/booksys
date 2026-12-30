@@ -172,11 +172,13 @@ class WorkItems:
 
     def add_in(self, db: Any, stage: str, item: str, *, input_rev: str, method: str, source: str = '',
                next_at: datetime | None = None, now: datetime | None = None, replay: bool = False, blocked: str = '',
-               matches_previous: Callable[[DeadlineConnection, str], bool] | None = None) -> str:
+               matches_previous: Callable[[DeadlineConnection, str], bool] | None = None,
+               same_input: tuple[str, ...] = ()) -> str:
         """Same as add, inside the caller's transaction (Store.commit creates the successors with the result).
 
         blocked is the reason an obligation gives (a source scan): the item is held until a later call gives none.
-        Historical effect_uncertain rows are retried by claim()."""
+        Historical effect_uncertain rows are retried by claim().
+        same_input lists other revisions of this input. A started or failed item keeps its revision and source."""
         stage, at = self._stage(stage), _instant(now)
         row = db.execute('SELECT input_rev, state, method, wait_reason FROM work_items WHERE stage=%s AND item=%s FOR UPDATE',
                          (stage, item)).fetchone()
@@ -187,6 +189,8 @@ class WorkItems:
             db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,NULL,%s,'created')",
                        (stage, item, at, 'blocked' if blocked else 'ready'))
             return 'created'
+        if row[0] in same_input and row[1] in ('claimed', 'waiting', 'blocked', 'failed'):
+            input_rev = row[0]
         if row[0] == input_rev or (matches_previous is not None and matches_previous(db, row[0])):
             if row[0] != input_rev and row[1] != 'claimed':
                 # Normalize an equivalent revision without resetting its work.
@@ -214,7 +218,8 @@ class WorkItems:
             return 'same'
         if row[1] == 'claimed':
             # The running step keeps its claim; the new input is recorded and applies after it ends.
-            db.execute("UPDATE work_items SET input_rev=%s, method=%s WHERE stage=%s AND item=%s", (input_rev, method, stage, item))
+            db.execute("UPDATE work_items SET input_rev=%s, method=%s, source=%s WHERE stage=%s AND item=%s",
+                       (input_rev, method, source, stage, item))
             db.execute("INSERT INTO work_events(stage,item,at,from_state,to_state,detail) VALUES (%s,%s,%s,'claimed','claimed','input changed during the step')",
                        (stage, item, at))
             return 'superseded'

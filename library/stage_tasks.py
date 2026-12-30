@@ -51,7 +51,7 @@ class StageTasks:
         from library.work_items import WorkItems
         outcome = WorkItems(self.store._database).add_in(db, obligation.stage, obligation.entity, input_rev=obligation.input_revision,
             method=obligation.method, source=obligation.source, next_at=obligation.due_at, now=now, replay=obligation.replay,
-            blocked=obligation.blocked, matches_previous=matches_previous)
+            blocked=obligation.blocked, matches_previous=matches_previous, same_input=obligation.same_input)
         if outcome != 'same':
             self.changes += 1
         return Task(obligation.key, obligation.stage, obligation.entity, obligation.input_revision, obligation.method,
