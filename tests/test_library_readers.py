@@ -70,6 +70,35 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual([(hit['page'], hit['member'], hit['isbn']) for hit in result['barcode']['codes']],
                          [(2, '2.png', '9782723499460'), (8, '10.png', '9782723499460')])
 
+    @unittest.skipUnless(shutil.which('pdftoppm'), 'Poppler required')
+    def test_pdf_barcode_uses_the_same_pixels_without_png_encoding(self):
+        import zxingcpp
+        from library.file_pages import barcode_hits, selected_pages
+
+        barcode = zxingcpp.create_barcode('9780000000002', zxingcpp.BarcodeFormat.EAN13)
+        pixels = zxingcpp.write_barcode_to_image(barcode, scale=4)
+        image = Image.frombytes('L', (pixels.shape[1], pixels.shape[0]), memoryview(pixels).tobytes())
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'volume.pdf'
+            image.convert('RGB').save(source, 'PDF')
+            work = root / 'work'
+            work.mkdir()
+            _, name, png = next(selected_pages(source, 'pdf', [], [1]))
+            _, raw_name, raw = next(selected_pages(source, 'pdf', [], [1], barcode=True))
+            self.assertEqual(raw_name, name)
+            with Image.open(io.BytesIO(png)) as before, Image.open(io.BytesIO(raw)) as after:
+                self.assertEqual((before.format, after.format), ('PNG', 'PPM'))
+                self.assertEqual(before.size, after.size)
+                self.assertEqual(before.convert('RGB').tobytes(), after.convert('RGB').tobytes())
+            expected = barcode_hits(png, 1, name)
+            self.assertEqual([hit['isbn'] for hit in expected], ['9780000000002'])
+            with patch('library.decode.WORK_ROOT', str(work)):
+                result = inspect_file(source, stable_seconds=0, barcode=True)
+            self.assertEqual(result['status'], 'validated')
+            self.assertFalse(result['barcode']['incomplete'])
+            self.assertEqual(result['barcode']['codes'], expected)
+
     def test_managed_cbz_keeps_digest_and_barcode_proof_at_intake_boundaries(self):
         from library.decode import run
         from library.primitives import LibraryError
