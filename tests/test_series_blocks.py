@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from library import content_screen, series_blocks
+from library import content_screen, operator_names, series_blocks
 from library.business_stages import BusinessStages
 from library.primitives import LibraryError, empty
 from library.stage_model import Task
@@ -285,7 +285,7 @@ class SeriesBlockTests(unittest.TestCase):
             admission.publish_asset(assets[1])
 
             path = configure(self, self.folder)
-            report = series_blocks.preview(self.catalog, path)['rules']['rule-1']
+            report = operator_names.preview_series_blocks(self.catalog, path)['rules']['rule-1']
             self.assertEqual({name: [item['asset'] for item in value['files']] for name, value in report.items()},
                              {'published': [assets[0]], 'not_changed': [assets[1]], 'would_block': [assets[2]]})
             self.assertEqual(report['published']['files'][0]['path'], 'adult/Area/Area v01.cbz')
@@ -321,7 +321,7 @@ class SeriesBlockTests(unittest.TestCase):
             admission.publish_asset(assets[0])
             held = self.record(assets[0])
             self.assertEqual(held['admission']['status'], 'holding')
-            report = series_blocks.preview(self.catalog, path)['rules']['rule-1']
+            report = operator_names.preview_series_blocks(self.catalog, path)['rules']['rule-1']
             self.assertEqual([item['asset'] for item in report['published']['files']], [assets[0]])
             current = self.catalog.working_set('identify', {'assets': [assets[0]]}, media=False)
             self.assertFalse(content_screen.apply(current, assets[0]))

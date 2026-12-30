@@ -557,8 +557,7 @@ class ReadingContinuous:
         matching_peer = False
         # A revised admission may have lost its previous review. Compare current works.
         if work:
-            for peer, summary in self.store.classified_works(include_excluded=review):
-                other = identity(summary)
+            for peer, other in self.store.classified_identities(include_excluded=review):
                 if peer == book.asset or not same_scan_work(work, other):
                     continue
                 matching_peer = True
