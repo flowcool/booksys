@@ -631,7 +631,19 @@ If [source retirement](runtime.md#retirement-of-adult-sources) is on, a block
 also deletes the source and private CBZ of a file without a reading receipt.
 This cannot be reversed. Run the preview before you activate a rule.
 
-A block is permanent. If you remove a rule, its files stay blocked. The workers
+A block is permanent for the workers. If you remove a rule, its files stay blocked.
+Only an operator command can remove the block of exact files, after a check of the
+work. Remove the series rule and restore the source files first:
+
+```bash
+python -m library.cli --state <state-directory> clear-content-block <ids.txt> --label <decision> --reason <fact>
+```
+
+The default only previews. `--apply` keeps the label, the reason and the previous
+block in `content_clearance`. A file that the text screen or a series rule still
+names gives `content_screen` and does not change. A file whose deletion has started
+gives `source_retired`. A cleared file gets a new search. To publish it by its file
+name, run `approve-names` next. The workers
 read a changed file at their next step. A changed rule starts one discovery
 pass. If the file is missing or invalid, intake, evidence, metadata and
 copies wait with the reason `schema_invalid`, reading waits, and the discovery
