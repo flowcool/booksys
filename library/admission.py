@@ -25,7 +25,7 @@ from library.primitives import ADMISSION_ROOTS, LibraryError, digest, now, sync_
 from library.publication import Capacity, Publisher, private_tree, publication_lock, rename_atomic, verify
 from library.reader_selection import identity, keeps_edition, output_pages, work_comparison
 from library.reader_inputs import FileIdentity, fingerprint
-from library.transform import build_archive, readback_archive
+from library.transform import build_archive, readback_archive, rewrite_pdf_archive
 from library.webtoons import series_key
 from library.work_identity import IDENTITY_FIELDS, normalized
 from library.xmlmetadata import (comicinfo_categories, effective_series, gtin_preserves_rating,
@@ -605,15 +605,26 @@ class AdmissionPublisher(AdmissionRecovery):
             converted = self.staging/(op['id']+'-transform')
             stage.mkdir(mode=0o700); converted.mkdir(mode=0o700)
             self.transition(op, 'transforming')
-            result = build_archive(source, converted, xml, key, source_identity=source_identity,
-                check_capacity=lambda: self.check_capacity(op, len(fiche)))
+            result = None
+            if (asset['format'] == 'pdf' and current and current['status'] == 'holding'
+                    and self.operations.admission(key, current['operation']) == current):
+                if fingerprint(source) != source_identity or any(p.is_symlink() for p in source.parents):
+                    raise LibraryError('Admission source changed before transformation')
+                self.check_capacity(op, len(fiche))
+                result = rewrite_pdf_archive(self.target_path(current['target']) / 'book.cbz', converted, xml,
+                                             current['manifest']['book.cbz'], current['transformation'], key)
+                self.check_capacity(op, len(fiche))
+            reused = result is not None
+            if result is None:
+                result = build_archive(source, converted, xml, key, source_identity=source_identity,
+                    check_capacity=lambda: self.check_capacity(op, len(fiche)))
             if ((asset['format'] != 'pdf' and result['page_manifest'] != asset.get('page_manifest'))
                     or result['pages'] != asset['pages']):
                 raise LibraryError('Admission pages differ from the intake proof')
             cbz = stage / 'book.cbz'
             rename_atomic(converted / 'book.cbz', cbz)
             converted.rmdir()
-            installed_identity = readback_archive(cbz, result)
+            installed_identity = readback_archive(cbz, result, verified_pages=reused)
             if fingerprint(source) != source_identity or any(p.is_symlink() for p in source.parents):
                 raise LibraryError('Admission source changed before publication')
             verified_cbz = installed_identity, result['artifact_sha256']

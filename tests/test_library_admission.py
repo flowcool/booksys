@@ -10,7 +10,98 @@ from library.readers import sha256
 from test_library_publish import setup_library
 
 
+def make_printed_pdf(path, pages, *, width=72, height=72):
+    import io
+    import pikepdf
+    from PIL import Image
+
+    image = io.BytesIO()
+    Image.new('RGB', (width, height * pages), 'steelblue').save(image, 'JPEG')
+    with pikepdf.new() as document:
+        picture = document.make_stream(
+            image.getvalue(), Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image,
+            Width=width, Height=height * pages, ColorSpace=pikepdf.Name.DeviceRGB, BitsPerComponent=8,
+            Filter=pikepdf.Name.DCTDecode)
+        for index in range(pages):
+            page = document.add_blank_page(page_size=(width, height))
+            page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=picture))
+            page.obj.Contents = document.make_stream(
+                f'q {width} 0 0 {height * pages} 0 {-height * index} cm /Im0 Do Q'.encode())
+        document.save(path)
+
+
 class AdmissionTests(unittest.TestCase):
+
+    def held_pdf(self, root, *, make_pdf=make_printed_pdf, pages=2):
+        catalog, reception, original, key = setup_library(root, self, pages=pages, make_pdf=make_pdf)
+        publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True)
+        held = publisher.publish_asset(key)
+        self.assertEqual(held['status'], 'holding')
+        state = catalog.read()
+        state['assets'][key]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Fixture', 'number': 1, 'title': 'First'}}
+        catalog.save(state, expected=state['revision'])
+        return publisher, original, key, held
+
+    def test_promoted_pdf_reuses_verified_pages_and_reconstructs_for_retirement(self):
+        from unittest.mock import patch
+        from library.reading import ReadingPublisher, candidate
+        from library.reading_retirement import ReadingRetirement
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            publisher, _, key, held = self.held_pdf(root)
+            with patch('library.admission.build_archive', side_effect=AssertionError('PDF converted again')):
+                current = publisher.publish_asset(key)
+            self.assertEqual(current['status'], 'classified')
+            self.assertEqual(current['phase'], 'committed')
+            cbz = publisher.root / current['target'] / 'book.cbz'
+            with zipfile.ZipFile(cbz) as archive:
+                xml = archive.read('ComicInfo.xml')
+            self.assertIn(b'<Title>First</Title>', xml)
+            for field in ('page_manifest', 'pages', 'format', 'input_sha256', 'source_asset_sha256', 'tool_versions'):
+                self.assertEqual(current['transformation'][field], held['transformation'][field])
+            admitted_bytes = cbz.read_bytes()
+            self.assertEqual(sha256(publisher.recovery / current['id'] / 'book.cbz'), held['manifest']['book.cbz'])
+
+            reading_root = root / 'reading'
+            reading_root.mkdir(mode=0o755)
+            reading = ReadingPublisher(reading_root, publisher.store.directory, check_mount=lambda: None)
+            book = candidate(publisher.store, publisher.root, key)
+            reading.publish(book, reading.target(book))
+            retirement = ReadingRetirement(publisher.store, publisher.reception, publisher.root, reading)
+            result = retirement.run(key, current['id'], current['manifest']['book.cbz'], action='retire-and-reclaim')
+            self.assertEqual(result['status'], 'reclaimed')
+            self.assertFalse(cbz.exists())
+            result = retirement.run(key, current['id'], current['manifest']['book.cbz'], action='restore')
+            self.assertEqual(result['status'], 'restored')
+            self.assertEqual(cbz.read_bytes(), admitted_bytes)
+
+    def test_pdf_conversion_fallback_when_held_cbz_becomes_unavailable(self):
+        from unittest.mock import patch
+        from library.transform import build_archive
+
+        for damaged in (False, True):
+            with self.subTest(damaged=damaged), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                publisher, _, key, held = self.held_pdf(root)
+                cbz = publisher.root / held['target'] / 'book.cbz'
+                saved = root / 'saved.cbz'
+
+                def change_held_copy(phase, _op):
+                    if phase == 'transforming':
+                        cbz.rename(saved)
+                        if damaged:
+                            cbz.write_bytes(b'damaged')
+                    if phase == 'prepared':
+                        saved.replace(cbz)
+
+                publisher.fault = change_held_copy
+                with patch('library.admission.build_archive', wraps=build_archive) as conversion:
+                    classified = publisher.publish_asset(key)
+                conversion.assert_called_once()
+                self.assertEqual(classified['phase'], 'committed')
+                self.assertEqual(classified['transformation']['page_manifest'], held['transformation']['page_manifest'])
 
     def test_classified_volume_uses_series_as_display_title_only_when_untitled(self):
         key = 'a' * 64
@@ -102,7 +193,7 @@ class AdmissionTests(unittest.TestCase):
                 catalog, reception, _, key = setup_library(root, self, pages=2)
                 publisher = AdmissionPublisher(catalog, reception, root/'library', isolated=True)
 
-                def alter_then_read(path, outcome):
+                def alter_then_read(path, outcome, **kwargs):
                     with zipfile.ZipFile(path) as archive:
                         entries = [(member, archive.read(member)) for member in archive.infolist()]
                     if mutation == 'crc':
@@ -121,7 +212,7 @@ class AdmissionTests(unittest.TestCase):
                                 if mutation == 'page' and entry.filename.endswith('.png'):
                                     payload = image_bytes()[:-1]
                                 archive.writestr(entry, payload)
-                    return readback_archive(path, outcome)
+                    return readback_archive(path, outcome, **kwargs)
 
                 with patch('library.admission.readback_archive', side_effect=alter_then_read):
                     with self.assertRaisesRegex(LibraryError, expected_error):
