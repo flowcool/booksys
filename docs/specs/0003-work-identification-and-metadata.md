@@ -315,7 +315,8 @@ The running implementation is not evidence that this accepted change is delivere
     A match excludes the file with the reason of decision 25 and records
     `operator_block` with the rule ID and the time. Apply it at intake, or at
     the next stage for a file that is already recorded, before a page reading,
-    a provider call or a publication. The exclusion is permanent.
+    a provider call or a publication. Only the operator command
+    `clear-content-block` can remove the exclusion of an exact file.
     Do not change the record of a published file, also when its private copy goes
     back to the holding area. Report it to the operator. The proof is a committed
     copy in the classified collection: only such a file can have a reading

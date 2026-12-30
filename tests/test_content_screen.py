@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from library.admission import AdmissionPublisher
 from library.business_stages import BusinessStages
-from library.content_screen import contains_indicator, matches
+from library.content_screen import contains_indicator, exclude, matches
 from library.metadata import prepare_enrichment
 from library.primitives import LibraryError, empty, telegram_origin_folder, telegram_origin_id
 from library.stage_model import Task
@@ -93,6 +93,34 @@ class ContentScreenTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryError, "exclusion is permanent"):
                 catalog.save(reopened, expected=reopened["revision"])
             self.assertEqual(catalog.backend().get("assets", key, media=False), edited)
+
+            # The operator can clear an exact file, but not while the text screen still names it.
+            from library.operator_names import clear_content_block
+
+            def clear(label="decision-1", *, apply_changes=True):
+                return clear_content_block(catalog, [key], label=label, reason="Adult characters",
+                                           apply_changes=apply_changes)["counts"]
+
+            with patch("library.content_screen.LATIN", re.compile(r"\b(?:sample marker|penthouse)\b")):
+                self.assertEqual(clear(), {"content_screen": 1})
+            self.assertEqual(clear(apply_changes=False), {"cleared": 1})
+            self.assertEqual(catalog.backend().get("assets", key, media=False), edited)
+            with self.assertRaisesRegex(LibraryError, "label and a reason"):
+                clear(" ")
+            self.assertEqual(clear(), {"cleared": 1})
+            record = catalog.backend().get("assets", key, media=False)
+            self.assertNotIn("disposition_reason", record)
+            self.assertEqual(record["content_clearance"]["previous"]["disposition_reason"], "minor_sexual_content")
+            self.assertEqual(clear(), {"not_blocked": 1})
+
+            # A later exclusion is permanent again. The old clearance does not remove it.
+            state = catalog.working_set("identify", {"assets": [key]}, media=False)
+            exclude(state["assets"][key])
+            catalog.save(state, expected=state["revision"])
+            state = catalog.working_set("identify", {"assets": [key]}, media=False)
+            state["assets"][key]["disposition"] = "pending"
+            with self.assertRaisesRegex(LibraryError, "exclusion is permanent"):
+                catalog.save(state, expected=state["revision"])
 
 
     def test_retained_text_requires_an_adult_source_or_flag(self):

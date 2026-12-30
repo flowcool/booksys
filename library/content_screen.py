@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 REASON = "minor_sexual_content"
 METHOD = "adult-text-screen-v1"
+CLEARANCE = "content_clearance"
 
 # Keep the vocabulary reviewable. Latin terms match complete words.
 LATIN = re.compile(r"\b(?:" + "|".join((
@@ -142,6 +143,12 @@ def excluded(asset: dict[str, Any]) -> bool:
 def operator_blocked(asset: dict[str, Any]) -> bool:
     """An operator series rule excluded this asset. The automatic text screen alone does not."""
     return excluded(asset) and isinstance(asset.get("operator_block"), dict)
+
+
+def cleared(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Only a new operator clearance can remove an exclusion."""
+    clearance = after.get(CLEARANCE)
+    return isinstance(clearance, dict) and bool(clearance) and clearance != before.get(CLEARANCE)
 
 
 def operator_rule(state: dict[str, Any], key: str, rules: Rules | None = None) -> str:
