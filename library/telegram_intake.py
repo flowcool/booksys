@@ -62,7 +62,7 @@ def _origin(entry: Any, scopes: set[tuple[int, int | None]]) -> tuple[str, dict[
     name = _name(relative[len(folder)+1:])
     suffix = Path(name).suffix.lower()
     if (suffix != Path(original_name).suffix.lower()
-            or ((channel, topic) == SCOPES['webtoons-vf'] and suffix in GENERIC_ARCHIVE_SUFFIXES)):
+            or ((channel, topic) == SCOPES.get('webtoons-vf') and suffix in GENERIC_ARCHIVE_SUFFIXES)):
         raise LibraryError('Telegram path and receipt formats differ')
     size, checksum = entry.get('size'), entry.get('sha256')
     if type(size) is not int or not 0 < size <= MAX_SOURCE:

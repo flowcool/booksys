@@ -122,8 +122,10 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
         name = telegram.get('original_name') or origin.get('member') or path
         if name:
             names.append(PurePosixPath(name).name)
-        if any(scope.casefold() in path.casefold() or '@' + scope.casefold() in str(name).casefold()
-               or str(telegram.get('channel')) == str(SCOPES[scope][0]) for scope in ADULT_SCOPES):
+        if any((telegram.get('channel'), telegram.get('topic')) == SCOPES[scope]
+               or ('channel' not in telegram and (scope.casefold() in path.casefold()
+                                                  or '@' + scope.casefold() in str(name).casefold()))
+               for scope in ADULT_SCOPES):
             adult = True
         if family := origin.get('family'):
             if family in ('BD', 'Manga', 'Comics'):

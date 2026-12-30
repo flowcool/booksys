@@ -7,8 +7,9 @@ from typing import Any
 import unicodedata
 
 from library.primitives import now
+from library.telegram_paths import SCOPES
 
-WEBTOONSVF = 1288796629
+WEBTOONSVF = SCOPES.get("webtoons-vf")
 
 
 def series_key(title: str) -> str:
@@ -31,7 +32,8 @@ def chapter_number(filename: str) -> str:
 
 def webtoon_origins(state: dict[str, Any], asset_id: str) -> dict[str, dict[str, Any]]:
     origins = {oid: state['origins'][oid].get('telegram', {}) for oid in state['assets'][asset_id]['origins']}
-    return origins if all(doc.get('channel') == WEBTOONSVF for doc in origins.values()) else {}
+    return origins if WEBTOONSVF and all(
+        (doc.get('channel'), doc.get('topic')) == WEBTOONSVF for doc in origins.values()) else {}
 
 
 def webtoon_result(state: dict[str, Any], asset_id: str) -> dict[str, Any] | None:

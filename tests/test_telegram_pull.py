@@ -29,6 +29,43 @@ CHANNEL_SCOPES = (
 )
 
 
+class ChannelConfigurationTests(unittest.TestCase):
+    def test_collection_selection_and_transition(self):
+        from library.telegram_pull import TelegramPull
+        from library.telegram_paths import SCOPES
+
+        first, second = list(SCOPES)[:2]
+        with patch.dict(os.environ, {"BOOKSYS_TELEGRAM_PULL": "1", "BOOKSYS_ADULT_ONLY": "0",
+                                     "BOOKSYS_TELEGRAM_STREAMS": ""}):
+            os.environ.pop("BOOKSYS_TELEGRAM_SCOPES", None)
+            with patch("library.telegram_pull.ENABLED_SCOPES", (first,)):
+                self.assertEqual(TelegramPull.configured(MagicMock()).scopes, (first,))
+                os.environ["BOOKSYS_TELEGRAM_SCOPES"] = second
+                self.assertEqual(TelegramPull.configured(MagicMock()).scopes, (second,))
+
+    def test_strict_channel_file(self):
+        from library.telegram_channels import SETTING, load_channels
+        from library.primitives import LibraryError
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channels.yaml"
+            with patch.dict(os.environ, {SETTING: str(path)}):
+                with self.assertRaises(LibraryError):
+                    load_channels()
+                row = "- {name: Example, channel: 5, adult: false}"
+                for invalid in ("[]", row + "\n" + row.replace("Example", "Another"),
+                                row + "\n" + row.replace("5", "6"), row.replace("Example", "../x"),
+                                row.replace("5", "true"), row.replace(", adult: false", ""),
+                                row.replace("false", '"false"'), row.replace("5", "5, channel: 6")):
+                    with self.subTest(invalid=invalid), self.assertRaises(LibraryError):
+                        path.write_text(invalid)
+                        load_channels()
+                path.write_text(row + "\n- {name: Sample, channel: 5, topic: 4, adult: true, enabled: false}")
+                self.assertEqual(load_channels(), ({"Example": (5, None), "Sample": (5, 4)},
+                                                   ("Sample",), ("Example",)))
+
+
+
 @unittest.skipUnless(os.environ.get("BOOKSYS_TEST_PG_DSN_FILE"), "requires disposable PostgreSQL")
 class TelegramPullTests(unittest.TestCase):
     def setUp(self):
@@ -61,6 +98,22 @@ class TelegramPullTests(unittest.TestCase):
                 "path": f"{scope}/{prefix}_{name}", "original_name": name, "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "completion_proof": "native",
                 "completion_ref": f"receipts/{message}.json"}
+
+    def test_startup_requires_the_receipt_even_when_collection_stops(self):
+        from library.launcher import verify_startup
+        from library.primitives import LibraryError
+        from library.telegram_pull import TelegramPull
+        from library.telegram_paths import SCOPES
+
+        scope = "BD_X18"
+        self.head(scope)
+        self.page(scope, 1, self.row())
+        TelegramPull(self.catalog, (scope,), root=self.feed).poll(now=self.now)
+        with patch("library.launcher.SCOPES", {scope: SCOPES[scope]}):
+            verify_startup(self.root / "state", channels=True)
+        with patch("library.launcher.SCOPES", {"Other": (1, None)}):
+            with self.assertRaisesRegex(LibraryError, "Missing Telegram channel"):
+                verify_startup(self.root / "state", channels=True)
 
     def test_poll_one_exact_page_and_resume_from_postgresql(self):
         from library.telegram_pull import TelegramPull

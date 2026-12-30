@@ -138,10 +138,36 @@ Record the worker tag and the disabled stack commit as the rollback pair.
 
 Freeze the prior managed origin and intake IDs at cutover. Include both
 historical trials and all completed manual lots. Keep the lot evidence.
-Enable only on discovery with `BOOKSYS_TELEGRAM_PULL=1` and
-`BOOKSYS_TELEGRAM_SCOPES=BD_X18,bd_fr`. Pull starts disabled by default.
-Add `webtoons-vf` after acceptance of the manual 50-chapter pilot and
-confirmation that the producer limits its feed to the confirmed manifest.
+### Telegram channel configuration
+
+Set `BOOKSYS_TELEGRAM_CHANNELS` to a read-only YAML file on all library workers.
+The default is [the packaged list](../library/channels.yaml). Restart all workers
+together after edits. They read the file once. Invalid files stop startup.
+
+```yaml
+- {name: Example_FR, channel: 100001, topic: 42, adult: false, enabled: true}
+- {name: Archive, channel: 100002, adult: true, enabled: false}
+```
+
+Use a unique folder name (ASCII letters, digits, underscores and hyphens,
+starting with a letter or digit, up to 128 characters). Each positive channel ID
+and optional topic pair must be unique. Always set `adult`. The optional
+`enabled` flag defaults to true. Enable pull only on discovery with
+`BOOKSYS_TELEGRAM_PULL=1`. For one transition release, `BOOKSYS_TELEGRAM_SCOPES`
+overrides the enabled list. Remove it after matching the desired selection.
+Adult-only mode further restricts this selection. The packaged list enables all
+channels when pull is on. Check the selection before enabling discovery.
+
+Set `enabled: false` to stop polling and keep existing receipts readable.
+Removing a referenced channel, changing its IDs or renaming its archive folder
+stops startup. Restore its original identity to recover. Keep the special
+`webtoons-vf` name for indexed PDFs. Family hints still depend on known names.
+
+The adult flag affects classification of unpublished books. A published book
+stays in its folder. Automatic adult source retirement checks the current flag
+even for earlier publications. Changing it to true can delete eligible originals
+when retirement is active. The worker still requires publication proof and
+checks every origin. Disabling collection does not disable retirement.
 
 Discovery polls at startup and every 30 seconds. Each poll selects one scope
 in turn and reads its `head.json` and exact next page. A page has at most

@@ -3,32 +3,18 @@ from pathlib import Path
 import re
 
 from booksys_core.errors import LibraryError
+from library.telegram_channels import load_channels
 from library.readers import GENERIC_ARCHIVE_SUFFIXES
 
 ARCHIVE_ROOT = Path("/data/booksys/telegram-archive")
 ARCHIVE_PREFIX = "telegram-archive/"
-SCOPES: dict[str, tuple[int, int | None]] = {
-    "BD_X18": (1235693416, None),
-    "bd_fr": (1219883119, 96714),
-    "webtoons-vf": (1288796629, None),
-    "BD_FrBe": (1477882596, None),
-    "BD_Mangas": (1257288346, None),
-    "Hentais_Scans_World": (1645254779, None),
-    "N_art_BD_FR": (1715660604, None),
-    "N_art_BD_FRBE": (1774120183, None),
-    "N_art_Comics": (1886294090, None),
-    "N_art_BDP": (2001072465, None),
-    "N_art_Mangas": (2203574051, None),
-    "BD_Adults": (2379919217, None),
-    "N_art_BD_AAA": (2401179401, None),
-}
-ADULT_SCOPES = ("BD_X18", "Hentais_Scans_World", "BD_Adults", "N_art_BD_AAA")
+SCOPES, ADULT_SCOPES, ENABLED_SCOPES = load_channels()
 FORMATS = frozenset((".cbz", ".cbr", ".pdf", *GENERIC_ARCHIVE_SUFFIXES))
 
 
 # A channel signs a file name with its handle. An `@` inside a name is part of the name.
 _SIGNATURE = re.compile(
-    r"(?:[\s_]*@(?:" + "|".join(scope.replace("_", "[_ ]") for scope in SCOPES)
+    r"(?:[\s_]*@(?:" + "|".join(re.escape(scope).replace("_", "[_ ]") for scope in SCOPES)
     + r")|[\s_]+@\w+|[\s_]*(?:\[\s*@\w+\s*\]|\(\s*@\w+\s*\)))\s*$", re.I)
 
 

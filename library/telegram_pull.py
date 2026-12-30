@@ -19,7 +19,7 @@ from library.primitives import digest, telegram_origin_id, valid_telegram_index_
 from library.reception import reception_path
 from library.telegram_intake import submit_origin
 from library.processing_scope import adult_only_enabled
-from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES, archive_relative, telegram_filename
+from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, ENABLED_SCOPES, SCOPES, archive_relative, telegram_filename
 from library.webtoons import series_key
 
 FEED_ROOT = Path("/data/booksys/telegram-receipts")
@@ -147,19 +147,21 @@ class TelegramPull:
     def configured(cls, catalog: Catalog) -> TelegramPull | None:
         if os.environ.get("BOOKSYS_TELEGRAM_PULL") != "1":
             return None
-        scopes = tuple(part.strip() for part in os.environ.get("BOOKSYS_TELEGRAM_SCOPES", "").split(","))
+        scopes = ENABLED_SCOPES
+        if "BOOKSYS_TELEGRAM_SCOPES" in os.environ:
+            scopes = tuple(part.strip() for part in os.environ["BOOKSYS_TELEGRAM_SCOPES"].split(","))
         if len(set(scopes)) != len(scopes) or any(scope not in SCOPES for scope in scopes):
             raise LibraryError("BOOKSYS_TELEGRAM_SCOPES must list distinct supported scopes")
         streams = {}
         for entry in filter(None, os.environ.get("BOOKSYS_TELEGRAM_STREAMS", "").split(",")):
             scope, _, stream = entry.strip().partition("=")
-            if scope not in scopes or scope in streams or not STREAM_ID.fullmatch(stream):
+            if scope not in SCOPES or scope in streams or not STREAM_ID.fullmatch(stream):
                 raise LibraryError("Invalid BOOKSYS_TELEGRAM_STREAMS scope or stream ID")
             streams[scope] = stream
         if adult_only_enabled():
             scopes = tuple(scope for scope in scopes if scope in ADULT_SCOPES)
-            if not scopes:
-                return None
+        if not scopes:
+            return None
         return cls(catalog, scopes, streams=streams)
 
     def poll(self, *, now: datetime) -> None:

@@ -113,7 +113,7 @@ def run(args: argparse.Namespace) -> Any:
     if args.command == 'reader-selection' and (not args.reception or not (args.select or args.restore)):
         raise LibraryError('Applying reader selection requires --reception and --select or --restore')
     from library.launcher import verify_startup
-    verify_startup(args.state)
+    verify_startup(args.state, channels=True)
     store = Catalog(args.state)
     if args.command == 'status':
         state = store.read()
