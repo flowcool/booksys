@@ -1,7 +1,7 @@
 """systemd owns process death. These helpers neither install nor start units."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from collections.abc import Callable
 from multiprocessing import get_context
 from multiprocessing.connection import Connection, wait
@@ -13,7 +13,9 @@ import socket
 import threading
 from typing import Any, Iterator
 
-from library.primitives import LibraryError, lock
+from library.primitives import LibraryError, LibraryLockBusy, lock
+
+RETIREMENT_WAIT_SECONDS = 10.0
 
 
 @contextmanager
@@ -51,12 +53,35 @@ def notify(message: str) -> None:
 
 @contextmanager
 def copy_boundary(directory: Path, stage: str) -> Iterator[None]:
-    """Wait before claiming. Both retirement paths need the private admission tree."""
-    if stage in ('copies', 'reading-retire'):
-        with lock(directory / 'copies-retirement.lock'):
-            yield
-    else:
+    """Wait before claiming. Both retirement paths need the private admission tree.
+
+    Retirement shares its loop with publication, so it waits only a bounded time for a long copy.
+    """
+    if stage not in ('copies', 'reading-retire'):
         yield
+        return
+    with ExitStack() as held:
+        boundary = lock(directory / 'copies-retirement.lock')
+        if stage == 'copies':
+            held.enter_context(boundary)
+        else:
+            # A blocked flock takes its turn at the next release; polling would miss the short gap between copies.
+            with _interrupt_after(RETIREMENT_WAIT_SECONDS):
+                held.enter_context(boundary)
+        yield
+
+
+@contextmanager
+def _interrupt_after(seconds: float) -> Iterator[None]:
+    def expired(*_: Any) -> None:
+        raise LibraryLockBusy('A copy holds the admission tree')
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def supervise_copies(worker: Callable[[str, Connection], None], heartbeat: Callable[[float], None]) -> None:
