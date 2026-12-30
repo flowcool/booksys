@@ -361,6 +361,52 @@ print(json.dumps({'limit': limit}))
                     self.assertEqual(pages, {'000001.jpg': image_bytes()})
                     self.assertEqual(result['pages'], 1)
 
+    @unittest.skipUnless(shutil.which('pdfimages') and shutil.which('pdftoppm'), 'Poppler required')
+    def test_pdf_keeps_page_images_beside_a_watermark_and_limits_a_very_large_page(self):
+        from library.pdf_pages import convert_pdf_pages
+
+        def jpeg(size, color):
+            output = io.BytesIO()
+            Image.new('RGB', size, color).save(output, format='JPEG')
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'volume.pdf'
+            strip, logo = jpeg((72, 50), 'red'), jpeg((20, 5), 'blue')
+            with pikepdf.new() as document:
+                def page(size, *drawings, extra=b''):
+                    document.add_blank_page()
+                    current = document.pages[-1]
+                    current.MediaBox = [0, 0, *size]
+                    content = b''
+                    for data, matrix in drawings:
+                        with Image.open(io.BytesIO(data)) as image:
+                            columns, rows = image.size
+                        name = current.add_resource(pikepdf.Stream(
+                            document, data, Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=columns,
+                            Height=rows, ColorSpace=pikepdf.Name.DeviceRGB, BitsPerComponent=8,
+                            Filter=pikepdf.Name.DCTDecode), pikepdf.Name.XObject)
+                        content += b'q ' + matrix + b' cm ' + bytes(name) + b' Do Q '
+                    current.Contents = document.make_stream(content + extra)
+
+                full = b'1 0 0 -1 0 500 cm 720 0 0 -500 0 500'
+                page((720, 500), (strip, full))
+                page((720, 500), (strip, full), (logo, b'100 0 0 25 10 10'))  # A watermark.
+                page((720, 500), (logo, b'100 0 0 25 10 10'))  # Only a small logo.
+                page((720, 500), (strip, b'720 0 0 -500 0 500'))  # Upside down.
+                page((720, 500), (strip, full), extra=b'0 0 50 50 re f')
+                page((100, 90000), extra=b'0 0 50 50 re f')
+                document.save(source)
+            pages = {}
+            convert_pdf_pages(source, pages.__setitem__)
+            self.assertEqual(pages['000001.jpg'], strip)
+            sizes = []
+            for name in sorted(pages):
+                with Image.open(io.BytesIO(pages[name])) as image:
+                    sizes.append(image.size)
+            self.assertEqual(sizes[:5], [(72, 50)] + [(1500, 1042)] * 4)
+            self.assertLessEqual(max(sizes[5]), 65_001)
+
     def test_printed_pdf_failure_survives_the_reader_process(self):
         from booksys_core.diagnostics import diagnostic_text
         from library.decode import run

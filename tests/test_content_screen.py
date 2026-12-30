@@ -95,6 +95,7 @@ class ContentScreenTests(unittest.TestCase):
             self.assertEqual(catalog.backend().get("assets", key, media=False), edited)
 
             # The operator can clear an exact file, but not while the text screen still names it.
+            from library.identification_limit import manual_reason
             from library.operator_names import clear_content_block
 
             def clear(label="decision-1", *, apply_changes=True):
@@ -113,8 +114,13 @@ class ContentScreenTests(unittest.TestCase):
                 return [item.input_revision for item in BusinessStages.obligations(current, key, now=stamp)
                         if item.stage == "metadata"]
 
+            stopped = catalog.working_set("identify", {"assets": [key]}, media=False)
+            stopped["assets"][key].update(work_result={"status": "review"},
+                                          identification_failures={"count": 3, "manual": "three_failed_searches"})
+            catalog.save(stopped, expected=stopped["revision"])
             settled = revisions()
             self.assertEqual(clear(), {"cleared": 1})
+            self.assertEqual(manual_reason(catalog.backend().get("assets", key, media=False)), "")
             self.assertTrue(revisions())
             self.assertNotEqual(revisions(), settled)
             record = catalog.backend().get("assets", key, media=False)

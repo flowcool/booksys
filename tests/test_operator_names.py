@@ -273,6 +273,38 @@ class StandardRefusalTests(unittest.TestCase):
                                             'work_already_published': [other]})
         self.assertEqual(report['existing_paths'], {other: target})
 
+    def test_the_same_final_name_in_another_family_is_published(self):
+        from library.operator_names import approve_names
+        from library.reading import series_key
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        publisher = reading_publisher(self, base)
+        state = empty()
+        integral, suffixed, special, second = (add(state, number, scope='BD_FrBe') for number in range(1, 5))
+        catalog = create_catalog(self, base / 'state', state)
+        publisher.private.mkdir(mode=0o700)
+        # Each published key has another form than the key of the listed row.
+        published = {'Plain Saga Intégrale 01': ['integral'], 'Plain Saga v01bis': '01bis',
+                     'Plain Saga Hors-série': 'h plain saga'}
+        records = {}
+        for number, (name, issue) in enumerate(published.items(), 6):
+            target = f'bd/Plain Saga/{name}.cbz'
+            (publisher.root / target).parent.mkdir(parents=True, exist_ok=True)
+            (publisher.root / target).write_bytes(b'copy')
+            records[series_key('BD', 'Plain Saga') + ':' + digest(issue)] = {
+                'asset': key(number), 'sha256': key(number), 'target': target, 'previous': '', 'pending': False}
+        publisher.save(records)
+        report = approve_names(catalog, standard_list(
+            base, standard(integral, 'manga/Plain Saga/Plain Saga Intégrale 01.cbz', family='Manga', volume='1'),
+            standard(suffixed, 'manga/Plain Saga/Plain Saga v01bis.cbz', family='Manga', volume='1bis'),
+            standard(special, 'manga/Plain Saga/Plain Saga Hors-série.cbz', family='Manga'),
+            standard(second, 'manga/Plain Saga/Plain Saga Intégrale 02.cbz', family='Manga', volume='2')),
+            'review', apply_changes=True)
+        self.assertEqual(report['assets'], {'work_already_published': [integral, suffixed, special],
+                                            'approved': [second]})
+
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
 class ApprovalTests(unittest.TestCase):

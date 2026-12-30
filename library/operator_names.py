@@ -354,6 +354,10 @@ def _place(row: dict[str, Any], publications: Publications, listed: dict[str, Re
             path = next((current for key, (current, _) in publications.locations.items()
                          if records[key] == prior), prior['target'])
             return Placement('work_already_published', path=path)
+        # The same final name in another family is the same work, also when its key has another form.
+        path = FAMILY_ROOTS[value] + '/' + book.naming().target().partition('/')[2]
+        if standard and value != family and path_key(path) in publications.targets:
+            return Placement('work_already_published', path=path)
     book = _book(row['asset'], {**row['proof'], 'family': family})
     try:
         target = publications.publisher.choose_target(
@@ -540,6 +544,8 @@ def _clear(catalog: Catalog, key: str, label: str, reason: str, *, apply_changes
         return 'content_screen'  # The text screen or a series rule still names this file.
     stamp = now()
     asset[content_screen.CLEARANCE] = {'label': label, 'reason': reason, 'at': stamp, 'previous': previous}
+    if manual_reason(asset):
+        asset[FIELD] = {'count': 0, 'reset_at': stamp}
     # A new evaluation gives a new search. A task settled before the block cannot hide it.
     asset['stage_metadata'] = {**(asset.get('stage_metadata') or {}),
                                'evaluation': 'content-clearance:' + stamp, 'next_at': stamp}
