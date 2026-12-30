@@ -362,7 +362,7 @@ It leaves the reader-facing CBZ and its path alone. Komga owns subsequent
 changes in `reading`. Its changes and removals require no action in Booksys.
 The [historical relocation maps](0001-portable-comic-library.md#retained-reading-relocation-maps)
 reserve paths and keep the original relocation proof. The one-time adult rating
-repair records the SHA-256 of the current installed bytes in the reading journal.
+repair records the SHA-256 of the current installed bytes in `reading_publications`.
 
 Export the accepted issue as `Number`. Omit `Volume` because source files use it
 for several different values, including years and issue numbers.

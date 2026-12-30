@@ -28,7 +28,6 @@ from library.publication import private_tree, publication_lock
 from library.reader_inputs import FileIdentity, fingerprint, sha256
 from library.reading import HASH, ReadingPublisher, configured, target_path
 from library.reading_adult import adult_origin
-from library.reading_journal import JournalCache
 from library.reading_retirement import receipt_for, retirement_path, seal_for, verify_private_admission
 from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
 from library.work_items import WorkHeld, WorkWait
@@ -187,12 +186,10 @@ def _entry(name: str, directory: int) -> FileIdentity | None:
 
 
 class SourceRetirement:
-    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher, *,
-                 cache: JournalCache | None = None):
+    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher):
         self.catalog, self.root, self.reading = catalog, library.resolve(), reading
         self.store = catalog.backend()
         self.operations = CopyOperations(self.store._database, 'admission')
-        self.cache: JournalCache = {} if cache is None else cache
         # Full hashes of the private CBZ step. The next source step uses them if the file identity is the same.
         self.verified: dict[Path, tuple[FileIdentity, str]] = {}
 
@@ -260,19 +257,19 @@ class SourceRetirement:
 
     def _unpublished(self, key: str, reason: str) -> None:
         """An excluded asset with a reading receipt, even a pending one, needs an operator decision."""
-        if any(row['asset'] == key for row in self.reading.records(cache=self.cache).values()):
+        if any(row['asset'] == key for row in self.reading.records().values()):
             raise SourceHeld('blocked_but_published' if reason == BLOCKED else 'duplicate_published')
 
     def _published(self, asset: str, *, hashes: bool) -> tuple[dict[str, str], tuple[Path, FileIdentity]]:
         self.reading.publication_guard()
-        records = self.reading.records(cache=self.cache)
+        records, locations, _ = self.reading.journal()
         rows = [(issue, row) for issue, row in records.items() if row['asset'] == asset]
         if not rows:
             raise SourceHeld('reading_not_published')
         if len(rows) != 1 or rows[0][1]['pending']:
             raise SourceHeld('reading_unconfirmed')
         issue, row = rows[0]
-        target = target_path(self.reading.locations(records, cache=self.cache).get(issue, (row['target'], ''))[0])
+        target = target_path(locations.get(issue, (row['target'], ''))[0])
         path = self.reading.root / target
         try:
             self.reading.directory(path.parent.parent)

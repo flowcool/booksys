@@ -1,5 +1,6 @@
 from copy import deepcopy
 from dataclasses import replace
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +11,7 @@ from zipfile import ZipFile
 from library.admission import AdmissionPublisher, projection, publication_comicinfo
 from library.metadata import prepare_enrichment
 from library.primitives import empty, validate
+from postgres_fixture import create_store
 from test_library_publish import setup_library
 
 
@@ -68,6 +70,7 @@ class PeriodicalTests(unittest.TestCase):
         self.assertEqual(result['work'], {'series': 'BD Penthouse Comix', 'number': '15'})
 
     @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
+    @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
     def test_adult_periodical_requires_one_file_title_and_issue(self):
         from unittest.mock import Mock
 
@@ -133,6 +136,7 @@ class PeriodicalTests(unittest.TestCase):
                     with ZipFile(private_copy, 'w') as archive:
                         archive.writestr('001.png', b'page')
                     book = replace(book, source=private_copy, sha256=sha256(private_copy))
+                    create_store(self, root, empty())
                     publisher = ReadingPublisher(reading, root, check_mount=lambda: None)
                     self.assertEqual(publisher.publish(book, name.target()), 'published')
                     self.assertEqual(publisher.publish(book, name.target()), 'already_published')

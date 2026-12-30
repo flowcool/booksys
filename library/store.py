@@ -148,6 +148,8 @@ class Store:
             operational_schema(db)
             from library.operational_fields import schema as fields_schema
             fields_schema(db)
+            from library.reading_journal import create as reading_schema
+            reading_schema(db, database.schema)
             db.execute("""
                 CREATE INDEX origins_external_reopen ON origins(id)
                 WHERE availability IN ('pending','rejected') AND parent_origin IS NULL AND source_ref LIKE 'external:%'

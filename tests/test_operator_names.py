@@ -21,6 +21,7 @@ from library.telegram_paths import ADULT_SCOPES, SCOPES
 from library.telegram_pull import receipt_origin
 from library.work_identity import normalized
 from tests.postgres_fixture import create_catalog
+from tests.reading_journal_fixture import set_publications
 
 COLUMNS = 'decision;motif;nom_actuel;nom_final;auteur;serie;tome;chapitre;titre;note;pages;asset;double_de'
 
@@ -347,7 +348,7 @@ class StandardRefusalTests(unittest.TestCase):
         (publisher.root / target).parent.mkdir(parents=True)
         (publisher.root / target).write_bytes(b'copy')
         publisher.private.mkdir(mode=0o700)
-        publisher.save({series_key('BD', 'Plain Saga') + ':' + digest('1'): {
+        set_publications(publisher, {series_key('BD', 'Plain Saga') + ':' + digest('1'): {
             'asset': key(9), 'sha256': key(9), 'target': target, 'previous': '', 'pending': False}})
         report = approve_names(catalog, standard_list(
             base, standard(review, 'bd/First/First v01.cbz', series='First', volume='1'),
@@ -380,7 +381,7 @@ class StandardRefusalTests(unittest.TestCase):
             (publisher.root / target).write_bytes(b'copy')
             records[series_key('BD', 'Plain Saga') + ':' + digest(issue)] = {
                 'asset': key(number), 'sha256': key(number), 'target': target, 'previous': '', 'pending': False}
-        publisher.save(records)
+        set_publications(publisher, records)
         report = approve_names(catalog, standard_list(
             base, standard(integral, 'manga/Plain Saga/Plain Saga Intégrale 01.cbz', family='Manga', volume='1'),
             standard(suffixed, 'manga/Plain Saga/Plain Saga v01bis.cbz', family='Manga', volume='1bis'),
@@ -481,7 +482,7 @@ class ApprovalTests(unittest.TestCase):
             issues[issue or f'{key(index)}:{key(index)}'] = {
                 'asset': asset, 'sha256': key(index), 'target': target, 'previous': '', 'pending': pending}
         self.reading.private.mkdir(mode=0o700, exist_ok=True)
-        self.reading.save(issues)
+        set_publications(self.reading, issues)
 
     def test_adopts_the_family_that_owns_the_series_folder(self):
         from library.reading import series_key
@@ -545,8 +546,8 @@ class ApprovalTests(unittest.TestCase):
         rows = [row(keys[0], series='', title='New - Story 2'), row(keys[1], series='', title='New Story 2'),
                 row(keys[2], volume='4', title='One'), row(keys[3], volume='04', title='Two')]
         preview = self.approve(catalog, *rows, apply=False)
-        with patch.object(type(self.reading), 'records', autospec=True,
-                          side_effect=type(self.reading).records) as journal:
+        with patch.object(type(self.reading), 'journal', autospec=True,
+                          side_effect=type(self.reading).journal) as journal:
             report = self.approve(catalog, *rows)
         self.assertEqual(journal.call_count, 1 + len(rows))  # Workers can publish between two rows.
         self.assertEqual(preview['assets'], report['assets'])
@@ -735,6 +736,7 @@ class ApprovalTests(unittest.TestCase):
     def test_a_withdrawn_copy_is_not_published(self):
         from library.reading import PublicationWithdrawn
 
+        self.catalog(empty())
         with self.assertRaises(PublicationWithdrawn):
             self.reading.publish(MagicMock(), None, eligible=lambda: False)
         self.assertEqual(self.reading.records(), {})
@@ -1091,7 +1093,7 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
         for apply in (False, True):
             self.assertEqual(self.approve(apply), {'kept_copy_pending': 1})
         self.publisher.private.mkdir(mode=0o700, exist_ok=True)
-        self.publisher.save({f'{key(1)}:{key(1)}': {
+        set_publications(self.publisher, {f'{key(1)}:{key(1)}': {
             'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
             'previous': '', 'pending': False}})
         self.assertEqual(self.approve(), {'already_identified': 1})
@@ -1100,7 +1102,7 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
     def test_a_published_original_keeps_the_duplicate_rules(self):
         self.approve()
         self.publisher.private.mkdir(mode=0o700, exist_ok=True)
-        self.publisher.save({f'{key(1)}:{key(1)}': {
+        set_publications(self.publisher, {f'{key(1)}:{key(1)}': {
             'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
             'previous': '', 'pending': False}})
         self.admit.publish_asset(self.asset)

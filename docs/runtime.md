@@ -214,18 +214,19 @@ Use `reading/adult/` as a separate Komga library root.
 The publication ledger keeps its asset, issue and original path reservations.
 Its SHA-256 records the current bytes installed by Booksys. The historical
 relocation journal reserves verified effective paths and issue aliases. Its
-hashes describe the relocation at that time. Future qualified names
-keep their fallback keys in a separate `reading-name-keys.yaml`. Keep all
-journals. Reverting code that cannot read the active relocation journals requires
-pausing its reading publisher until the effective paths and reservations have
-been reconciled.
+hashes describe the relocation at that time. The ledger is the PostgreSQL table
+`reading_publications`. It also has the fallback key of each qualified name and
+the effective path and alias of each moved comic. Keep both relocation journals.
+Before a downgrade to a release without this table, run the
+[export](operations.md#return-to-an-older-release).
 Private retirement keeps its sealed original handoff and uses the current
 publication SHA-256 for new handoff checks. See the [historical hash repair](operations.md#repair-historical-adult-reading-hashes).
 
 ## Automatic retirement of private reading CBZs
 
 Use the configured `copies` environment and its existing reception, private
-library and reading mounts. Read only the Booksys journal on the reading mount.
+library and reading mounts. The publications come from the
+[reading publication table](operations.md#reading-publication-table).
 The continuous copies worker queues one retirement per classified admission
 with a finished reading publication. A bounded replay of the publication
 journal recovers missed obligations after restart. Each retirement verifies
