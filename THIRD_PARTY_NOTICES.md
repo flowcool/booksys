@@ -49,10 +49,10 @@ The manifest covers the exact added packages and their distribution sources.
 
 ## Private BDneX service
 
-The private service image installs BDneX 0.33.0 by Laurent Besnard under
+The private service image installs BDneX 0.50.0 by Laurent Besnard under
 AGPL-3.0-or-later. The [upstream source and Dockerfile](
-https://github.com/lbesnard/bdnex/tree/08a37dae8fa506bcce86b1cdcdac23ccab472553)
-are pinned to commit `08a37dae8fa506bcce86b1cdcdac23ccab472553`.
+https://github.com/lbesnard/bdnex/tree/41576f69d98c3fea7565185cad35b58f2408ff37)
+are pinned to commit `41576f69d98c3fea7565185cad35b58f2408ff37`.
 The [upstream license text](third_party/bdnex-LICENSE.txt) is also installed
 by the BDneX package in the base image. See the [service build](docs/bdnex.md#private-service)
 for the adapter source, build inputs and image distribution requirements.

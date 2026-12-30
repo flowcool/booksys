@@ -113,26 +113,28 @@ The Booksys release builds the worker. Infra builds both BDneX images through
 Komodo on the VPS, in this order:
 
 1. In `komodo/sync.toml`, set the `booksys-bdnex-upstream` build commit to
-   `08a37dae8fa506bcce86b1cdcdac23ccab472553` in `lbesnard/bdnex` and the
-   version to `0.33.0`. Use the original Dockerfile and keep `EXTRAS=api`.
+   `41576f69d98c3fea7565185cad35b58f2408ff37` in `lbesnard/bdnex` and the
+   version to `0.50.0`. Use the original Dockerfile and keep `EXTRAS=api`.
    Set `extra_args = ["--label org.opencontainers.image.source="]` to clear the
-   upstream Dockerfile's new source label for the private registry build.
-   The build publishes `ghcr.io/flowcool/booksys-bdnex-upstream:0.33.0`.
+   upstream Dockerfile's source label for the private registry build.
+   Run `RunSync`, then `RunBuild` for `booksys-bdnex-upstream`.
+   The build publishes `ghcr.io/flowcool/booksys-bdnex-upstream:0.50.0`.
+   Record the registry digest and keep the previous image.
 2. Set the `booksys-bdnex` build commit and `BOOKSYS_REVISION` to the same
    public Booksys release commit. Set its version to the Booksys release number
    without the leading `v`. Set the `BDNEX_IMAGE` build argument to the new
-   upstream base tag. Komodo builds `Dockerfile.bdnex` and publishes
+   upstream base digest. Komodo builds `Dockerfile.bdnex` and publishes
    `ghcr.io/flowcool/booksys-bdnex:<release>`.
-3. In the stack's `spec.env` and `.env`, set `BDNEX_IMAGE` to the adapter tag
-   and select the matching worker image tag.
-   Coordinate the worker and adapter switch. The service reports the engine
-   commit. The worker rejects responses from a different commit and uses its
-   existing fallback.
+   Run `RunSync`, then `RunBuild` for `booksys-bdnex`.
+3. Follow the [switch order](operations.md#bdnex-adapter-upgrade). In the
+   stack's `spec.env` and `.env`, use `BDNEX_IMAGE` to select the adapter tag.
+   Select the worker image from the same release.
 
 Update the two Komodo build descriptions and the Infra runbook when changing
-these pins. Keep both GHCR packages private. BDneX 0.33.0 uses AGPL-3.0-or-later
-and installs OpenCV and Textual as core dependencies. Keep the exact upstream
-and adapter source, both Dockerfiles and build inputs with the build records.
+these pins. Keep both GHCR packages private. BDneX 0.50.0 uses AGPL-3.0-or-later.
+The upstream image builds SQLite 3.55.0 from a checksum-pinned archive.
+Keep the exact upstream and adapter source, both Dockerfiles and build inputs
+with the build records.
 Before sharing the image or enabling remote use outside the private lab,
 verify the applicable license and corresponding-source requirements.
 
@@ -141,6 +143,8 @@ scheduler still processes new evidence and work due under its current rules.
 
 The service runs on port 8766 as UID/GID 1000. Use a read-only root, writable
 `/data`, and a read-only token file selected by `BOOKSYS_BDNEX_TOKEN_FILE`.
+Mount empty read-only filesystems over `/config`, `/covers` and `/comics` to
+cover the upstream image's declared volumes. Use `/healthz` on port 8766.
 It needs no archive, cover or Booksys database mount. Restrict access to the
 metadata worker. Permit outbound Bedetheque access for the daily index refresh.
 
@@ -165,8 +169,14 @@ response to the request digest and engine. Older service images keep the
 standard threshold and earlier R3 rules. Rebuild the BDneX image from the
 qualified release commit to enable the lookup.
 
-Rollback: unset `BOOKSYS_BDNEX_URL` and restart the metadata role. Existing
-providers continue. Retain the service index and original archives.
+To roll back to v0.4.12, use the [switch order](operations.md#bdnex-adapter-upgrade)
+with its worker and the prior 0.33.0 adapter. Both versions use the same sitemap
+`source_cache` schema and read the same index file. Refresh builds a replacement
+with that same schema.
+Keep a copy of the pre-upgrade index. Booksys keeps the same PostgreSQL schema
+and record format. The older worker can read results saved by the new adapter.
+To disable the adapter, unset `BOOKSYS_BDNEX_URL` and restart the metadata role.
+Existing providers continue. Retain the index and original archives.
 The service is separate because upstream BDneX requires Python below 3.14;
 the Booksys worker uses Python 3.14 and does not install BDneX.
 

@@ -27,6 +27,24 @@ The session API closes its browser after each solve. It does not persist cookies
 
 See the [limit audit](audit-limits.md) for the relevant resource guards.
 
+## BDneX adapter upgrade
+
+Build the private adapter and metadata worker from the same Booksys release.
+Follow the [BDneX build and rollback steps](bdnex.md#private-service).
+Keep the previous images and a copy of `/data/index.sqlite` before switching.
+Use this order for an upgrade or a rollback. Use the images and engine commit
+from the target release. The worker can use up its attempts if the adapter
+reports a different engine commit.
+
+1. Stop the metadata role with `docker compose stop metadata`.
+2. Select the target image tags in the stack configuration. Replace only the
+   adapter with `docker compose up -d --no-deps bdnex`.
+3. Wait for `/healthz` to return 200. Send one authenticated `POST /v1/match`
+   to the adapter. Verify HTTP 200 and check that `engine` equals `PIN` in
+   `library/bdnex_protocol.py` from the target release. Keep `metadata`
+   stopped if this check fails.
+4. Start the target metadata role with `docker compose up -d --no-deps metadata`.
+
 ## Temporary adult-only processing
 
 Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,

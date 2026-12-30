@@ -9,7 +9,8 @@ from typing import Any
 
 from library.work_identity import normalized
 
-PIN = '08a37dae8fa506bcce86b1cdcdac23ccab472553'
+PIN = '41576f69d98c3fea7565185cad35b58f2408ff37'
+BDNEX_VERSION = '0.50.0'
 MIN_CANDIDATE_SCORE = 60
 STRONG_SCORE = 90
 IDENTITY_KEYS = frozenset({'title', 'series', 'number', 'integral', 'year'})

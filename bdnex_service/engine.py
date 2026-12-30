@@ -10,7 +10,9 @@ import sqlite3
 from typing import Any
 import xml.etree.ElementTree as ET
 
-from library.bdnex_protocol import STRONG_SCORE, bedetheque_album_id, family_album, family_matches, validate_candidates
+from library.bdnex_protocol import (
+    BDNEX_VERSION, STRONG_SCORE, bedetheque_album_id, family_album, family_matches, validate_candidates,
+)
 from library.work_identity import NUMBERED_SERIES_ALIASES, normalized
 
 _hints: ContextVar[dict[str, str]] = ContextVar('embedded_hints', default={})
@@ -49,8 +51,8 @@ class SitemapCache:
 class Engine:
     def __init__(self, path: Path):
         from importlib.metadata import version
-        if version('bdnex') != '0.33.0':
-            raise RuntimeError('BDneX 0.33.0 is required')
+        if version('bdnex') != BDNEX_VERSION:
+            raise RuntimeError(f'BDneX {BDNEX_VERSION} is required')
         from bdnex.importer.bedetheque import Bedetheque  # type: ignore[import-not-found]
         from bdnex.importer.bedetheque.sitemap import query_tokens, sitemap_urls  # type: ignore[import-not-found]
         from bdnex.library import scan  # type: ignore[import-not-found]
@@ -64,7 +66,7 @@ class Engine:
                 return snapshot_revision
 
             def candidates(self, name: str, limit: int = 5) -> list[tuple[Any, float]]:
-                # Private upstream methods are accepted for pinned commit 08a37dae.
+                # This adapter uses private methods of the pinned upstream matcher.
                 index = self._load_index()
                 words, volumes = query_tokens(name)
                 if words and volumes:
@@ -139,6 +141,7 @@ class Engine:
         rows: dict[str, dict[str, Any]] = {}
         native = filtered = 0
         web_refs: set[str] = set()
+        volume_conflicts: set[str] = set()
 
         def add(candidate: Any, score: float) -> None:
             info = self.source.partial_info(candidate)
@@ -165,6 +168,9 @@ class Engine:
                 _hints.reset(token)
             native += len(matches)
             for match in matches:
+                # The pinned matcher reports strong volume conflicts in its doubt text.
+                if any(reason.startswith('the file says tome ') for reason in match.doubt.split('; ')):
+                    volume_conflicts.add(match.candidate.source_id)
                 if match.score < MIN_SCORE:
                     series = re.split(r'\b\d{1,3}\b', query_from_filename(item['path']), maxsplit=1)[0]
                     words = set(query_tokens(series)[0])
@@ -192,11 +198,12 @@ class Engine:
             if len(web_refs) == 1 and not decision['reason'].startswith('dated_'):
                 # This is a proposal. The worker checks every file conflict and
                 # hydrates this exact album before any Web exemption.
-                result['decision'] = {'status': 'selected', 'reason': 'strong', 'edition_ref': next(iter(web_refs))}
+                decision = {'status': 'selected', 'reason': 'strong', 'edition_ref': next(iter(web_refs))}
             elif len(web_refs) > 1:
-                result['decision'] = {'status': 'review', 'reason': 'conflicting_file_evidence'}
-            else:
-                result['decision'] = decision
+                decision = {'status': 'review', 'reason': 'conflicting_file_evidence'}
+            if decision['status'] == 'selected' and decision['edition_ref'] in volume_conflicts:
+                decision = {'status': 'review', 'reason': 'conflicting_file_evidence'}
+            result['decision'] = decision
         return result
 
     def decide(self, candidates: list[dict[str, Any]], identity: dict[str, list[str]]) -> dict[str, str]:
