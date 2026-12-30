@@ -23,13 +23,16 @@ def boundary(count: int) -> list[int]:
 
 
 def selected_pages(path: Path, format: str, manifest: list[dict[str, Any]],
-                   pages: list[int]) -> Generator[tuple[int, str, bytes], None, None]:
+                   pages: list[int], *, barcode: bool = False) -> Generator[tuple[int, str, bytes], None, None]:
     if format == 'pdf':
         from library.pdf_pages import run_poppler
 
+        # Poppler's default PPM output preserves the rendered RGB pixels without PNG compression.
+        # Printed evidence retains PNG because its source digest includes the encoded bytes.
+        encoding = [] if barcode else ['-png']
         for page in pages:
             data = run_poppler(['pdftoppm', '-f', str(page), '-l', str(page),
-                                   '-scale-to', '2400', '-singlefile', '-png', str(path)],
+                                   '-scale-to', '2400', '-singlefile', *encoding, str(path)],
                                step=f'reading PDF page {page}', timeout=35)
             if not 0 < len(data) <= MAX_BYTES:
                 raise LibraryError('PDF evidence page exceeds byte limit')

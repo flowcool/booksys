@@ -347,7 +347,7 @@ def main() -> None:
         barcodes = operation != 'printed_pages'
         pages = boundary(request['pages']) if barcodes else list(range(1, min(2, request['pages']) + 1))
         try:
-            for page, name, data in selected_pages(path, request['format'], manifest, pages):
+            for page, name, data in selected_pages(path, request['format'], manifest, pages, barcode=barcodes):
                 try:
                     if barcodes:
                         codes.extend(barcode_hits(data, page, name))
