@@ -1,6 +1,7 @@
 """PDF pages extracted by Poppler, with JPEG rendering as a fallback."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import math
 from pathlib import Path
@@ -96,6 +97,30 @@ def single_image_page(page: pikepdf.Page) -> bool:
         drawn[0], (width, height, left, bottom), (width, height, width, height)))
 
 
+def extraction_ranges(path: Path, count: int) -> list[tuple[int, int]]:
+    """Page ranges whose image files can be the pages. The list decodes no image, extraction decodes them all.
+
+    A web page printed to PDF repeats one long image on many pages. Its extraction takes minutes and gives no page.
+    """
+    listing = run_poppler(['pdfimages', '-list', str(path)], step='listing PDF images', timeout=60)
+    rows = [line.split() for line in listing.decode('ascii', 'replace').splitlines()[2:]]
+    pages = [int(row[0]) for row in rows]
+    objects = [row[10] for row in rows if row[10] != '[inline]']
+    if pages == list(range(1, count + 1)) and len(objects) == len(set(objects)):
+        return [(1, count)]
+    single = {page for page, images in Counter(pages).items() if images == 1}
+    ranges: list[tuple[int, int]] = []
+    with pikepdf.open(path) as pdf:
+        for page in sorted(single):
+            if not single_image_page(pdf.pages[page - 1]):
+                continue
+            if ranges and ranges[-1][1] == page - 1:
+                ranges[-1] = (ranges[-1][0], page)
+            else:
+                ranges.append((page, page))
+    return ranges
+
+
 def render_pdf_page(path: Path, index: int) -> bytes:
     with pikepdf.open(path) as pdf:
         width, height = page_size(pdf.pages[index - 1])
@@ -118,8 +143,9 @@ def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
     expanded = 0
     with tempfile.TemporaryDirectory() as directory:
         prefix = Path(directory) / 'img'
-        run_poppler(['pdfimages', '-all', '-p', str(path), str(prefix)],
-                    step='extracting PDF images', timeout=PDF_IMAGE_EXTRACTION_TIMEOUT)
+        for first, last in extraction_ranges(path, count):
+            run_poppler(['pdfimages', '-all', '-p', '-f', str(first), '-l', str(last), str(path), str(prefix)],
+                        step='extracting PDF images', timeout=PDF_IMAGE_EXTRACTION_TIMEOUT)
         # Poppler names each file img-<page>-<number>.
         images = list(Path(directory).iterdir())
         by_page: dict[int, list[Path]] = {}

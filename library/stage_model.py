@@ -36,6 +36,7 @@ class Obligation:
     dependencies: dict[str, Any] | None = None
     source: str = ''
     replay: bool = False
+    same_input: tuple[str, ...] = ()  # Other revisions of this input that started work keeps.
 
     @property
     def key(self) -> str:
