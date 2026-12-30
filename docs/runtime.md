@@ -233,6 +233,8 @@ the original and reconstructs the exact private CBZ before it records the seal
 and removes the private payload. Pending or failed retirement stays separate
 from publication. Use the `reading-retire` work items and diagnostics to
 find a failure. The worker preserves an explicitly restored admission.
+Retirement and copies take turns. Retirement waits 10 seconds at most for a
+long copy, then publication continues and retirement tries again later.
 
 For a targeted operator action, give the command the exact asset SHA-256,
 current admission operation ID and current private CBZ SHA-256. If the
