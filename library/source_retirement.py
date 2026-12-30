@@ -226,6 +226,10 @@ class SourceRetirement:
         asset = state['assets'].get(key)
         if asset is None:
             raise SourceHeld('unknown_asset')
+        # A standard decision keeps its files, also when its channel becomes adult later.
+        if any((proof or {}).get('standard') for proof in (
+                asset.get('operator_duplicate'), (asset.get('work_result') or {}).get('operator_name'))):
+            raise SourceHeld('standard_file')
         if content_screen.operator_blocked(asset):
             return BLOCKED
         if content_screen.blocked(state, key):

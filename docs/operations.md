@@ -380,7 +380,9 @@ accepted. An integral or a special issue can have no number.
 An adult row needs an adult source (`not_adult_source`). A standard row needs
 that no origin of the file is adult (`not_standard_source`). A standard row
 for a file with a retained adult classification gets `adult_classification`.
-Source retirement never deletes the files of a standard row. The reading worker
+Source retirement never deletes the files of a standard row, also when its
+channel becomes adult later. A standard row whose work another standard family
+published gets `work_already_published`. The reading worker
 does not publish a file whose only origins are external files without a
 Telegram receipt. With `BOOKSYS_ADULT_ONLY=1`, approved standard files stay in
 the queues and are not published until the mode is off.

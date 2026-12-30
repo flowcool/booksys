@@ -18,7 +18,7 @@ from library.identification_limit import FIELD, manual_reason
 from library.origins import source_retired
 from library.primitives import LibraryError, lock, now
 from library.reader_selection import outside_reading_scope
-from library.reading_adult import adult_metadata, adult_origin
+from library.reading_adult import adult_origin
 from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
 from library.telegram_paths import ADULT_SCOPES
 from library.work_identity import normalized
@@ -336,12 +336,18 @@ def _place(row: dict[str, Any], publications: Publications, listed: dict[str, Re
     if family is None:
         return Placement('series_conflict')
     # A one-shot has no series folder to adopt, so compare the title in every family.
-    families = FAMILIES if book.naming().kind == 'one-shot' else (family,)
-    for variant in (_book(row['asset'], {**row['proof'], 'family': value}) for value in families):
+    # A standard list can name another family than the publication of the same work.
+    one_shot = book.naming().kind == 'one-shot'
+    standard = not book.naming().is_adult
+    families = FAMILIES if one_shot else STANDARD_FAMILIES if standard else (family,)
+    for value in families:
+        variant = replace(book, family=value)
+        # Across standard families, only a publication counts, not another row of the list.
+        known = publications.records if standard and not one_shot and value != family else records
         try:
-            prior = named_reservation(records, variant, publications.locations, publications.legacy_keys)
+            prior = named_reservation(known, variant, publications.locations, publications.legacy_keys)
         except WorkHeld:
-            prior = reservation(records, variant.asset, variant.issue_key)
+            prior = reservation(known, variant.asset, variant.issue_key)
         if prior is not None:
             if any(prior is record for record in listed.values()):
                 return Placement('same_work_in_list', path=prior['target'])
@@ -463,8 +469,10 @@ def _exclude(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
         return 'kept_copy_not_published'
     if _claimed(catalog, key):
         return 'in_progress'
-    proof = {'kept_asset': kept, 'kept_target': next(
+    proof: dict[str, Any] = {'kept_asset': kept, 'kept_target': next(
         (target for target, owner in publications.targets.items() if owner == kept), ''), 'approval': approval}
+    if row['standard']:
+        proof['standard'] = True  # Source retirement keeps the files, also when the scope changes later.
     proof['previous'] = {name: asset[name] for name in ('disposition', 'disposition_reason') if name in asset}
     asset.update(disposition='exclude', disposition_reason=DUPLICATE_REASON, operator_duplicate=proof)
     if not apply_changes:
@@ -588,6 +596,7 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
     if key in publications.reserved or (asset.get('admission') or {}).get('status', 'holding') != 'holding':
         return 'already_published'
     from library.admission import eligible_asset
+    from library.reading import is_adult_asset
     from library.webtoons import webtoon_origins
 
     origins = content_screen.linked_origins(state, key)
@@ -600,7 +609,8 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
     if in_scope(origins if standard else valid) == standard or webtoon_origins(state, key):
         return 'not_standard_source' if standard else 'not_adult_source'
     previous = asset.get('work_result') or {}
-    if standard and (adult_metadata(previous) or 'adult' in previous.get('field_conflicts', {})):
+    if standard and (is_adult_asset(catalog, asset) or content_screen.adult_fields(asset.get('overrides') or {})
+                     or 'adult' in previous.get('field_conflicts', {})):
         return 'adult_classification'
     if _claimed(catalog, key):
         return 'in_progress'

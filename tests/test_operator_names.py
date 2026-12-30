@@ -232,12 +232,46 @@ class StandardPublicationTests(unittest.TestCase):
                     base, standard(assets[2], '', decision='DOUBLON', kept=assets[0])), 'review',
                     apply_changes=True)
             self.assertEqual(report['assets'], {'excluded': [assets[2]]})
-            with patch('library.source_retirement.configured', return_value=publisher):
+            # The channel becomes adult later. The approved file and the duplicate keep their sources.
+            with (patch('library.source_retirement.configured', return_value=publisher),
+                  patch('library.source_retirement.ADULT_SCOPES', (*ADULT_SCOPES, 'BD_FrBe'))):
                 retirement = SourceRetirement(catalog, library, publisher)
                 for asset in assets:
-                    with self.assertRaises(SourceHeld):
+                    with self.assertRaises(SourceHeld) as held:
                         retirement.retire(asset)
+                    self.assertEqual(held.exception.hold, 'standard_file')
         self.assertTrue(all(path.exists() for path in files))
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class StandardRefusalTests(unittest.TestCase):
+    def test_retained_adult_family_and_a_publication_in_another_family(self):
+        from library.operator_names import approve_names
+        from library.reading import series_key
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        publisher = reading_publisher(self, base)
+        state = empty()
+        review = add(state, 1, scope='BD_FrBe', work_result={'status': 'review', 'work': {'family': 'BD_X18'}})
+        override = add(state, 2, scope='BD_FrBe', overrides={'family': 'BD_X18'})
+        other = add(state, 3, scope='BD_FrBe')
+        catalog = create_catalog(self, base / 'state', state)
+        target = 'bd/Plain Saga/Plain Saga v01.cbz'
+        (publisher.root / target).parent.mkdir(parents=True)
+        (publisher.root / target).write_bytes(b'copy')
+        publisher.private.mkdir(mode=0o700)
+        publisher.save({series_key('BD', 'Plain Saga') + ':' + digest('1'): {
+            'asset': key(9), 'sha256': key(9), 'target': target, 'previous': '', 'pending': False}})
+        report = approve_names(catalog, standard_list(
+            base, standard(review, 'bd/First/First v01.cbz', series='First', volume='1'),
+            standard(override, 'bd/Second/Second v01.cbz', series='Second', volume='1'),
+            standard(other, 'manga/Plain Saga/Plain Saga v01.cbz', family='Manga', volume='1')),
+            'review', apply_changes=True)
+        self.assertEqual(report['assets'], {'adult_classification': [review, override],
+                                            'work_already_published': [other]})
+        self.assertEqual(report['existing_paths'], {other: target})
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
