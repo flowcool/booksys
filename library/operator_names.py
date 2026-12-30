@@ -13,7 +13,7 @@ from typing import Any, TYPE_CHECKING
 import unicodedata
 
 from booksys_core.errors import LibraryLockBusy, ResultInputsChanged
-from library import content_screen
+from library import content_screen, series_blocks
 from library.catalog import Catalog
 from library.identification_limit import FIELD, manual_reason
 from library.origins import source_retired
@@ -296,6 +296,40 @@ def _publications(catalog: Catalog, previous: Publications | None = None) -> Pub
     return Publications(publisher, records, locations, legacy_keys,
                         frozenset(record['asset'] for record in records.values()),
                         frozenset(confirmed), targets)
+
+
+def preview_series_blocks(catalog: Any, path: Path) -> dict[str, Any]:
+    """Report what a rule file does to the recorded files. Change nothing."""
+    from library.reading import reservation
+
+    rules = series_blocks.load(path)
+    publications = _publications(catalog)
+    paths = {record['asset']: publications.locations.get(key, (record['target'], ''))[0]
+             for key, record in publications.records.items()}
+    found: dict[str, dict[str, list[dict[str, str]]]] = {rule.ident: {} for rule in rules.rules}
+    for key in catalog.backend().telegram_assets(sorted({source for rule in rules.rules for source in rule.sources})):
+        state = catalog.working_set('identify', {'assets': [key]}, media=False)
+        asset = state['assets'].get(key)
+        if asset is None or not (rule := series_blocks.match(rules, content_screen.linked_origins(state, key))):
+            continue
+        blocks = bool(content_screen.operator_rule(state, key, rules))
+        if reservation(publications.records, key) is not None:
+            outcome = 'published'
+        elif content_screen.operator_blocked(asset):
+            outcome = 'already_blocked'
+        elif content_screen.excluded(asset):
+            outcome = 'already_screened'
+        else:
+            outcome = 'would_block' if blocks else 'not_changed'
+        row = {'asset': key, 'names': ' | '.join(sorted({
+            label for origin in content_screen.linked_origins(state, key).values()
+            for label in series_blocks._labels({**origin, 'telegram': {
+                **(origin.get('telegram') or {}), 'caption': ''}})}))}
+        if key in paths:
+            row['path'] = paths[key]
+        found[rule].setdefault(outcome, []).append(row)
+    return {'rules': {ident: {outcome: {'count': len(rows), 'files': rows} for outcome, rows in outcomes.items()}
+                      for ident, outcomes in found.items()}}
 
 
 def _book(asset: str, proof: dict[str, Any]) -> Candidate:
