@@ -26,6 +26,29 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_publication_reuses_only_exact_journal_bytes_across_tasks(self) -> None:
+        from unittest.mock import patch
+        from library.reading_journal import load_yaml
+
+        cache = {}
+        first = self.candidate()
+        self.publisher.publish(first, None)
+        original = self.publisher.journal.read_bytes()
+        before = self.publisher.records(cache=cache)
+        second = self.candidate(asset='b', issue='2')
+        with patch('library.reading_journal.load_yaml', wraps=load_yaml) as parse:
+            self.assertEqual(self.publisher.publish(second, None, cache=cache), 'published')
+            after = self.publisher.records(cache=cache)
+            self.assertFalse(after[second.issue_key]['pending'])
+            parse.assert_not_called()
+        self.assertNotIn(second.issue_key, before)
+        self.assertEqual(after, self.publisher.records())
+        self.publisher.journal.write_bytes(original)
+        self.assertEqual(self.publisher.records(cache=cache), before)
+        self.publisher.journal.write_bytes(b'issues: [')
+        with self.assertRaises(LibraryError):
+            self.publisher.publish(second, None, cache=cache)
+
     def test_exact_manifest_uses_existing_publication_journal_and_stops_on_drift(self) -> None:
         import json
         from dataclasses import replace
@@ -201,6 +224,110 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.journal.read_bytes(), original_receipts)
         next_book = replace(book, asset='b' * 64, issue='2')
         self.assertEqual(self.publisher.target(next_book), 'bd/Series/Series v02 - The first.cbz')
+
+    def test_repair_adult_hash_keeps_both_relocation_maps(self) -> None:
+        from dataclasses import replace
+        from reading_relocation_fixture import record_move, tag_move
+        from library.reading_hash_repair import repair_hash
+        from library.reading_relocation import ReadingRelocation
+        from library.reader_inputs import sha256
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        old = self.publisher.records()[book.issue_key]
+        named = 'bd/Series/Series v01 - New title.cbz'
+        (self.root / old['target']).rename(self.root / named)
+        record_move(self.publisher, book.issue_key, old['target'], named)
+        adult = 'adult/Series/Series v01 - New title.cbz'
+        tag_move(self.publisher, book.issue_key, named, adult, b'tagged')
+        maps = [ReadingRelocation(self.publisher, adult=flag).journal for flag in (False, True)]
+        historical = [path.read_bytes() for path in maps]
+        expected = sha256(self.root / adult)
+        before = self.publisher.journal.read_bytes()
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=False)['status'], 'would_repair')
+        self.assertEqual(self.publisher.journal.read_bytes(), before)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+        self.assertEqual(self.publisher.records()[book.issue_key], {**old, 'sha256': expected})
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], adult)
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
+        self.assertEqual(self.publisher.publish(replace(book, asset='b' * 64, issue='2'), None), 'published')
+        self.assertEqual([path.read_bytes() for path in maps], historical)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
+        (self.root / adult).write_bytes(b'edited')
+        with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
+            repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], expected)
+
+    def test_repair_refuses_wrong_proof_and_resumes_after_interruption(self) -> None:
+        from unittest.mock import patch
+        import yaml
+        from reading_relocation_fixture import tag_move
+        from library.primitives import LibraryLockBusy, atomic_yaml, lock
+        from library.reading_hash_repair import repair_hash
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = 'adult/' + row['target'].partition('/')[2]
+        tag_move(self.publisher, book.issue_key, row['target'], target, b'tagged')
+        proof = self.publisher.private / 'reading-adult-files' / (book.asset + '.yaml')
+        original = yaml.safe_load(proof.read_bytes())
+        journal = self.publisher.journal.read_bytes()
+        for field, value in (('asset', 'b' * 64), ('issue', 'b' * 64 + ':' + 'c' * 64),
+                             ('target', 'adult/Series/Series v02.cbz')):
+            with self.subTest(field=field):
+                atomic_yaml(proof, {**original, 'tagged': {**original['tagged'], field: value}})
+                with self.assertRaises(LibraryError):
+                    repair_hash(self.publisher, book.asset, apply=True)
+                self.assertEqual(self.publisher.journal.read_bytes(), journal)
+        atomic_yaml(proof, original)
+        with lock(self.publisher.state / 'reading-copy.lock'):
+            with self.assertRaises(LibraryLockBusy):
+                repair_hash(self.publisher, book.asset, apply=True)
+        with patch.object(self.publisher, 'save', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.journal.read_bytes(), journal)
+        with patch('library.primitives.sync_dir', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'already_repaired')
+        self.assertEqual(self.publisher.locations()[book.issue_key][0], target)
+
+    def test_repair_refuses_a_tagged_proof_with_the_wrong_size(self) -> None:
+        import yaml
+        from reading_relocation_fixture import tag_move
+        from library.primitives import atomic_yaml
+        from library.reading_hash_repair import repair_hash
+
+        book = self.candidate(family='BD', series='Series')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = 'adult/' + row['target'].partition('/')[2]
+        tag_move(self.publisher, book.issue_key, row['target'], target, b'tagged')
+        proof = self.publisher.private / 'reading-adult-files' / (book.asset + '.yaml')
+        stored = yaml.safe_load(proof.read_bytes())
+        stored['tagged']['bytes'] += 1
+        atomic_yaml(proof, stored)
+        before = self.publisher.journal.read_bytes()
+        with self.assertRaisesRegex(LibraryError, 'differs from adult rating proof'):
+            repair_hash(self.publisher, book.asset, apply=True)
+        self.assertEqual(self.publisher.journal.read_bytes(), before)
+
+    def test_repair_accepts_in_place_adult_periodical(self) -> None:
+        from reading_relocation_fixture import tag_move
+        from library.reading_hash_repair import repair_hash
+        from library.reader_inputs import sha256
+
+        book = self.candidate(family='Periodical', series='Journal')
+        self.publisher.publish(book, None)
+        row = self.publisher.records()[book.issue_key]
+        target = row['target']
+        tag_move(self.publisher, book.issue_key, target, target, b'tagged')
+        self.assertEqual(repair_hash(self.publisher, book.asset, apply=True)['status'], 'repaired')
+        self.assertEqual(self.publisher.records()[book.issue_key]['sha256'], sha256(self.root / target))
+        self.assertEqual(self.publisher.locations(), {})
+        self.assertEqual(self.publisher.publish(book, None), 'already_published')
 
     def test_reading_adult_evidence_uses_receipts_and_sourced_genres(self) -> None:
         from unittest.mock import Mock
@@ -471,13 +598,15 @@ class ReadingPublicationTests(unittest.TestCase):
         book = self.candidate(family='Manga')
         target = 'manga/Old series/Old series v01 - The first.cbz'
         original_save = self.publisher.save
-        def fail_final_readback(records: dict[str, object]) -> None:
+        from library.reading_journal import JournalCache
+
+        def fail_final_readback(records: dict[str, object], *, cache: JournalCache | None = None) -> None:
             from typing import cast
             from library.reading import Record
             typed = cast(dict[str, Record], records)
             if all(not record['pending'] for record in typed.values()):
                 raise OSError('interrupted after link')
-            original_save(typed)
+            original_save(typed, cache=cache)
 
         with patch.object(self.publisher, 'save', side_effect=fail_final_readback):
             with self.assertRaisesRegex(OSError, 'interrupted'):
@@ -878,6 +1007,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from library.catalog import Catalog
         from library.content_screen import ScreenedPublication
         from library.operational_state import ProviderCache
+        from library.primitives import digest
         from library.reading_continuous import ReadingContinuous
         from test_library_publish import setup_library
 
@@ -893,6 +1023,9 @@ class ContinuousReadingTests(unittest.TestCase):
             ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-replaced', {}, '', 'Special edition is not a reading one-shot'),
+            ('rejected-replacement', {}, 'bd/_oneshots/Album seul.cbz', ''),
+            ('rejected-page', {}, 'bd/_oneshots/Album seul.cbz', ''),
             ('integral', {'series': 'Old series', 'title': 'Complete', 'integral': True},
              'bd/Old series/Old series Intégrale 05 - Complete.cbz', ''),
             ('adult-series', {'family': 'BD_X18', 'series': 'Old series', 'number': '2'},
@@ -924,16 +1057,23 @@ class ContinuousReadingTests(unittest.TestCase):
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
                 album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
                              if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
-                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url}
+                album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url, 'title': 'Album seul'}
                 state['assets'][asset_id]['work_result'] = {
                     'status': 'series_identified' if case == 'adult-series' else 'identified',
                     'work': {'family': 'BD', 'title': 'Album seul', **fields},
-                    ('concordant_candidates' if case == 'no-proof' else 'provenance'): [album],
+                    ('concordant_candidates' if case in ('no-proof', 'rejected-page', 'special-replaced',
+                                                         'rejected-replacement') else 'provenance'): [album],
                 }
-                if case == 'special-cached':
+                special_page = (f'<link rel="canonical" href="{album_url}">'
+                                '<meta itemprop="name" content="Album seul">'
+                                '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>')
+                if case in ('rejected-page', 'special-replaced', 'rejected-replacement'):
+                    rejected_page = special_page.replace('Album seul', 'Other album')
                     cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
-                    cache.retain(album_url, {'status': 'ok', 'body':
-                        '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>'})
+                    cache.retain(album_url, {'status': 'ok', 'body': rejected_page})
+                    state['assets'][asset_id]['work_result']['attempts'] = [
+                        {'url': album_url, 'status': 'album_identity_mismatch', 'reason': '',
+                         'page_digest': digest(rejected_page)}]
                 proof = {'method': 'bedetheque-one-shot-v1',
                          'album': 'https://www.bedetheque.com/BD-Album-seul-123.html',
                          'series': 'https://www.bedetheque.com/serie-42-BD-Album-seul.html',
@@ -941,6 +1081,11 @@ class ContinuousReadingTests(unittest.TestCase):
                 if case in ('one-shot', 'backfill', 'different-series', 'screened'):
                     state['assets'][asset_id]['work_result']['one_shot_proof'] = proof
                 catalog.save(state, expected=state['revision'])
+                if case in ('special-cached', 'special-replaced', 'rejected-replacement'):
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body':
+                        special_page.replace('Album seul', 'Different album') if case == 'rejected-replacement'
+                        else special_page})
                 cutoff = datetime.now(timezone.utc)
                 operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,7 @@ from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_journal import JournalCache, read_journal
 from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import ReadingRelocation
-from library.work_enrichment import accepted_bedetheque_albums
+from library.work_enrichment import accepted_bedetheque_albums, rejected_album_page
 from library.work_identity import normalized
 
 
@@ -265,12 +266,16 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
         raise WorkHeld('Current metadata does not match the committed admission', reason='identity_unknown')
     if book.naming().kind == 'one-shot':
-        albums = set(accepted_bedetheque_albums(asset['work_result']))
+        work_result = asset['work_result']
+        albums = set(accepted_bedetheque_albums(work_result))
         if albums:
             cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
             for url in albums:
                 page = cache.get(url)
-                if page and page.get('status') == 'ok' and parse_album_special(page.get('body', '')):
+                if not page or page.get('status') != 'ok':
+                    continue
+                body = page.get('body', '')
+                if not rejected_album_page(work_result, url, body) and parse_album_special(body):
                     raise WorkRefused('Special edition is not a reading one-shot')
     verify_admission(CopyOperations(store._database, 'admission'), asset_id, admission)
     source = admission_path(library, admission['target']) / 'book.cbz'
@@ -566,11 +571,15 @@ class ReadingPublisher:
         records = self.records()
         return self.choose_target(book, records, self.locations(records), self.legacy_keys(records))
 
-    def save(self, records: dict[str, Record]) -> None:
+    def save(self, records: dict[str, Record], *, cache: JournalCache | None = None) -> None:
         self.guard()
         self.directory(self.private)
         check_effect()
-        atomic_yaml(self.journal, {'schema': 1, 'issues': records}, max_bytes=MAX_READING_JOURNAL_BYTES)
+        value = {'schema': 1, 'issues': records}
+        raw = atomic_yaml(self.journal, value, max_bytes=MAX_READING_JOURNAL_BYTES)
+        if cache is not None and raw is not None:
+            # Cache only the exact committed bytes. A different writer forces a fresh parse.
+            cache[self.journal] = (hashlib.sha256(raw).digest(), self._validate_records(value))
 
     @staticmethod
     def check_integral(book: Candidate, relative_path: Path, records: dict[str, Record],
@@ -585,15 +594,18 @@ class ReadingPublisher:
                                hold='reading_integral_conflict')
 
     def publish(self, book: Candidate, expected_target: str | None, *,
-                eligible: Callable[[], bool] | None = None) -> PublicationStatus:
+                eligible: Callable[[], bool] | None = None,
+                cache: JournalCache | None = None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
             # An operator exclusion takes the same lock, so this answer holds until the receipt.
             if eligible is not None and not eligible():
                 raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
             # Start fresh under the lock. Reuse validation only for identical journal bytes.
-            cache: JournalCache = {}
-            records = self.records()
+            if cache is None:
+                cache = {}
+            # Only the new issue changes. Keep the prior snapshot intact on failure.
+            records = self.records(cache=cache).copy()
             locations = self.locations(records, cache=cache)
             legacy_keys = self.legacy_keys(records, cache=cache)
             prior = named_reservation(records, book, locations, legacy_keys)
@@ -682,7 +694,7 @@ class ReadingPublisher:
                     if fingerprint(target)[:4] != installed_identity[:4]:
                         raise LibraryError('Installed reading CBZ changed')
                     records[book.issue_key]['pending'] = False
-                    self.save(records)
+                    self.save(records, cache=cache)
             finally:
                 self.clear_temporary(book)
             return 'published'

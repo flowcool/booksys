@@ -23,6 +23,31 @@ def test_retry_delay() -> None:
         assert retry_delay(attempts) == timedelta(seconds=seconds)
 
 
+def _copy_lane(schema, directory, barrier, lane, pulse):
+    import signal
+    import time
+    from library.postgres import Database
+    from library.stage_supervisor import copy_boundary
+    from library.work_stages import work_items_for
+
+    stopped = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopped.set())
+    stage = 'copies' if lane == 'private' else 'reading'
+    work = work_items_for(Database(DSN, schema))
+    try:
+        with copy_boundary(directory, stage):
+            item = work.claim(stage, lane, now=T0)
+            assert item is not None
+            barrier.wait(timeout=15)  # Both claims must be live before either completes.
+            assert work.claim(stage, 'other', now=T0 + timedelta(seconds=1)) is None
+            barrier.wait(timeout=15)
+            assert work.done(item, now=T0 + timedelta(seconds=2))
+        pulse.send(time.time())
+        stopped.wait(10)
+    finally:
+        work.close()
+
+
 @unittest.skipUnless(DSN, 'BOOKSYS_SCRATCH_DSN is not set')
 class WorkItemsTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -44,6 +69,15 @@ class WorkItemsTests(unittest.TestCase):
     def state(self, stage: str, item: str) -> str:
         with self.database.connection() as db:
             return str(db.execute('SELECT state FROM work_items WHERE stage=%s AND item=%s', (stage, item)).fetchone()[0])
+
+    def test_release_can_require_the_exact_hold_reason(self) -> None:
+        work = self.make()
+        work.add('reading-retire', 'asset', input_rev='r', method='m', blocked='reading_changed', now=T0)
+        self.assertFalse(work.release('reading-retire', 'asset', reason='file_changed', now=T0))
+        self.assertEqual(self.state('reading-retire', 'asset'), 'blocked')
+        self.assertTrue(work.release('reading-retire', 'asset', reason='reading_changed', now=T0))
+        self.assertEqual(self.state('reading-retire', 'asset'), 'ready')
+        self.assertFalse(work.release('reading-retire', 'asset', reason='reading_changed', now=T0))
 
     def test_long_running_claims_outlast_their_supervisor_hard_stop(self) -> None:
         from library.work_stages import work_items_for
@@ -111,6 +145,31 @@ class WorkItemsTests(unittest.TestCase):
         work.add('reading', 'held', input_rev='r', method='m', now=later)
         order = [item.item for item in (work.claim('reading', 'A', now=later) for _ in range(2)) if item is not None]
         self.assertEqual(order, ['new', 'held'])
+
+    def test_private_copy_and_publication_overlap_with_distinct_claims(self) -> None:
+        from functools import partial
+        import multiprocessing
+        from pathlib import Path
+        import signal
+        from tempfile import TemporaryDirectory
+        from library.stage_supervisor import supervise_copies
+
+        work = self.make()
+        self.addCleanup(work.close)
+        for stage, book in (('copies', 'one'), ('reading', 'two')):
+            work.add(stage, book, input_rev='r', method='m', now=T0)
+        beats = []
+
+        def heartbeat(stamp):
+            beats.append(stamp)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        with TemporaryDirectory() as name:
+            barrier = multiprocessing.get_context('spawn').Barrier(2)
+            supervise_copies(partial(_copy_lane, self.schema, Path(name), barrier), heartbeat)
+        self.assertEqual(len(beats), 1)
+        self.assertEqual(self.state('copies', 'one'), 'done')
+        self.assertEqual(self.state('reading', 'two'), 'done')
 
     def test_two_workers_never_take_one_item(self) -> None:
         work = self.make()

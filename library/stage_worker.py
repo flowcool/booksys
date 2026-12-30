@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
+from multiprocessing.connection import Connection
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -22,7 +24,7 @@ from library.metadata import Providers
 from library.primitives import LibraryError, lock
 from library.stage_model import QUEUES
 from library.stage_runtime import StageRuntime, TIMEOUTS
-from library.stage_supervisor import deadline, notify
+from library.stage_supervisor import copy_boundary, deadline, notify, supervise_copies
 from library.locking import defer_contention
 
 
@@ -77,6 +79,30 @@ def main() -> None:
     parser.add_argument('--endpoint', default='http://127.0.0.1:8000')
     parser.add_argument('--byparr', default='http://127.0.0.1:8191/v1')
     args = parser.parse_args()
+    split = os.environ.get('BOOKSYS_COPIES_SPLIT', '0')
+    if args.queue == 'copies' and split not in ('0', '1'):
+        raise LibraryError('BOOKSYS_COPIES_SPLIT must be 0 or 1')
+    if args.queue == 'copies' and split == '1':
+        if not os.environ.get('BOOKSYS_READING_ROOT'):
+            raise LibraryError('Split copies require a reading root')
+        from library.operational_state import RuntimeObservation
+        from library.postgres import Database
+        observation = RuntimeObservation(Database.configured(args.root/'state'))
+
+        def heartbeat(stamp: float) -> None:
+            try:
+                observation.heartbeat('copies', at=stamp)
+            except Exception as exc:
+                from booksys_core.diagnostics import emit, exception_details
+                emit(service='library', stage='diagnostics', queue='copies', code='degraded', **exception_details(exc))
+            notify('WATCHDOG=1')
+
+        supervise_copies(partial(run, args), heartbeat)
+        return
+    run(args)
+
+
+def run(args: argparse.Namespace, lane: str = '', channel: Connection | None = None) -> None:
     from booksys_core.diagnostics import install_logging, emit, exception_details
     service = 'collector' if args.queue in ('collection', 'discovery') else 'retirement' if args.queue == 'retirement' else 'library'
     install_logging(service)
@@ -100,6 +126,9 @@ def main() -> None:
         # Use finite heartbeat freshness and health retries; a heartbeat proves liveness only.
         while not stop.wait(5):
             try:
+                if channel is not None:
+                    channel.send(time.time())
+                    continue
                 for queue in QUEUES if args.queue == 'serial' else (args.queue,):
                     from library.operational_state import RuntimeObservation
                     RuntimeObservation(runtime.catalog.backend()._database).heartbeat(queue,at=time.time())
@@ -195,12 +224,13 @@ def main() -> None:
             expected_mode = 'serial' if args.queue == 'serial' else 'independent'
             if activation['mode'] != expected_mode:
                 raise LibraryError('Dispatcher mode differs from selected activation')
-            actors = [runtime.actor(queue) for queue in (QUEUES if args.queue == 'serial' else (args.queue,))]
+            queues = QUEUES if args.queue == 'serial' else (args.queue,)
+            actors = [] if lane == 'reading' else [runtime.actor(queue) for queue in queues]
             notify('READY=1')
             next_check: dict[str, float] = {}
             from library.reading_continuous import POLL_SECONDS, RETIRE_SECONDS, STEP_SECONDS, ReadingContinuous, service as reading_service
             reading: ReadingContinuous | None = None
-            reading_enabled = args.queue == 'copies' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
+            reading_enabled = args.queue == 'copies' and lane != 'private' and bool(os.environ.get('BOOKSYS_READING_ROOT'))
             reading_pass_seconds = 120
             if reading_enabled:
                 try:
@@ -222,7 +252,9 @@ def main() -> None:
                     return False
                 outcome = ''
                 try:
-                    with deadline(RETIRE_SECONDS):
+                    with copy_boundary(args.root/'state', 'reading-retire' if lane else ''), deadline(RETIRE_SECONDS):
+                        if stop.is_set():
+                            return False
                         outcome = reading.retire_step(discover=discover, claim=claim)
                 except (LibraryError, OSError) as exc:
                     emit(service=service, stage='diagnostics', queue='copies', code='waiting',
@@ -258,10 +290,12 @@ def main() -> None:
                     # A reading pass can hold the loop for reading_pass_seconds. Give the copies stage the same
                     # budget: with one step per pass, one waiting item (oldest ready_at, 30 s backoff) took every
                     # claim and starved the copies queue (2026-12-05, 798 ready, 0 done for 3 h).
-                    actor_until = time.monotonic() + (reading_pass_seconds if reading_enabled else 0)
+                    actor_until = time.monotonic() + (reading_pass_seconds if reading_enabled or lane == 'private' else 0)
                     while True:
-                        stamp = datetime.now(timezone.utc)
-                        with deadline(TIMEOUTS[actor.queue]):
+                        with copy_boundary(args.root/'state', actor.queue if lane else ''), deadline(TIMEOUTS[actor.queue]):
+                            if stop.is_set():
+                                break
+                            stamp = datetime.now(timezone.utc)
                             if actor.queue == 'collection':
                                 from booksys_core.scheduler import ScheduledCalls
                                 try:

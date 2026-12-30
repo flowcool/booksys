@@ -13,6 +13,8 @@ file through the shared external reader before metadata or copy work starts.
 Keep unrelated downloader files outside this pipeline.
 Publish independent CBZ copies with supported ComicInfo.xml metadata.
 Keep source and output hashes, file origins and transformation journals.
+Keep the source `Genre` when the work supplies no genre, subject to the
+[metadata rules](0003-work-identification-and-metadata.md#metadata-and-provenance).
 
 Validate source integrity and converted page content independently.
 
@@ -52,6 +54,10 @@ for numbered books and keep standalone books under `adult/_oneshots/`.
 Publish each qualified adult chapter under `adult/<series>/`, using its real
 chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
+Read the publication journal under the publication lock before each write sequence.
+Reuse a validated snapshot only when the digest of the bytes on disk matches it.
+Keep the pending receipt before linking the file. Cache the final receipt only after sync.
+
 Publish the reading copy once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
 reader-facing file after publication. Keep the private Booksys admission
@@ -67,10 +73,17 @@ Finish the current step, then give copy admission and retirement a turn.
 
 ## Retained reading relocation maps
 
-Keep the original publication receipts and both historical relocation journals.
+Keep the publication reservations and both historical relocation journals.
 A completed map reserves effective paths and issue aliases. Apply the regular
-map before the adult map. Keep reader edits and the original retirement proof.
-Block publication while a journal records an unfinished move or rollback.
+map before the adult map. Its hashes describe the relocation at that time.
+Keep reader edits and the original retirement proof. Block publication while
+a journal records an unfinished move or rollback.
+
+The SHA-256 in `reading.yaml` records the current bytes installed by Booksys.
+If Booksys changes a published CBZ, it must verify the new SHA-256 and commit it
+under the reading publication lock, with recovery after an interruption.
+The current publisher only writes new reading files. A separate exact-list
+repair corrects the hashes from the historical adult rating move.
 
 ## Automatic private CBZ retirement
 

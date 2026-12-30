@@ -313,8 +313,7 @@ class ReadingContinuous:
         if admission.get('operation') != task.input_revision or admission.get('status') != 'classified':
             return StepResult('done', diagnostic={'detail': 'Admission was superseded'})
         result = self.retirement.run(task.entity, task.input_revision, admission['manifest']['book.cbz'],
-                                     action='retire-and-reclaim', published_sha=reading['sha256'],
-                                     sources=self.sources)
+                                     action='retire-and-reclaim', sources=self.sources)
         if result['status'] not in ('reclaimed', 'restored'):
             raise LibraryError('Unexpected reading retirement result')
         if source_retirement.METHOD in task.method:
@@ -653,7 +652,7 @@ class ReadingContinuous:
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
-                    status = self.publisher.publish(selected, None, eligible=lambda: not duplicate(
+                    status = self.publisher.publish(selected, None, cache=self.journal_cache, eligible=lambda: not duplicate(
                         self.store.get('assets', task.entity, media=False, cold=False) or {}))
                     if status != 'already_published':
                         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})

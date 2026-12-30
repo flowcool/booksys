@@ -34,7 +34,7 @@ def yaml_bytes(value: Any) -> bytes:
                      allow_unicode=True, sort_keys=True).encode('utf-8')
 
 
-def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False, max_bytes: int | None = None) -> None:
+def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False, max_bytes: int | None = None) -> bytes | None:
     data = yaml_bytes(value) if max_bytes is not None else None
     if data is not None and max_bytes is not None and len(data) > max_bytes:
         raise LibraryError('YAML exceeds its journal size limit')
@@ -64,6 +64,7 @@ def atomic_yaml(path: Path, value: Any, *, exclusive: bool = False, max_bytes: i
         else:
             os.replace(temporary, path)
         sync_dir(path.parent)
+        return data
     finally:
         if temporary.exists():
             temporary.unlink()

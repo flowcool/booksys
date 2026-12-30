@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import os
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from dataclasses import replace
 from booksys_core.diagnostics import WORK_STAGES, context, emit, exception_details, opaque, diagnostic_text, work_diagnostic
 from library.locking import commit_guard, effect_guard, mutation_guard
 from library.postgres import CommitUnknown, StorageUnavailable, database_failure
-from library.primitives import LibraryError
+from library.primitives import LibraryError, lock
 from booksys_core.network_admission import before_native_write
 from booksys_core.scheduler import Deferred
 from booksys_core.values import seconds
@@ -291,6 +292,16 @@ class WorkActor:
                 before_native_write.reset(tokens[2])
                 commit_guard.reset(tokens[1])
                 effect_guard.reset(tokens[0])
+        @contextmanager
+        def guarded() -> Any:
+            # Claims are unique within a stage. Reading and admission can claim the
+            # same asset across stages. Bound the number of lock files to 256.
+            bucket = hashlib.sha256(item.item.encode()).hexdigest()[:2]
+            with lock(self.store.directory / 'copy-assets' / (bucket + '.lock')), acting():
+                yield
+
+        if item.stage in ('copies', 'reading') and os.environ.get('BOOKSYS_COPIES_SPLIT') == '1':
+            return guarded()
         return acting()
 
     def _commit(self, item: Item, step: StepResult, outcome: str, now: datetime) -> None:

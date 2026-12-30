@@ -246,6 +246,80 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertNotIn('source_retirement', self.record(asset))
         self.assertEqual(self.availability(asset), ['validated'])
 
+    def test_repair_releases_changed_publication_and_duplicate_holds(self):
+        from library.reading_hash_repair import repair_assets
+        from library.reader_inputs import sha256
+        from reading_relocation_fixture import tag_move
+
+        asset, duplicate, private = self.duplicate_with_private_copy()
+        records = self.reading.records()
+        issue, = records
+        target = records[issue]['target']
+        original = 'bd/' + target.partition('/')[2]
+        public = self.reading.root / original
+        public.parent.mkdir(parents=True, mode=0o755)
+        public.parent.parent.chmod(0o755)
+        (self.reading.root / target).rename(public)
+        self.reading.save({issue: {**records[issue], 'target': original}})
+        self.assertEqual(self.service(sources=False).retire_step(), 'done')
+        old_receipt = self.retirement_receipt(asset)
+        tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
+        worker = self.service()
+        self.assertEqual(worker.retire_step(), 'blocked')
+        self.assertEqual(worker.retire_step(), 'blocked')
+        for key in (asset, duplicate):
+            self.assertEqual(self.queue(key)[:2], ('blocked', 'reading_changed'))
+        untouched = self.assets[2]
+        self.work.add('reading-retire', untouched, input_rev='other', method=RETIRE_METHOD, blocked='reading_changed')
+        preview, = repair_assets(self.reading, [asset], apply=False)
+        self.assertEqual(preview['status'], 'would_repair')
+        for key in (asset, duplicate):
+            self.assertEqual(self.queue(key)[:2], ('blocked', 'reading_changed'))
+
+        # A stopped process can leave the journal committed before releasing work.
+        with patch.object(WorkItems, 'release', side_effect=RuntimeError('stop')):
+            with self.assertRaisesRegex(RuntimeError, 'stop'):
+                list(repair_assets(self.reading, [asset], apply=True))
+        self.assertEqual(self.reading.records()[issue]['sha256'], sha256(self.reading.root / target))
+        result, = repair_assets(self.reading, [asset], apply=True)
+        self.assertEqual(result['status'], 'already_repaired')
+        self.assertEqual(set(result['released']), {asset, duplicate})
+        self.assertEqual(self.queue(untouched)[:2], ('blocked', 'reading_changed'))
+        for key in (asset, duplicate):
+            self.assertEqual(self.queue(key)[:2], ('ready', ''))
+        self.assertEqual(worker.retire_step(), 'done')
+        self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(self.files[0].exists() or self.files[1].exists() or private.exists())
+        self.assertEqual(self.retirement_receipt(asset), old_receipt)
+
+    def test_retirement_reads_the_repaired_hash_under_the_lock(self):
+        from library.reading_hash_repair import repair_hash
+        from reading_relocation_fixture import tag_move
+
+        asset = self.publish()
+        records = self.reading.records()
+        issue, = records
+        target = records[issue]['target']
+        original = 'bd/' + target.partition('/')[2]
+        public = self.reading.root / original
+        public.parent.mkdir(parents=True, mode=0o755)
+        public.parent.parent.chmod(0o755)
+        (self.reading.root / target).rename(public)
+        self.reading.save({issue: {**records[issue], 'target': original}})
+        tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
+        worker = self.service()
+        run = worker.retirement.run
+
+        def repair_then_retire(*args, **kwargs):
+            self.assertEqual(repair_hash(self.reading, asset, apply=True)['status'], 'repaired')
+            return run(*args, **kwargs)
+
+        with patch.object(worker.retirement, 'run', side_effect=repair_then_retire):
+            self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(self.files[0].exists() or self.private(asset).exists())
+        self.assertEqual(self.retirement_receipt(asset)['reading']['sha256'],
+                         self.reading.records()[issue]['sha256'])
+
     def test_refuses_unproven_ownership_and_changed_files(self):
         asset = self.publish()
         self.assertEqual(self.refusal(asset), 'private_copy_present')
@@ -532,6 +606,66 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertEqual({item['path'] for item in record['source_retirement']['private']},
                          {str(path.relative_to(self.library)) for path in copies})
         AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).reconcile()
+
+    def test_a_series_rule_excludes_files_and_the_source_step_deletes_them(self):
+        from library.intake import receive_external
+        from library.stage_model import Task
+        from tests.test_series_blocks import configure
+
+        published = self.publish(0)
+        before = self.public(published).read_bytes()
+        held, classified = self.assets[1:]
+        copies = {held: [self.library / self.admit(held)['target'] / 'book.cbz']}
+        self.admit(classified)
+        self.approve(row(classified, chapter='3'))
+        admission = self.admit(classified)
+        copies[classified] = [self.library / admission['target'] / 'book.cbz',
+                              self.library / '.recovery' / admission['id'] / 'book.cbz']
+        self.assertTrue(all(path.exists() for paths in copies.values() for path in paths))
+        configure(self, self.base, 'schema: 1\nrules:\n  - id: rule-1\n    sources: [BD_X18]\n    names: [File]\n')
+        now = datetime.now(timezone.utc)
+
+        def commit(prepared):
+            self.catalog.backend().commit(prepared.change, expected_revision=prepared.revision,
+                                          conflict=prepared.conflict)
+        # A new file is excluded at intake.
+        source = self.archive / 'BD_X18' / '4_file.cbz'
+        source.write_bytes(self.files[0].read_bytes())
+        with zipfile.ZipFile(source, 'a') as book:
+            book.comment = b'4'
+        source.chmod(0o644)
+        arrived = hashlib.sha256(source.read_bytes()).hexdigest()
+        oid, origin = receipt_origin({
+            'peer': SCOPES['BD_X18'][0], 'topic': None, 'message': 4, 'path': 'BD_X18/4_file.cbz',
+            'original_name': 'file.cbz', 'size': source.stat().st_size, 'sha256': arrived,
+            'completion_proof': 'native', 'completion_ref': 'receipts/4.json'}, 'BD_X18')
+        self.save(lambda state: state['origins'].update({oid: origin}))
+        commit(receive_external(self.catalog, oid, at=now, successors=[]))
+        # A held file is excluded by its metadata task, and a classified file before its first publication.
+        current = self.catalog.working_set('identify', {'assets': [held]}, media=False)
+        task, = BusinessStages.obligations(current, held, now=now)
+        business = BusinessStages(self.catalog, self.reception, self.library, MagicMock())
+        commit(business.execute(Task(task.key, 'metadata', held, task.input_revision, task.method, None,
+                                     now.isoformat()), now=now).prepared)
+        self.assertEqual(self.service(sources=False).step(), 'done')
+        blocked = {arrived: source, held: self.files[1], classified: self.files[2]}
+        for asset, path in blocked.items():
+            self.assertEqual(self.record(asset)['operator_block']['rule'], 'rule-1')
+            self.assertTrue(path.exists())
+
+        worker = self.service()
+        self.assertEqual([worker.retire_step() for _ in range(5)], ['done'] * 4 + ['idle'])
+        for asset, path in blocked.items():
+            with self.subTest(asset=list(blocked).index(asset)):
+                self.assertFalse(any(item.exists() for item in (path, *copies.get(asset, []))))
+                self.assertEqual(self.availability(asset), ['retired'])
+                receipt = self.record(asset)['source_retirement']
+                self.assertEqual([item['reason'] for item in receipt['sources']], ['operator_block'])
+                self.assertEqual({item['path'] for item in receipt.get('private', [])},
+                                 {str(item.relative_to(self.library)) for item in copies.get(asset, [])})
+        # The rule does not change the published file.
+        self.assertNotIn('operator_block', self.record(published))
+        self.assertEqual(self.public(published).read_bytes(), before)
 
     def test_a_blocked_asset_with_a_reading_receipt_keeps_every_file(self):
         asset = self.assets[0]

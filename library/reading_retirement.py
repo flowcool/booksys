@@ -177,8 +177,11 @@ class ReadingRetirement:
     def run(self, asset: str, operation: str, sha: str, *, action: str = 'preview',
             published_sha: str | None = None, sources: SourceRetirement | None = None) -> dict[str, Any]:
         """With sources, a verified published copy replaces the rebuild of a private CBZ whose source goes next."""
-        published_sha = sha if published_sha is None else published_sha
-        if not all(re.fullmatch('[0-9a-f]{64}', value) for value in (asset, sha, published_sha)):
+        # Automatic retirement reads the current handoff under the same lock as the repair.
+        if published_sha is None and action != 'retire-and-reclaim':
+            published_sha = sha
+        if not all(re.fullmatch('[0-9a-f]{64}', value) for value in (asset, sha)) or (
+                published_sha is not None and not re.fullmatch('[0-9a-f]{64}', published_sha)):
             raise LibraryError('Retirement requires exact asset and artifact hashes')
         if action in ('preview', 'reclaim-preview'):
             return self._run(asset, operation, sha, published_sha, action)
@@ -188,15 +191,18 @@ class ReadingRetirement:
             return self._run(asset, operation, sha, published_sha, action,
                              sources if action == 'retire-and-reclaim' else None)
 
-    def _run(self, asset: str, operation: str, sha: str, published_sha: str, action: str,
+    def _run(self, asset: str, operation: str, sha: str, published_sha: str | None, action: str,
              sources: SourceRetirement | None = None) -> dict[str, Any]:
         directory = retirement_path(self.root, operation)
         self.reading.guard()
         reservations = self.reading.records(cache=self.cache)
         matches = [(issue, row) for issue, row in reservations.items() if row['asset'] == asset]
-        if len(matches) != 1 or matches[0][1]['pending'] or matches[0][1]['sha256'] != published_sha:
+        if len(matches) != 1 or matches[0][1]['pending']:
             raise LibraryError('Exact completed reading handoff is missing')
         issue, reading = matches[0]
+        if published_sha is not None and reading['sha256'] != published_sha:
+            raise LibraryError('Exact completed reading handoff is missing')
+        published_sha = reading['sha256']
         state = self.store.result_set('admit', {'assets': [asset]})
         admission = state['assets'].get(asset, {}).get('admission', {})
         if (admission.get('operation') != operation or admission.get('status') != 'classified'
@@ -207,8 +213,18 @@ class ReadingRetirement:
             raise LibraryError('Admission recovery is pending for this asset')
         path = admission_path(self.root, admission['target'])
         receipt = receipt_for(self.root, admission)
-        if receipt is not None and receipt.get('reading') != reading:
-            raise LibraryError('Retirement receipt differs from the reading handoff')
+        if receipt is not None and receipt['reading'] != reading:
+            # The sealed receipt describes the earlier handoff. A completed adult
+            # rating move can change its digest without changing that handoff.
+            historical = receipt['reading']
+            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache)
+            relocated = relocation.state()
+            if (historical != {**reading, 'sha256': historical['sha256']}
+                    or relocated is None or relocated['phase'] != 'complete'
+                    or not any(move.issue == issue and move.tag_adult
+                               and move.receipt_sha256 == historical['sha256']
+                               for move in relocation.verify_plan(relocated['plan'], reservations))):
+                raise LibraryError('Retirement receipt differs from the reading handoff')
         current, retained = path / 'book.cbz', directory / 'book.cbz'
         public = (self._public_copy(issue, reservations)
                   if action == 'retire-and-reclaim' and receipt is None and sha == published_sha else None)
