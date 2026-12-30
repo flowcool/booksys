@@ -359,13 +359,33 @@ eligible task. It does not replay sources outside the list.
 Check that each selected intake task completed with the replay method. Check
 the recovered child and copy records before you remove the setting.
 
-## Operator-approved adult names and duplicates
+## Operator-approved names and duplicates
 
 See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
 and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
 `chapitre`, `titre` and `asset`. Extra columns are ignored. Only `decision`
 `OUI` and `DOUBLON` rows apply. `nom_final` is the reading path, such as
 `adult/Series/Series c007.cbz`. A one-shot has a title and no series.
+
+The optional column `famille` gives the kind of each row. `BD`, `Manga`,
+`Comics` and `Periodical` give a standard name. An empty value or `BD_X18`
+gives an adult name. Any other value in an `OUI` or `DOUBLON` row refuses the
+list. A list with this column can omit `chapitre`.
+
+In a standard row, `tome` holds the number of any form, and `nom_final` says
+which form it is: `v01`, `#003`, `v02 #001`, `c010`, `Intégrale 01`,
+`Hors-série 04`. A range such as `#117-118` and the suffixes `bis` or `b` are
+accepted. An integral or a special issue can have no number.
+
+An adult row needs an adult source (`not_adult_source`). A standard row needs
+that no origin of the file is adult (`not_standard_source`). A standard row
+for a file with a retained adult classification gets `adult_classification`.
+Source retirement never deletes the files of a standard row, also when its
+channel becomes adult later. A standard row whose work another standard family
+published gets `work_already_published`. The reading worker
+does not publish a file whose only origins are external files without a
+Telegram receipt. With `BOOKSYS_ADULT_ONLY=1`, approved standard files stay in
+the queues and are not published until the mode is off.
 
 The command previews by default. It refuses the whole list on a repeated asset
 or final path, or on a `nom_final` that differs from the other fields. It needs
@@ -375,8 +395,8 @@ so a later run continues with the remaining rows. A repeated run changes
 nothing. A preview and an apply report the same outcomes, unless the catalogue
 or the journal changes between them.
 
-When another family already owns the series folder, the approval adopts that
-family. The adult marking, the adult source check and the content screen do
+When another family already owns the series folder, an adult approval adopts
+that family. A standard row keeps its family. The adult marking, the adult source check and the content screen do
 not change. Four outcomes write nothing:
 
 - `series_conflict`: several families, another series or a year-qualified run

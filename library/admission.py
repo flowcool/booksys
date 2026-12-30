@@ -193,10 +193,9 @@ def publication_comicinfo(asset: dict[str, Any], desired: dict[str, Any], key: s
     notes = 'Booksys; source_asset_sha256=' + key + '; admission=' + desired['status']
     old_notes = asset.get('embedded', {}).get('Notes', '')
     if operator_names.approved(asset):
-        # The approval owns these claims. A chapter number is not a ComicInfo number.
-        chapter = asset['work_result'].get('operator_name', {}).get('chapter')
-        fields = {**fields, 'series': fields.get('series'), 'title': fields.get('title'),
-                  'number': None if chapter else fields.get('number')}
+        # The approval owns these claims. A marked number is not a ComicInfo number.
+        number = operator_names.comic_number(asset['work_result'].get('operator_name', {}), fields.get('number'))
+        fields = {**fields, 'series': fields.get('series'), 'title': fields.get('title'), 'number': number}
     return work_comicinfo(asset, {**fields, 'notes': str(old_notes) + '\n' + notes}, gtin=desired.get('gtin'))
 
 

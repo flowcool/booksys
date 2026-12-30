@@ -100,6 +100,180 @@ class ApprovalListTests(unittest.TestCase):
         self.assertEqual((total, [item['asset'] for item in rows]), (2, [key(1)]))
 
 
+STANDARD_COLUMNS = 'decision;nom_final;auteur;serie;tome;titre;asset;double_de;famille'
+
+
+def standard(asset: str, final: str, *, family: str = 'BD', series: str = 'Plain Saga', volume: str = '',
+             title: str = '', decision: str = 'OUI', kept: str = '') -> str:
+    return ';'.join((decision, final, '', series, volume, title, asset, kept, family))
+
+
+def standard_list(folder: Path, *rows: str) -> Path:
+    path = folder / 'standard.csv'
+    path.write_text('\n'.join((STANDARD_COLUMNS, *rows)) + '\n', encoding='utf-8')
+    return path
+
+
+class StandardListTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def read(self, *rows):
+        from library.operator_names import read_list
+
+        return read_list(standard_list(self.folder, *rows))[2]
+
+    def test_the_final_name_gives_the_number_form(self):
+        forms = (
+            ('BD', 'bd/Plain Saga/Plain Saga v01.cbz', '1', '', 'volume', '1'),
+            ('BD', 'bd/Plain Saga/Plain Saga v01bis.cbz', '1bis', '', 'volume', '1bis'),
+            ('BD', 'bd/Plain Saga/Plain Saga v01-02.cbz', '1–2', '', 'volume', '1-2'),
+            ('BD', 'bd/Plain Saga/Plain Saga c010 - Start.cbz', '10', 'Start', 'chapter', 'c10'),
+            ('BD', 'bd/Plain Saga/Plain Saga Intégrale 01.cbz', '1', '', 'integral', 'i1'),
+            ('BD', 'bd/Plain Saga/Plain Saga Intégrale.cbz', '', '', 'integral', 'i'),
+            ('BD', 'bd/Plain Saga/Plain Saga Hors-série - Extra.cbz', '', 'Extra', 'special', 'h extra'),
+            ('Comics', 'comics/Plain Saga/Plain Saga Hors-série 04.cbz', '4', '', 'special', 'h4'),
+            ('Comics', 'comics/Plain Saga/Plain Saga #117-118.cbz', '117–118', '', 'issue', '117-118'),
+            ('Comics', 'comics/Plain Saga/Plain Saga #142b.cbz', '142b', '', 'issue', '142b'),
+            ('Comics', 'comics/Plain Saga/Plain Saga v02 #001.cbz', '1', '', 'issue', 'v2#1'),
+            ('Periodical', 'periodicals/Plain Saga/Plain Saga #4318.cbz', '4318', '', 'issue', '4318'),
+            ('Periodical', 'periodicals/Plain Saga/Plain Saga Hors-série 10.cbz', '10', '', 'special', 'h10'),
+        )
+        from library.operator_names import name_of, work_fields
+
+        for index, (family, final, volume, title, kind, number) in enumerate(forms, 1):
+            with self.subTest(final):
+                proof = self.read(standard(key(index), final, family=family, volume=volume,
+                                           title=title))[0]['proof']
+                self.assertEqual((proof['kind'], work_fields(proof)['number'], name_of(proof).target()),
+                                 (kind, number, final))
+                self.assertFalse(name_of(proof).is_adult)
+        proof = self.read(standard(key(1), 'manga/_oneshots/Alone.cbz', family='Manga', series='',
+                                   title='Alone'))[0]['proof']
+        self.assertEqual((proof['kind'], proof['standard']), ('one-shot', True))
+
+    def test_refuses_a_name_that_no_form_gives(self):
+        for name, line in {
+            'other root': standard(key(1), 'adult/Plain Saga/Plain Saga v01.cbz', volume='1'),
+            'other number': standard(key(1), 'bd/Plain Saga/Plain Saga Hors-série 01.cbz', volume='1bis'),
+            'unknown family': standard(key(1), 'bd/Plain Saga/Plain Saga v01.cbz', family='Novel', volume='1'),
+        }.items():
+            with self.subTest(name), self.assertRaises(LibraryError):
+                self.read(line)
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class StandardPublicationTests(unittest.TestCase):
+    def test_standard_names_are_published_and_their_sources_stay(self):
+        from library.admission import AdmissionPublisher
+        from library.operator_names import approve_names
+        from library.reading import ReadingPublisher
+        from library.reading_continuous import ReadingContinuous
+        from library.source_retirement import SourceHeld, SourceRetirement
+        from test_library_readers import image_bytes
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        archive, reception, library, reading = (base / name for name in ('archive', 'reception', 'library', 'reading'))
+        for folder in (archive / 'BD_FrBe', reception, reading, base / 'work'):
+            folder.mkdir(parents=True, mode=0o755)
+        state, assets, files = empty(), [], []
+        manifest = [{'name': '001.png', 'size': len(image_bytes()),
+                     'sha256': hashlib.sha256(image_bytes()).hexdigest()}]
+        for index in (1, 2, 3):
+            path = archive / 'BD_FrBe' / f'{index}_file.cbz'
+            with zipfile.ZipFile(path, 'w') as book:
+                book.comment = str(index).encode()
+                book.writestr('001.png', image_bytes())
+            files.append(path)
+            assets.append(add(state, index, scope='BD_FrBe', digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+                              size=path.stat().st_size, page_manifest=manifest, assertions=[]))
+        adult = add(state, 4)
+        claimed_adult = add(state, 5, scope='BD_FrBe', work_result={
+            'status': 'review', 'work': {}, 'field_conflicts': {'adult': []}})
+        catalog = create_catalog(self, base / 'state', state)
+        publisher = ReadingPublisher(reading, catalog.directory, check_mount=lambda: None)
+        first = standard(assets[0], 'periodicals/Plain Weekly/Plain Weekly #012.cbz', family='Periodical',
+                         series='Plain Weekly', volume='12')
+        second = standard(assets[1], 'comics/Plain Saga/Plain Saga v02 #001.cbz', family='Comics', volume='1')
+        rows = (first, second,
+                standard(adult, 'bd/Plain Saga/Plain Saga v04.cbz', volume='4'),
+                standard(claimed_adult, 'bd/Plain Saga/Plain Saga v05.cbz', volume='5'))
+        with patch('library.reading.configured', return_value=publisher):
+            report = approve_names(catalog, standard_list(base, *rows), 'review', apply_changes=True)
+            self.assertEqual(report['assets'], {'approved': assets[:2], 'not_standard_source': [adult],
+                                                'adult_classification': [claimed_adult]})
+            # An adult row still needs an adult source.
+            report = approve_names(catalog, approval(base, row(assets[2], volume='1')), 'review',
+                                   apply_changes=True)
+            self.assertEqual(report['assets'], {'not_adult_source': [assets[2]]})
+        cutoff = datetime.now(timezone.utc)
+        with patch('library.origins.ARCHIVE_ROOT', archive), patch('library.decode.WORK_ROOT', str(base / 'work')):
+            for asset in assets[:2]:
+                AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset)
+            service = ReadingContinuous(catalog, library, publisher, cutoff)
+            self.addCleanup(service.close)
+            # The adult-only mode leaves standard files in the queue.
+            with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1'}):
+                self.assertEqual(service.step(), 'idle')
+            self.assertEqual([service.step(), service.step()], ['done', 'done'])
+            self.assertEqual(sorted(item['target'] for item in publisher.records().values()),
+                             ['comics/Plain Saga/Plain Saga v02 #001.cbz',
+                              'periodicals/Plain Weekly/Plain Weekly #012.cbz'])
+            with zipfile.ZipFile(reading / 'comics/Plain Saga/Plain Saga v02 #001.cbz') as book:
+                info = ElementTree.fromstring(book.read('ComicInfo.xml'))
+            self.assertEqual((info.findtext('Series'), info.findtext('Number'), info.findtext('AgeRating')),
+                             ('Plain Saga', '1', None))
+            with patch('library.reading.configured', return_value=publisher):
+                report = approve_names(catalog, standard_list(
+                    base, standard(assets[2], '', decision='DOUBLON', kept=assets[0])), 'review',
+                    apply_changes=True)
+            self.assertEqual(report['assets'], {'excluded': [assets[2]]})
+            # The channel becomes adult later. The approved file and the duplicate keep their sources.
+            with (patch('library.source_retirement.configured', return_value=publisher),
+                  patch('library.source_retirement.ADULT_SCOPES', (*ADULT_SCOPES, 'BD_FrBe'))):
+                retirement = SourceRetirement(catalog, library, publisher)
+                for asset in assets:
+                    with self.assertRaises(SourceHeld) as held:
+                        retirement.retire(asset)
+                    self.assertEqual(held.exception.hold, 'standard_file')
+        self.assertTrue(all(path.exists() for path in files))
+
+
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class StandardRefusalTests(unittest.TestCase):
+    def test_retained_adult_family_and_a_publication_in_another_family(self):
+        from library.operator_names import approve_names
+        from library.reading import series_key
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        publisher = reading_publisher(self, base)
+        state = empty()
+        review = add(state, 1, scope='BD_FrBe', work_result={'status': 'review', 'work': {'family': 'BD_X18'}})
+        override = add(state, 2, scope='BD_FrBe', overrides={'family': 'BD_X18'})
+        other = add(state, 3, scope='BD_FrBe')
+        catalog = create_catalog(self, base / 'state', state)
+        target = 'bd/Plain Saga/Plain Saga v01.cbz'
+        (publisher.root / target).parent.mkdir(parents=True)
+        (publisher.root / target).write_bytes(b'copy')
+        publisher.private.mkdir(mode=0o700)
+        publisher.save({series_key('BD', 'Plain Saga') + ':' + digest('1'): {
+            'asset': key(9), 'sha256': key(9), 'target': target, 'previous': '', 'pending': False}})
+        report = approve_names(catalog, standard_list(
+            base, standard(review, 'bd/First/First v01.cbz', series='First', volume='1'),
+            standard(override, 'bd/Second/Second v01.cbz', series='Second', volume='1'),
+            standard(other, 'manga/Plain Saga/Plain Saga v01.cbz', family='Manga', volume='1')),
+            'review', apply_changes=True)
+        self.assertEqual(report['assets'], {'adult_classification': [review, override],
+                                            'work_already_published': [other]})
+        self.assertEqual(report['existing_paths'], {other: target})
+
+
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
 class ApprovalTests(unittest.TestCase):
     def setUp(self):

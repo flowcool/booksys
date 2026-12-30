@@ -17,7 +17,7 @@ FAMILY_ROOTS = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics', 'Periodical': 
                 'BD_X18': ADULT_ROOT}
 ONE_SHOTS = '_oneshots'
 _RESERVED_NAMES = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?', re.I)
-_NUMBER = re.compile(r'([0-9]{1,6})(\.[0-9]{1,4}|[a-z]?)', re.I)
+_NUMBER = re.compile(r'([0-9]{1,6})(\.[0-9]{1,4}|bis|[a-z]?)', re.I)
 _MONTH = re.compile(r'[1-9][0-9]{3}-(?:0[1-9]|1[0-2])')
 
 
@@ -37,10 +37,14 @@ def path_key(path: str) -> str:
 
 
 def number(value: str, width: int) -> str:
-    match = _NUMBER.fullmatch(value.replace(',', '.'))
-    if match is None:
-        raise LibraryError('Reading number is missing or ambiguous')
-    return match[1].zfill(width) + match[2].lower()
+    """Pad one number, or the two ends of a range of numbers in one file."""
+    parts = []
+    for part in re.split('[-–]', value.replace(',', '.'), maxsplit=1):
+        match = _NUMBER.fullmatch(part)
+        if match is None:
+            raise LibraryError('Reading number is missing or ambiguous')
+        parts.append(match[1].zfill(width) + match[2].lower())
+    return '-'.join(parts)
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,11 @@ class ReadingName:
             if not series.endswith(marker):
                 series += marker
         tokens: list[str] = []
-        if self.family == 'Periodical':
+        if self.kind == 'special':
+            if self.volume or self.chapter or self.month:
+                raise LibraryError('Special issue has conflicting reading identifiers')
+            tokens.append('Hors-série' + (' ' + number(self.issue, 2) if self.issue else ''))
+        elif self.family == 'Periodical':
             if self.kind != 'periodical' or self.volume or self.chapter or self.year:
                 raise LibraryError('Periodical has conflicting reading identifiers')
             if self.issue:

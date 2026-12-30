@@ -187,6 +187,8 @@ class Candidate:
         if self.integral:
             return self.series_key + ':' + digest(['integral'])
         identifiers = [value for value in (name.volume, name.issue, name.chapter) if value]
+        if not identifiers and name.kind in ('integral', 'special'):
+            return self.series_key + ':' + digest(self.issue)
         if len(identifiers) == 1 and not name.chapter:
             return self.series_key + ':' + digest(self.issue)
         if name.kind == 'periodical' and self.issue:
@@ -260,7 +262,8 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     review = selection.get('review')
     if require_selection and review and not (allow_scan_review and review == 'pages_differ'):
         raise ReadingSelectionPending(UNRESOLVED_ALTERNATE_COPY)
-    status = 'periodical' if book.family == 'Periodical' else 'classified'
+    # An approved name is an identified work, also for a periodical.
+    status = 'periodical' if book.family == 'Periodical' and not operator_names.approved(asset) else 'classified'
     if admission.get('status') != status or selection.get('duplicate_of'):
         raise WorkHeld('Reading publication requires a classified issue without a conflict', reason='identity_unknown')
     if projection({'assets': {asset_id: asset}}, asset_id)['signature'] != admission.get('signature'):
@@ -311,9 +314,12 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     if status == 'identified':
         fields = {**fields, **asset.get('overrides', {})}
     if work.get('reason_code') == operator_names.REASON:
-        name = operator_names.reading_name(
-            work, fields, catalog.backend().get_many('origins', asset.get('origins') or [], media=False))
-        # The approved name is adult whatever its family.
+        origins = catalog.backend().get_many('origins', asset.get('origins') or [], media=False)
+        if (work.get('operator_name') or {}).get('standard'):
+            # An adult package also makes its members adult.
+            parents = [origin['parent_origin'] for origin in origins.values() if origin.get('parent_origin')]
+            origins.update(catalog.backend().get_many('origins', parents, media=False))
+        name = operator_names.reading_name(work, fields, origins)
         return Candidate(asset_id, '', Path(), name.family, name.series, fields.get('number') or '',
                          name.title, name=name, exact=True)
     proof = (qualified_names() if proofs is None else proofs).get(asset_id, {})
