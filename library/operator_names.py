@@ -465,9 +465,13 @@ def _clear(catalog: Catalog, key: str, label: str, reason: str, *, apply_changes
         return 'source_retired'
     previous = {name: asset.pop(name) for name in ('disposition', 'disposition_reason', 'operator_block')
                 if name in asset}
-    if content_screen.blocked(state, key):
+    if content_screen.publication_blocked(state, key):
         return 'content_screen'  # The text screen or a series rule still names this file.
-    asset[content_screen.CLEARANCE] = {'label': label, 'reason': reason, 'at': now(), 'previous': previous}
+    stamp = now()
+    asset[content_screen.CLEARANCE] = {'label': label, 'reason': reason, 'at': stamp, 'previous': previous}
+    # A new evaluation gives a new search. A task settled before the block cannot hide it.
+    asset['stage_metadata'] = {**(asset.get('stage_metadata') or {}),
+                               'evaluation': 'content-clearance:' + stamp, 'next_at': stamp}
     return _save(catalog, state, 'cleared', apply_changes=apply_changes)
 
 

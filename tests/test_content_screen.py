@@ -107,7 +107,16 @@ class ContentScreenTests(unittest.TestCase):
             self.assertEqual(catalog.backend().get("assets", key, media=False), edited)
             with self.assertRaisesRegex(LibraryError, "label and a reason"):
                 clear(" ")
+            def revisions():
+                current = catalog.working_set("identify", {"assets": [key]}, media=False)
+                current["assets"][key].update(disposition="pending", disposition_reason="")
+                return [item.input_revision for item in BusinessStages.obligations(current, key, now=stamp)
+                        if item.stage == "metadata"]
+
+            settled = revisions()
             self.assertEqual(clear(), {"cleared": 1})
+            self.assertTrue(revisions())
+            self.assertNotEqual(revisions(), settled)
             record = catalog.backend().get("assets", key, media=False)
             self.assertNotIn("disposition_reason", record)
             self.assertEqual(record["content_clearance"]["previous"]["disposition_reason"], "minor_sexual_content")
