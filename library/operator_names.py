@@ -504,6 +504,40 @@ def restore_duplicate(catalog: Catalog, key: str, *, apply_changes: bool) -> dic
     return {'applied': apply_changes, 'asset': key, 'outcome': outcome}
 
 
+def clear_content_block(catalog: Catalog, keys: list[str], *, label: str, reason: str,
+                        apply_changes: bool) -> dict[str, Any]:
+    """Remove the content exclusion of exact files that the operator checked. The screen stays active."""
+    if not label.strip() or not reason.strip():
+        raise LibraryError('A clearance requires a label and a reason')
+    outcomes: dict[str, list[str]] = {}
+    for key in dict.fromkeys(keys):
+        outcome = _clear(catalog, key, label.strip(), reason.strip(), apply_changes=apply_changes)
+        outcomes.setdefault(outcome, []).append(key)
+    return {'applied': apply_changes, 'counts': {outcome: len(assets) for outcome, assets in outcomes.items()},
+            'assets': outcomes}
+
+
+def _clear(catalog: Catalog, key: str, label: str, reason: str, *, apply_changes: bool) -> str:
+    if not HASH.fullmatch(key) or catalog.backend().get('assets', key, media=False) is None:
+        return 'unknown_asset'
+    state = catalog.result_set('identify', {'assets': [key]}, media=False)
+    asset = state['assets'][key]
+    if not content_screen.excluded(asset):
+        return 'not_blocked'
+    if source_retired(asset):
+        return 'source_retired'
+    previous = {name: asset.pop(name) for name in ('disposition', 'disposition_reason', 'operator_block')
+                if name in asset}
+    if content_screen.publication_blocked(state, key):
+        return 'content_screen'  # The text screen or a series rule still names this file.
+    stamp = now()
+    asset[content_screen.CLEARANCE] = {'label': label, 'reason': reason, 'at': stamp, 'previous': previous}
+    # A new evaluation gives a new search. A task settled before the block cannot hide it.
+    asset['stage_metadata'] = {**(asset.get('stage_metadata') or {}),
+                               'evaluation': 'content-clearance:' + stamp, 'next_at': stamp}
+    return _save(catalog, state, 'cleared', apply_changes=apply_changes)
+
+
 def reset_identification(catalog: Catalog, keys: list[str], *, apply_changes: bool) -> dict[str, Any]:
     """Give exact files in manual treatment three new searches."""
     outcomes: dict[str, list[str]] = {}

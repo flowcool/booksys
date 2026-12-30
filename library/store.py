@@ -599,7 +599,7 @@ class Store:
         change, conflict = copy.deepcopy(change), copy.deepcopy(conflict)
         obligations, source_progress = copy.deepcopy(obligations), copy.deepcopy(source_progress)
         completions=copy.deepcopy(completions or [])
-        from library.content_screen import excluded
+        from library.content_screen import cleared, excluded
 
         prepared = {}
         for kind, records in change.upserts.items():
@@ -669,7 +669,8 @@ class Store:
                             if revision != expected_revision:
                                 raise LibraryError('Stale catalogue revision')
                         for ident in set(change.upserts.get('assets', {})) | set(change.deletes.get('assets', [])):
-                            if excluded(current['assets'][ident]) and not excluded(change.upserts.get('assets', {}).get(ident, {})):
+                            before, after = current['assets'][ident], change.upserts.get('assets', {}).get(ident, {})
+                            if excluded(before) and not excluded(after) and not cleared(before, after):
                                 raise LibraryError('Protective exclusion is permanent')
                         from library.operational_state import apply_completion
                         for completion in completions:
