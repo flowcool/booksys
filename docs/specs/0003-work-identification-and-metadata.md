@@ -564,23 +564,29 @@ accepted family, series and number for each classified asset. When records
 lack separate volume, chapter, run-year or standalone proof, use only the
 qualified historical fields.
 
-### Operator-approved names (adult sources only)
+### Operator-approved names
 
-This is an operator exception to catalogue proof. It applies only to assets
-with a validated origin in an adult Telegram scope: `BD_X18`,
-`Hentais_Scans_World`, `BD_Adults` or `N_art_BD_AAA`. No other source can use it. The operator
-reviews a list and marks each approved file name.
+This is an operator exception to catalogue proof. The operator reviews a list
+and marks each approved file name. An adult name applies only to assets with a
+validated origin in an adult Telegram scope: `BD_X18`, `Hentais_Scans_World`,
+`BD_Adults` or `N_art_BD_AAA`. A standard name (`BD`, `Manga`, `Comics` or
+`Periodical` in the list) applies only when no origin of the asset is adult. A
+mismatch is refused. A retained adult classification also refuses a standard
+name.
 
 - The work result is `identified` with reason `operator_name` and method
   `operator-name-v1`. It has no candidates and claims no catalogue proof. It
   keeps the digest of the approved list and the operator label.
+- A standard name can also be an issue, a range, an integral or a special
+  issue. Its proof is marked `standard`. Its root is the root of its family.
+  Source retirement deletes none of its files.
 - The name is a volume, a chapter, both, or a titled one-shot. A chapter needs
   no earlier chapter and can have a decimal number and a title. The stored work
   number of a chapter carries a `c` mark, so it never equals a volume number.
   ComicInfo gets no `Number` for a chapter.
 - The content screen keeps priority. Integrity, duplicate and publication
   rules do not change.
-- The work family is `BD_X18`, unless one other comic family already owns the
+- The work family of an adult name is `BD_X18`, unless one other comic family already owns the
   same series folder. The work then adopts that family and stays adult. A
   doubtful owner, a published work or a work listed twice is not recorded.
 - An approved copy can replace a duplicate link to a kept copy that reading

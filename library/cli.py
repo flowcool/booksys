@@ -52,7 +52,7 @@ def parser() -> argparse.ArgumentParser:
     requeue = commands.add_parser('requeue-series', help='Return series results from one method to review')
     requeue.add_argument('--method', required=True)
     requeue.add_argument('--apply', action='store_true', help='Commit the review and let discovery schedule the holding copy')
-    approve = commands.add_parser('approve-names', help='Record operator-approved adult names and duplicates')
+    approve = commands.add_parser('approve-names', help='Record operator-approved names and duplicates')
     approve.add_argument('list', type=Path, help='Reviewed CSV; only OUI and DOUBLON rows apply')
     approve.add_argument('--label', required=True, help='Operator reference for this approval')
     approve.add_argument('--limit', type=int, help='Stop after this many approvals')

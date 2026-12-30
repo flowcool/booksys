@@ -15,7 +15,7 @@ from library.catalog import Catalog
 from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
-from library.operator_names import duplicate
+from library.operator_names import REASON as APPROVED_NAME, duplicate
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError, LibraryLockBusy
@@ -399,7 +399,9 @@ class ReadingContinuous:
                     AND coalesce(CASE WHEN metadata.overrides->'number' IS NOT NULL
                                       THEN metadata.overrides->>'number'
                                       ELSE metadata.result #>> '{work,number}' END, '')='', FALSE) AS unnumbered) one_shot
+                -- An approved name fixes its family. It can be a periodical.
                 CROSS JOIN LATERAL (SELECT coalesce(a.work_result_status=ANY(%(statuses)s)
+                    AND metadata.result->>'reason_code' IS DISTINCT FROM %(approved)s
                     AND json_typeof(metadata.result->'work')='object'
                     AND NOT coalesce((metadata.result->'field_conflicts')::jsonb ?| %(conflicts)s, FALSE)
                     AND NOT coalesce((CASE WHEN a.work_result_status='identified'
@@ -436,6 +438,7 @@ class ReadingContinuous:
                       'previous_method': PREVIOUS_METHOD + ':' + self.cutoff.isoformat(),
                       'family_wait': FAMILY_WAIT, 'metadata_wait': METADATA_WAIT, 'statuses': list(COMIC_STATUSES),
                       'conflicts': sorted(IDENTITY_CONFLICTS), 'families': list(COMIC_FAMILIES),
+                      'approved': APPROVED_NAME,
                       'cutoff_detail': '%' + OUTSIDE_CUTOFF,
                       # Versions 1 and 2 recorded the cutoff case under the out-of-scope detail.
                       'legacy_methods': ['reading-copy-v1:%', 'reading-copy-v2:%'],

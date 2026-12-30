@@ -1,4 +1,4 @@
-"""Operator decisions for the adult Telegram sources: approved names and confirmed duplicates."""
+"""Operator decisions: approved names and confirmed duplicates, for adult and standard files."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -18,7 +18,7 @@ from library.identification_limit import FIELD, manual_reason
 from library.origins import source_retired
 from library.primitives import LibraryError, lock, now
 from library.reader_selection import outside_reading_scope
-from library.reading_adult import adult_origin
+from library.reading_adult import adult_metadata, adult_origin
 from library.reading_names import FAMILY_ROOTS, ReadingName, path_key
 from library.telegram_paths import ADULT_SCOPES
 from library.work_identity import normalized
@@ -33,6 +33,9 @@ METHOD = 'operator-name-v1'
 FAMILY = 'BD_X18'  # The adult family. It is not the source: every adult scope uses it.
 # The family only owns the series key. Scope, adult marking and screen do not depend on it.
 FAMILIES = tuple(family for family in FAMILY_ROOTS if family != 'Periodical')
+# A list row with one of these families gives a standard name. All other rows are adult.
+STANDARD_FAMILIES = tuple(family for family in FAMILY_ROOTS if family != FAMILY)
+UNNUMBERED_KINDS = ('integral', 'special')
 DUPLICATE_REASON = 'operator_duplicate'
 COLUMNS = frozenset(('decision', 'nom_final', 'auteur', 'serie', 'tome', 'chapitre', 'titre', 'asset'))
 IDENTIFIED = ('identified', 'series_identified', 'periodical', 'webtoon')
@@ -52,11 +55,15 @@ def duplicate(asset: dict[str, Any]) -> bool:
 
 
 def name_of(proof: dict[str, Any]) -> ReadingName:
+    adult = not proof.get('standard')  # Earlier approvals have no mark and are adult.
     if proof['kind'] == 'one-shot':
-        name = ReadingName(proof['family'], proof['series'], proof['title'], kind='one-shot', adult=True)
+        name = ReadingName(proof['family'], proof['series'], proof['title'], kind='one-shot', adult=adult)
     else:
+        kind = proof['kind'] if proof['kind'] in UNNUMBERED_KINDS else 'numbered'
+        if proof['family'] == 'Periodical' and kind == 'numbered':
+            kind = 'periodical'
         name = ReadingName(proof['family'], proof['series'], proof['title'], volume=proof['volume'],
-                           chapter=proof['chapter'], adult=True)
+                           issue=proof.get('issue', ''), chapter=proof['chapter'], kind=kind, adult=adult)
     name.target()
     return name
 
@@ -64,20 +71,63 @@ def name_of(proof: dict[str, Any]) -> ReadingName:
 def work_fields(proof: dict[str, Any]) -> dict[str, str]:
     """Derive the catalogue work from the approval.
 
-    A chapter number carries a `c` mark, so it never equals a volume number.
+    A chapter, integral or special number carries a mark, so it never equals a volume number.
     """
-    number = proof['volume']
+    number, issue, title = proof['volume'], proof.get('issue', ''), proof['title']
+    if proof['kind'] == 'integral':
+        number = 'i' + issue
+    elif proof['kind'] == 'special':
+        number = 'h' + (issue or ' ' + str(normalized(title, 'title')))
+    elif issue:
+        number = f'v{number}#{issue}' if number else issue
     if proof['chapter']:
         number += 'c' + proof['chapter']
-    title = proof['title']
     if proof['series'] and normalized(title, 'title') == normalized(proof['series'], 'series'):
         title = ''
     fields = {'family': proof['family'], 'series': proof['series'], 'number': number, 'title': title}
     return {key: value for key, value in fields.items() if value}
 
 
-def _kind(volume: str, chapter: str) -> str:
-    return 'chapter' if chapter else 'volume' if volume else 'one-shot'
+def comic_number(proof: dict[str, Any], number: Any) -> Any:
+    """ComicInfo gets no marked number."""
+    if proof.get('chapter') or proof.get('kind') in UNNUMBERED_KINDS:
+        return None
+    return proof['issue'] if proof.get('volume') and proof.get('issue') else number
+
+
+def _kind(volume: str, chapter: str, issue: str = '') -> str:
+    return 'chapter' if chapter else 'issue' if issue else 'volume' if volume else 'one-shot'
+
+
+def _numbers(value: str) -> str:
+    return '-'.join(str(normalized(part, 'number')) for part in re.split('[-–]', value)) if value else ''
+
+
+def _standard_proof(row: dict[str, str], family: str) -> dict[str, Any]:
+    """The list has one number column. `nom_final` says which number form it is."""
+    number, chapter = row['tome'], row.get('chapitre', '')
+    final = unicodedata.normalize('NFC', row['nom_final'])
+    volume = re.search(r' v([0-9]+) #', final)
+    forms = [('', number, chapter, '')]
+    if chapter == '' and number:
+        forms = [('', number, '', ''), (number, '', '', ''), ('', '', number, ''),
+                 (number, volume[1] if volume else '', '', ''), (number, '', '', 'integral'),
+                 (number, '', '', 'special')]
+    elif chapter == '' and row['serie']:
+        forms = [('', '', '', 'integral'), ('', '', '', 'special')]
+    for issue, book, part, kind in forms:
+        proof: dict[str, Any] = {'method': METHOD, 'standard': True, 'family': family, 'series': row['serie'],
+                 'title': row['titre'], 'volume': book, 'issue': issue, 'chapter': part,
+                 'kind': kind or _kind(book, part, issue)}
+        try:
+            if name_of(proof).target() != final:
+                continue
+            proof.update({key: _numbers(proof[key]) for key in ('volume', 'issue', 'chapter')})
+            name_of(proof)
+        except LibraryError:
+            continue
+        return proof
+    raise LibraryError('nom_final differs from its fields')
 
 
 def reading_name(result: dict[str, Any], fields: dict[str, Any],
@@ -85,11 +135,14 @@ def reading_name(result: dict[str, Any], fields: dict[str, Any],
     """Build the reading name from the retained approval, or hold the asset."""
     held = WorkHeld('Operator-approved name is invalid or contradicts the work', reason='identity_unknown')
     proof = result.get('operator_name')
+    standard = isinstance(proof, dict) and bool(proof.get('standard'))
     if (result.get('status') != 'identified' or result.get('identification_method') != METHOD
             or not isinstance(proof, dict) or proof.get('method') != METHOD
-            or not all(isinstance(proof.get(key), str) for key in ('series', 'title', 'volume', 'chapter'))
-            or proof.get('kind') != _kind(proof['volume'], proof['chapter'])
-            or proof.get('family') not in FAMILIES):
+            or not all(isinstance(proof.get(key, '' if key == 'issue' else None), str)
+                       for key in ('series', 'title', 'volume', 'issue', 'chapter'))
+            or proof.get('kind') not in (*UNNUMBERED_KINDS,
+                                         _kind(proof['volume'], proof['chapter'], proof.get('issue', '')))
+            or proof.get('family') not in (STANDARD_FAMILIES if standard else FAMILIES)):
         raise held
     approval = proof.get('approval')
     if (not isinstance(approval, dict) or not HASH.fullmatch(str(approval.get('list_sha256', '')))
@@ -99,7 +152,7 @@ def reading_name(result: dict[str, Any], fields: dict[str, Any],
     if fields.get('integral') or any((fields.get(key) or '') != expected.get(key, '')
                                      for key in ('family', 'series', 'number', 'title')):
         raise held
-    if not in_scope(origins):
+    if in_scope(origins) == standard:
         raise held
     try:
         return name_of(proof)
@@ -108,6 +161,7 @@ def reading_name(result: dict[str, Any], fields: dict[str, Any],
 
 
 def in_scope(origins: dict[str, dict[str, Any]]) -> bool:
+    """An origin is in an adult source."""
     return adult_origin(origins, scopes=ADULT_SCOPES)
 
 
@@ -121,7 +175,9 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
         raise LibraryError('Approval list is too large')
     reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''), delimiter=';', strict=True)
     try:
-        if not COLUMNS <= set(reader.fieldnames or ()):
+        columns = set(reader.fieldnames or ())
+        # A list with families can omit the chapters.
+        if not COLUMNS - ({'chapitre'} if 'famille' in columns else set()) <= columns:
             raise LibraryError('Approval list columns are missing')
         rows = [{key: (value or '').strip() for key, value in row.items() if isinstance(key, str)}
                 for row in reader]
@@ -135,6 +191,10 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
         if asset and asset in assets:
             raise LibraryError(f'Approval list line {line} repeats an asset')
         assets.add(asset)
+        family = row.get('famille', '')
+        standard = family in STANDARD_FAMILIES
+        if row['decision'] in ('OUI', 'DOUBLON') and not standard and family not in ('', FAMILY):
+            raise LibraryError(f'Approval list line {line} has an unknown family')
         if row['decision'] == 'DOUBLON':
             kept = row.get('double_de', '')
             if kept and not HASH.fullmatch(kept):
@@ -144,17 +204,20 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
                     raise LibraryError(f'Approval list line {line}: {exc}') from exc
             if kept and kept == asset:
                 raise LibraryError(f'Approval list line {line} keeps the duplicate itself')
-            selected.append({'asset': asset, 'kept': kept})
+            selected.append({'asset': asset, 'kept': kept, 'standard': standard})
         if row['decision'] != 'OUI':
             continue
         try:
-            volume, chapter = row['tome'], row['chapitre']
-            proof = {'method': METHOD, 'kind': _kind(volume, chapter), 'series': row['serie'],
-                     'title': row['titre'], 'volume': volume, 'chapter': chapter, 'family': FAMILY}
-            name_of(proof)  # Refuse a number that is not a reading number before normalization.
-            for field in ('volume', 'chapter'):
-                if proof[field]:
-                    proof[field] = str(normalized(proof[field], 'number'))
+            if standard:
+                proof = _standard_proof(row, family)
+            else:
+                volume, chapter = row['tome'], row.get('chapitre', '')
+                proof = {'method': METHOD, 'kind': _kind(volume, chapter), 'series': row['serie'],
+                         'title': row['titre'], 'volume': volume, 'chapter': chapter, 'family': FAMILY}
+                name_of(proof)  # Refuse a number that is not a reading number before normalization.
+                for field in ('volume', 'chapter'):
+                    if proof[field]:
+                        proof[field] = str(normalized(proof[field], 'number'))
             target = name_of(proof).target()
         except LibraryError as exc:
             raise LibraryError(f'Approval list line {line}: {exc}') from exc
@@ -242,8 +305,8 @@ def _owned_family(book: Candidate, publications: Publications,
     from library.reading import series_key, target_path
 
     target = target_path(book.naming().target())
-    if book.naming().kind == 'one-shot':
-        return book.family
+    if book.naming().kind == 'one-shot' or not book.naming().is_adult:
+        return book.family  # A standard family has its own root. The list fixes it.
     owners = []
     for key, record in records.items():
         current, alias = publications.locations.get(key, (record['target'], ''))
@@ -388,8 +451,8 @@ def _exclude(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
         return 'already_excluded'
     if asset.get('disposition') in ('exclude', 'defer'):
         return 'not_eligible'
-    if not in_scope(content_screen.linked_origins(state, key)):
-        return 'not_adult_source'
+    if in_scope(content_screen.linked_origins(state, key)) == row['standard']:
+        return 'not_standard_source' if row['standard'] else 'not_adult_source'
     if key in publications.reserved:
         return 'already_published'
     if key in keepers:
@@ -498,8 +561,13 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
              if origin.get('availability') == 'validated' and origin.get('sha256') == key}
     if not eligible_asset(asset) or not valid:
         return 'not_eligible'
-    if not in_scope(valid) or webtoon_origins(state, key):
-        return 'not_adult_source'
+    # A standard name is refused when any origin is adult, even one that is not valid now.
+    standard = bool(row['proof'].get('standard'))
+    if in_scope(origins if standard else valid) == standard or webtoon_origins(state, key):
+        return 'not_standard_source' if standard else 'not_adult_source'
+    previous = asset.get('work_result') or {}
+    if standard and (adult_metadata(previous) or 'adult' in previous.get('field_conflicts', {})):
+        return 'adult_classification'
     if _claimed(catalog, key):
         return 'in_progress'
     placement = _place(row, publications, listed)
