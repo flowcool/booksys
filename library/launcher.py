@@ -16,18 +16,25 @@ def verify_startup(directory: Path, *, audit: bool = False, channels: bool = Fal
 
 def verify_channels(catalog: Catalog) -> None:
     # Historical receipts must still resolve even when collection is disabled.
+    # PostgreSQL also decodes unrelated strings during json path traversal.
+    # Mask escaped NULs only in the query. Keep JSON null distinct from a missing topic.
     with catalog.backend()._database.connection() as db:
         missing = db.execute("""
             WITH configured AS (
                 SELECT * FROM unnest(%s::text[], %s::bigint[], %s::bigint[]) AS c(name, channel, topic)
-            ), receipts AS MATERIALIZED (
-                SELECT source_ref, payload::jsonb->'record'->'telegram' AS receipt FROM origins
+            ), sources AS (
+                SELECT source_ref, replace(payload, chr(92) || 'u0000', chr(92) || 'ufffd')::json AS receipt
+                FROM origins
                 WHERE starts_with(source_ref, %s) OR starts_with(source_ref, 'external:booksys/telegram/')
+            ), receipts AS MATERIALIZED (
+                SELECT source_ref,
+                       (receipt #> '{record,telegram,channel}')::text AS peer,
+                       (receipt #> '{record,telegram,topic}')::text AS thread
+                FROM sources
             )
-            SELECT 1 FROM receipts WHERE receipt ? 'channel' AND NOT EXISTS (
+            SELECT 1 FROM receipts WHERE peer IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM configured
-                WHERE receipt->'channel' = to_jsonb(channel)
-                  AND receipt->'topic' = coalesce(to_jsonb(topic), 'null'::jsonb)
+                WHERE peer = channel::text AND thread = coalesce(topic::text, 'null')
                   AND (starts_with(source_ref, 'external:booksys/telegram/')
                        OR starts_with(source_ref, %s || name || '/'))
             ) LIMIT 1

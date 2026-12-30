@@ -99,6 +99,24 @@ class TelegramPullTests(unittest.TestCase):
                 "sha256": hashlib.sha256(data).hexdigest(), "completion_proof": "native",
                 "completion_ref": f"receipts/{message}.json"}
 
+    def test_startup_ignores_nul_in_raw_webtoon_title_but_checks_identity(self):
+        from library.launcher import verify_channels
+        from library.primitives import LibraryError
+        from library.telegram_pull import TelegramPull
+
+        scope = "webtoons-vf"
+        row = self.row(scope, name="Chapter.pdf")
+        row["origins"] = [{"anchor": 1, "index": "WEBTOONS_LISTS/1", "title": "Raw\x00title"}]
+        self.head(scope)
+        self.page(scope, 1, row)
+        TelegramPull(self.catalog, (scope,), root=self.feed).poll(now=self.now)
+        oid = telegram_origin_id(row["peer"], row["message"])
+        verify_channels(self.catalog)
+        self.assertEqual(self.catalog.get("origins", oid)["telegram"]["origins"], row["origins"])
+        with patch("library.launcher.SCOPES", {scope: (row["peer"], 12)}):
+            with self.assertRaisesRegex(LibraryError, "Missing Telegram channel"):
+                verify_channels(self.catalog)
+
     def test_startup_requires_the_receipt_even_when_collection_stops(self):
         from library.launcher import verify_startup
         from library.primitives import LibraryError

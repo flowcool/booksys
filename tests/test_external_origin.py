@@ -99,9 +99,44 @@ class ExternalOriginTests(unittest.TestCase):
         if dry_run:
             args.append('--dry-run')
         output = StringIO()
-        with redirect_stdout(output):
+        scopes = {'Sample': (101, None), 'Forum': (202, 17)}
+        with patch.dict('library.telegram_intake.SCOPES', scopes), redirect_stdout(output):
             main(args)
         return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def test_manual_scope_must_match_configured_channel_and_topic_before_submission(self) -> None:
+        from library.telegram_channels import SETTING, load_channels
+        from library.telegram_intake import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            originals = root/'originals'
+            manifest = root/'manual.jsonl'
+            config = root/'channels.yaml'
+            config.write_text('- {name: Forum, channel: 202, topic: 17, adult: false, enabled: false}')
+            with patch.dict('os.environ', {SETTING: str(config)}):
+                scopes, _, enabled = load_channels()
+            self.assertEqual(enabled, ())
+            row = self.telegram_entry(originals, 202, 17, 17)
+            manifest.write_text(json.dumps(row) + '\n')
+            with (patch('library.intake.EXTERNAL_ROOT', originals),
+                  patch('library.telegram_intake.SCOPES', scopes),
+                  redirect_stdout(StringIO()) as output):
+                main([str(manifest), '--dry-run', '--scope', '202:17'])
+            self.assertEqual(json.loads(output.getvalue())['status'], 'would-submit')
+
+            for channel, topic in ((303, None), (202, 18), (202, None)):
+                with self.subTest(channel=channel, topic=topic):
+                    row = self.telegram_entry(originals, channel, 99 + (topic or 0), topic)
+                    manifest.write_text(json.dumps(row) + '\n')
+                    scope = str(channel) if topic is None else f'{channel}:{topic}'
+                    with (patch('library.intake.EXTERNAL_ROOT', originals),
+                          patch('library.telegram_intake.SCOPES', scopes),
+                          patch('library.telegram_intake.Catalog') as catalog,
+                          redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit)):
+                        main([str(manifest), '--state-dir', str(root/'state'), '--scope', scope])
+                    self.assertIn('scope', error.getvalue().lower())
+                    catalog.assert_not_called()
 
     def test_telegram_registration_queues_normal_successors_without_a_scan(self) -> None:
         from library.asset_evidence import bind_evidence

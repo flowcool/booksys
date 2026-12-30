@@ -113,6 +113,29 @@ class SeriesEvidenceTests(unittest.TestCase):
         self.assertEqual(decide(item, [], [RECORD, independent], family='BD_X18')['status'],
                          'series_identified')
 
+    def test_short_adult_channel_needs_an_exact_folder_or_signature(self):
+        from library.series_evidence import original_context
+
+        with (patch('library.series_evidence.SCOPES', {'BD': (101, None)}),
+              patch('library.series_evidence.ADULT_SCOPES', ('BD',))):
+            for path, adult in (
+                ('telegram-archive/BD/1_Example.cbz', True),
+                ('telegram-archive/BDPlus/1_Example.cbz', False),
+                ('books/BD/Example.cbz', False),
+                ('books/Album BD.cbz', False),
+                ('books/Album @BDPlus.cbz', False),
+                ('books/Album @BD extra.cbz', False),
+                ('books/Folder @BD/Album.cbz', False),
+                ('books/Album @BD.cbz', True),
+                ('books/Album [@BD].cbz', True),
+            ):
+                with self.subTest(path=path):
+                    origin = {'path': path}
+                    state = {'assets': {'a': {'origins': ['o']}}, 'origins': {'o': origin}}
+                    self.assertEqual(original_context(state, 'a')[1] == 'BD_X18', adult)
+                    origin['telegram'] = {'channel': 101, 'topic': 23}
+                    self.assertNotEqual(original_context(state, 'a')[1], 'BD_X18')
+
     def test_adult_telegram_scopes_require_independent_series_evidence(self):
         for scope, peer in (('BD_X18', 1235693416), ('Hentais_Scans_World', 1645254779),
                             ('BD_Adults', 2379919217)):

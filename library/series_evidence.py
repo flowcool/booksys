@@ -13,7 +13,7 @@ from library.french_metadata import clean_discovery_label
 from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
-from library.telegram_paths import ADULT_SCOPES, SCOPES
+from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
 from library.work_identity import informative, normalized
 
 METHOD = 'printed-series-volume-abc-v1'
@@ -110,6 +110,19 @@ def isbn_conflict(rows: list[dict[str, Any]], codes: set[str]) -> bool:
             or len({title for _, number, title in known if not number and title}) > 1)
 
 
+def _adult_source(telegram: dict[str, Any], path: str, name: str) -> bool:
+    if 'channel' in telegram:
+        return any((telegram['channel'], telegram.get('topic')) == SCOPES[scope] for scope in ADULT_SCOPES)
+    stem = PurePosixPath(name).stem
+    for scope in ADULT_SCOPES:
+        if path.startswith(ARCHIVE_PREFIX + scope + '/'):
+            return True
+        handle = re.escape(scope).replace('_', '[_ ]')
+        if re.search(rf'(?:@{handle}|\[\s*@{handle}\s*\]|\(\s*@{handle}\s*\))\s*$', stem, re.I):
+            return True
+    return False
+
+
 def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
     asset = state['assets'][key]
     names = []
@@ -122,10 +135,7 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
         name = telegram.get('original_name') or origin.get('member') or path
         if name:
             names.append(PurePosixPath(name).name)
-        if any((telegram.get('channel'), telegram.get('topic')) == SCOPES[scope]
-               or ('channel' not in telegram and (scope.casefold() in path.casefold()
-                                                  or '@' + scope.casefold() in str(name).casefold()))
-               for scope in ADULT_SCOPES):
+        if _adult_source(telegram, path, str(name)):
             adult = True
         if family := origin.get('family'):
             if family in ('BD', 'Manga', 'Comics'):
