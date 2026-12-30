@@ -15,7 +15,7 @@ FAMILIES = {
     'BD_Mangas': 'Manga',
     'N_art_Mangas': 'Manga',
 }
-SCOPES_BY_RECEIPT = {SCOPES[scope]: scope for scope in FAMILIES}
+SCOPES_BY_RECEIPT = {SCOPES[scope]: scope for scope in FAMILIES if scope in SCOPES}
 # The work matcher also treats conflicting creator evidence as an identity conflict.
 CONFLICTS = frozenset((*IDENTITY_FIELDS, 'family', 'adult', 'author', 'contributors'))
 UNKNOWN_FAMILY = (None, '', 'Unknown family')
@@ -30,7 +30,7 @@ def _family_assertion(key: str, oid: str, origin: dict[str, Any]) -> dict[str, A
             or not isinstance(receipt, dict) or 'topic' not in receipt):
         return None
     channel, topic, message = (receipt.get(field) for field in ('channel', 'topic', 'message'))
-    if type(channel) is not int or topic is not None or type(message) is not int or not 0 < message < 2**31:
+    if type(channel) is not int or (topic is not None and type(topic) is not int) or type(message) is not int or not 0 < message < 2**31:
         return None
     scope = SCOPES_BY_RECEIPT.get((channel, topic))
     if scope is None or oid != telegram_origin_id(channel, message):

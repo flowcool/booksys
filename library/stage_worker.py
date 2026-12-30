@@ -110,7 +110,7 @@ def run(args: argparse.Namespace, lane: str = '', channel: Connection | None = N
     activation = verify_activation(args.root)
     from library.runtime import lab_preflight
     lab_preflight(args.reception, args.root/'library', args.root/'state', (args.collector, args.credentials))
-    verify_startup(args.root/'state')
+    verify_startup(args.root/'state', channels=True)
     os.environ['BOOKSYS_ADMISSION_STATE'] = str(args.root/'state')
     # Read existing authorities. Constructors must not create a fresh allowance.
     verify_budgets(args.root/'state')

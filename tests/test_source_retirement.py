@@ -137,6 +137,23 @@ class SourceRetirementTests(unittest.TestCase):
             content_screen.exclude(state['assets'][asset], 'rule-1')
         self.save(change)
 
+    def test_retirement_rechecks_the_current_channel_flag(self):
+        from library.telegram_channels import SETTING, load_channels
+
+        asset = self.retired_private()
+        policy = self.base / "channels.yaml"
+        with patch.dict(os.environ, {SETTING: str(policy)}):
+            for flag in ("false", "true"):
+                policy.write_text(f"- {{name: BD_X18, channel: {SCOPES['BD_X18'][0]}, adult: {flag}}}")
+                _, adult, _ = load_channels()
+                with patch.object(source_retirement, "ADULT_SCOPES", adult):
+                    if flag == "false":
+                        self.assertEqual(self.refusal(asset), "source_unsupported")
+                        self.assertTrue(self.files[0].exists())
+                    else:
+                        self.assertEqual(self.service().retire_step(), "done")
+                        self.assertFalse(self.files[0].exists())
+
     def test_worker_deletes_the_source_after_the_private_copy(self):
         asset = self.publish()
         source = self.files[0]

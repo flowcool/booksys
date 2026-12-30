@@ -126,17 +126,35 @@ class ReadingRelocation:
         return state
 
     def locations(self, records: dict[str, Record]) -> dict[str, tuple[str, str]]:
+        return self._locations(records, None)
+
+    @classmethod
+    def combined(cls, publisher: ReadingPublisher, records: dict[str, Record],
+                 cache: JournalCache | None) -> dict[str, tuple[str, str]]:
+        # Only this call can reuse the checked map for this exact set of receipts.
+        previous = cls(publisher, cache=cache).locations(records)
+        adult = cls(publisher, adult=True, cache=cache)._locations(records, previous)
+        previous.update(adult)
+        return previous
+
+    def _locations(self, records: dict[str, Record],
+                   previous: dict[str, tuple[str, str]] | None) -> dict[str, tuple[str, str]]:
         state = self.state()
         if state is None or state['phase'] == 'rolled-back':
             return {}
         if state['phase'] != 'complete':
             raise LibraryLockBusy('Reading relocation is in progress')
-        return {move.issue: (move.target, move.alias) for move in self.verify_plan(state['plan'], records)
+        return {move.issue: (move.target, move.alias) for move in self._verify_plan(state['plan'], records, previous)
                 if not move.in_place}
 
     def verify_plan(self, plan: dict[str, Any], records: dict[str, Record]) -> list[Move]:
+        return self._verify_plan(plan, records, None)
+
+    def _verify_plan(self, plan: dict[str, Any], records: dict[str, Record],
+                     previous: dict[str, tuple[str, str]] | None) -> list[Move]:
         moves = moves_from(plan, adult=self.adult)
-        previous = self.previous_locations(records)
+        if previous is None:
+            previous = ReadingRelocation(self.publisher, cache=self._cache).locations(records) if self.adult else {}
         folders: dict[str, str] = {}
         series: dict[str, str] = {}
         if self.adult:
@@ -170,9 +188,6 @@ class ReadingRelocation:
         if any(old_targets[path_key(move.target)] - ({move.issue} if move.in_place else set()) for move in moves):
             raise LibraryError('Relocation target is reserved by a publication')
         return moves
-
-    def previous_locations(self, records: dict[str, Record]) -> dict[str, tuple[str, str]]:
-        return ReadingRelocation(self.publisher, cache=self._cache).locations(records) if self.adult else {}
 
     def collision(self, path: Path) -> None:
         for candidate in (path.parent.parent, path.parent, path):

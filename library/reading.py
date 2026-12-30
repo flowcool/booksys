@@ -539,16 +539,18 @@ class ReadingPublisher:
                            for key, legacy in legacy_keys.items())):
                 raise WorkHeld('Reading series run needs a qualified start year', reason='identity_unknown', hold='conflict_wait')
         target = target_path(book.naming().target())
+        prefix = book.series_key + ':'
         effective = {key: locations.get(key, (record['target'], '')) for key, record in records.items()}
         folders = {target_path(path).parent for key, (path, alias) in effective.items()
-                   if key in locations and (alias or key).startswith(book.series_key + ':')
+                   if key in locations and (alias or key).startswith(prefix)
                    and target_path(path).parts[0] == target.parts[0]}
         if len(folders) > 1:
             raise WorkHeld('Relocated series has conflicting folders', reason='conflict_wait')
         folder = next(iter(folders), target.parent)
+        folder_key = path_key(str(folder))
         if folder.name != ONE_SHOTS and any(
-                path_key(str(target_path(path).parent)) == path_key(str(folder))
-                for key, (path, alias) in effective.items() if not (alias or key).startswith(book.series_key + ':')):
+                path_key(str(target_path(path).parent)) == folder_key
+                for key, (path, alias) in effective.items() if not (alias or key).startswith(prefix)):
             raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
         filename = target.name
         if folder != target.parent:
@@ -556,15 +558,15 @@ class ReadingPublisher:
         relative = (folder / filename).as_posix()
         reserved_paths = {record['target'] for record in records.values()}
         reserved_paths.update(path for path, _ in effective.values())
-        if any(path_key(reserved) == path_key(relative) for reserved in reserved_paths):
+        relative_key = path_key(relative)
+        if any(path_key(reserved) == relative_key for reserved in reserved_paths):
             raise WorkHeld('Reading target conflicts with a prior publication', reason='conflict_wait')
         return relative
 
     def locations(self, records: dict[str, Record] | None = None, *,
                   cache: JournalCache | None = None) -> dict[str, tuple[str, str]]:
         records = self.records() if records is None else records
-        return {**ReadingRelocation(self, cache=cache).locations(records),
-                **ReadingRelocation(self, adult=True, cache=cache).locations(records)}
+        return ReadingRelocation.combined(self, records, cache)
 
     def target(self, book: Candidate) -> str:
         self.guard()

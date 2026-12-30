@@ -116,7 +116,7 @@ def _row(key: str, asset: dict[str, Any], origins: list[dict[str, Any]],
     first = receipts[0]
     row = dict.fromkeys(HEADER, '')
     row.update(decision=TO_CHECK, nom_actuel=_text(first['original_name']), pages=str(asset.get('pages') or ''),
-               asset=key, canal=next(scope for scope in ADULT_SCOPES if SCOPES[scope][0] == first['channel']),
+               asset=key, canal=next(scope for scope in ADULT_SCOPES if SCOPES[scope] == (first['channel'], first.get('topic'))),
                message=str(first['message']), legende=_text(captions[0][:MAX_CAPTION]),
                etat=manual_reason(asset) or 'automatic')
     try:
