@@ -53,8 +53,9 @@ def name_required(state: dict[str, Any], key: str) -> bool:
     sources = os.getenv('BOOKSYS_OPERATOR_NAME_SOURCES', '')
     asset = state['assets'].get(key) or {}
     return bool(sources and asset) and (asset.get('work_result') or {}).get('status') not in IDENTIFIED and any(
-        scope and origin.get('path', '').startswith('telegram-archive/' + scope + '/')
-        for origin in content_screen.linked_origins(state, key).values() for scope in sources.split(','))
+        # Only direct origins: a bundle member has no name approval.
+        scope and state['origins'].get(origin, {}).get('path', '').startswith('telegram-archive/' + scope + '/')
+        for origin in asset.get('origins', ()) for scope in sources.split(','))
 
 
 def duplicate(asset: dict[str, Any]) -> bool:

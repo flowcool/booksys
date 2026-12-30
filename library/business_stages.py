@@ -155,8 +155,10 @@ class BusinessStages:
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         if operator_names.name_required(state, key):
+            from library.work_stages import work_stages
+
             return [Obligation(stage, key, content_screen.METHOD + ':operator-name-required', METHODS[stage], blocked='operator_name_required')
-                    for stage in ('evidence', 'metadata')]
+                    for stage in ('evidence', 'metadata') if stage in work_stages()]
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:

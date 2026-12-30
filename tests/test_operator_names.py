@@ -79,6 +79,7 @@ def approval(folder: Path, *rows: str) -> Path:
 class OperatorNameHoldTest(unittest.TestCase):
     def test_scoped_hold_and_approved_evidence(self):
         from library import evidence_stage
+        from library.operator_names import name_required
         from library.stage_model import Task
         from library.work_items import WorkHeld
 
@@ -89,7 +90,15 @@ class OperatorNameHoldTest(unittest.TestCase):
         stamp = datetime(2026, 12, 30, tzinfo=timezone.utc)
         with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': ''}):
             self.assertTrue(any(not task.blocked for task in BusinessStages.obligations(state, asset_id, now=stamp)))
-        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope}):
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'metadata'}):
+            only, = BusinessStages.obligations(state, asset_id, now=stamp)
+            self.assertEqual((only.stage, only.blocked), ('metadata', 'operator_name_required'))
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'evidence,metadata'}):
+            member = {'path': 'bundle-inputs/member.cbz', 'parent': asset['origins'][0]}
+            direct = asset['origins']
+            state['origins']['member'], asset['origins'] = member, ['member']
+            self.assertFalse(name_required(state, asset_id))
+            asset['origins'] = direct
             blocked = BusinessStages.obligations(state, asset_id, now=stamp)
             self.assertEqual({task.stage: task.blocked for task in blocked},
                              dict.fromkeys(('evidence', 'metadata'), 'operator_name_required'))
@@ -104,8 +113,6 @@ class OperatorNameHoldTest(unittest.TestCase):
                 with self.assertRaisesRegex(WorkHeld, 'Operator name required'):
                     evidence_stage.execute(catalog, Path('.'), task, stamp)
                 vision.assert_not_called()
-            from library.operator_names import name_required
-
             asset['work_result'] = {'status': 'identified', 'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
             self.assertFalse(name_required(state, asset_id))
             self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
