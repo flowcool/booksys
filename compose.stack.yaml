@@ -27,6 +27,7 @@ x-business: &business
   init: true
   environment: &business_env
     BOOKSYS_CRAWL_PAGES: ${BOOKSYS_CRAWL_PAGES:-100}  # newest catalogue pages the collector reads: a pass reads 5 fresh pages + 10 deep pages; passes are 5 min apart until the deep crawl reaches this page, then once a day (library/native_projection.py)
+    BOOKSYS_OPERATOR_NAME_SOURCES: ${BOOKSYS_OPERATOR_NAME_SOURCES:-}
     BOOKSYS_WORK_STAGES: ${BOOKSYS_WORK_STAGES:-}  # stages that run on work_items; empty = the old actor everywhere
     BOOKSYS_ADMISSION_STATE: /data/booksys/library-lab/state
     BOOKSYS_RELOCATION_RECEIPT: /config/relocation.json

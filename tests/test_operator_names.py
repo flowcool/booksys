@@ -75,6 +75,91 @@ def approval(folder: Path, *rows: str) -> Path:
     return path
 
 
+class OperatorNameHoldTest(unittest.TestCase):
+    def test_scoped_hold_and_approved_evidence(self):
+        from library import evidence_stage
+        from library.stage_model import Task
+        from library.work_items import WorkHeld
+
+        state = empty()
+        asset_id = add(state, 1)
+        asset = state['assets'][asset_id]
+        scope = next(iter(state['origins'].values()))['path'].split('/')[1]
+        stamp = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': ''}):
+            self.assertTrue(any(not task.blocked for task in BusinessStages.obligations(state, asset_id, now=stamp)))
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope}):
+            blocked = BusinessStages.obligations(state, asset_id, now=stamp)
+            self.assertEqual({task.stage: task.blocked for task in blocked},
+                             dict.fromkeys(('evidence', 'metadata'), 'operator_name_required'))
+            with patch('library.content_screen.matches', return_value=True):
+                screen, = BusinessStages.obligations(state, asset_id, now=stamp)
+                self.assertTrue(screen.input_revision.startswith(content_screen.METHOD + ':'))
+            pending = blocked[0]
+            task = Task(pending.key, 'evidence', asset_id, pending.input_revision, pending.method, None, stamp.isoformat())
+            catalog = MagicMock()
+            catalog.working_set.return_value = state
+            with patch.object(evidence_stage, 'VisionReader') as vision:
+                with self.assertRaisesRegex(WorkHeld, 'Operator name required'):
+                    evidence_stage.execute(catalog, Path('.'), task, stamp)
+                vision.assert_not_called()
+            from library.operator_names import name_required
+
+            asset['work_result'] = {'status': 'identified', 'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
+            self.assertFalse(name_required(state, asset_id))
+            self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
+            asset['work_result'] = {'status': 'identified', 'reason_code': 'operator_name',
+                                    'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
+            self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
+            reader = MagicMock(model='test', provider='gemini', key='offline')
+            with patch.object(evidence_stage, 'scan_barcodes', return_value={}), patch.object(evidence_stage, 'run') as read:
+                _, result = evidence_stage.collect(Path('unused'), asset_id, asset, reader, Path('.'))
+                self.assertTrue(result['vision_skipped'])
+                read.assert_not_called()
+                self.assertEqual(reader.mock_calls, [])
+
+
+    @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+    def test_approval_releases_stored_items(self):
+        from library.operator_names import approve_names
+        from library.stage_tasks import StageTasks
+        from library.work_items import WorkItems
+
+        raw = empty()
+        asset_id = add(raw, 1)
+        scope = next(iter(raw['origins'].values()))['path'].split('/')[1]
+        stamp = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {
+            'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'evidence,metadata,copies',
+        }):
+            root = Path(directory)
+            catalog = create_catalog(self, root / 'state', raw)
+            reading_publisher(self, root)
+            backend = catalog.backend()
+            stage_tasks = StageTasks(backend)
+            work = WorkItems(backend._database)
+            stages = BusinessStages(catalog, root, root, MagicMock())
+            stages.discover(stage_tasks, keys=[asset_id], now=stamp)
+            self.assertEqual(work.counts('evidence'), {'evidence': {'blocked': 1}})
+            self.assertEqual(work.counts('metadata'), {'metadata': {'blocked': 1}})
+            listing = approval(root, row(asset_id, chapter='1'))
+            result = approve_names(catalog, listing, 'review-test', apply_changes=True)
+            self.assertEqual(result['counts'], {'approved': 1})
+            stages.discover(stage_tasks, keys=[asset_id], now=stamp)
+            for queue in ('evidence', 'metadata'):
+                with backend._database.connection() as db:
+                    self.assertEqual(db.execute('SELECT state,wait_reason FROM work_items WHERE stage=%s AND item=%s',
+                                                (queue, asset_id)).fetchone(), ('ready', ''))
+            claimed = work.claim_item('metadata', asset_id, 'test', now=stamp)
+            self.assertIsNotNone(claimed)
+            from library.stage_model import METHODS, Obligation, Task
+            pending = Obligation('metadata', asset_id, claimed.input_rev, METHODS['metadata'])
+            task = Task(pending.key, 'metadata', asset_id, pending.input_revision, pending.method, None, stamp.isoformat())
+            with patch('library.metadata.search') as search:
+                self.assertEqual(stages.execute(task, now=stamp).outcome, 'done')
+                search.assert_not_called()
+
+
 class ApprovalListTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()

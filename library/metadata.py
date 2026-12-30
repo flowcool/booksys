@@ -435,6 +435,7 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     from library import content_screen, operator_names
     from library.identification_limit import interrupted
     from library.origins import source_retired
+    from library.work_items import WorkHeld
     from library.telegram_family import with_telegram_family, without_telegram_family
 
     state = store.result_set('identify', {'assets': [asset_id]}, media=False)
@@ -443,6 +444,8 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     asset = state['assets'][asset_id]
     if operator_names.duplicate(asset) or source_retired(asset):
         return state
+    if operator_names.name_required(state, asset_id):
+        raise WorkHeld('Operator name required', reason='operator_name_required')
     before = dict(asset)
     try:
         if not family_only:

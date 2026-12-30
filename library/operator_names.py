@@ -6,6 +6,7 @@ import csv
 from dataclasses import dataclass, field, replace
 import hashlib
 import io
+import os
 from pathlib import Path
 import re
 from typing import Any, TYPE_CHECKING
@@ -47,6 +48,14 @@ HASH = re.compile('[0-9a-f]{64}')
 def approved(asset: dict[str, Any]) -> bool:
     """An approval is final: automatic identification must not replace it."""
     return bool((asset.get('work_result') or {}).get('reason_code') == REASON)
+
+
+def name_required(state: dict[str, Any], key: str) -> bool:
+    sources = os.getenv('BOOKSYS_OPERATOR_NAME_SOURCES', '')
+    asset = state['assets'].get(key) or {}
+    return bool(sources and asset) and (asset.get('work_result') or {}).get('status') not in IDENTIFIED and any(
+        scope and origin.get('path', '').startswith('telegram-archive/' + scope + '/')
+        for origin in content_screen.linked_origins(state, key).values() for scope in sources.split(','))
 
 
 def duplicate(asset: dict[str, Any]) -> bool:
@@ -226,7 +235,8 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
         if path_key(target) in targets:
             raise LibraryError(f'Approval list line {line} repeats a final path')
         targets.add(path_key(target))
-        selected.append({'asset': asset, 'author': row['auteur'], 'proof': proof})
+        selected.append({'asset': asset, 'author': row['auteur'], 'proof': proof,
+                         'summary': row.get('synopsis', ''), 'genres': re.split(r'\s*[,|/]\s*', row.get('genres', ''))})
     return hashlib.sha256(raw).hexdigest(), len(rows), selected
 
 
@@ -628,9 +638,11 @@ def _approve(catalog: Catalog, row: dict[str, Any], approval: dict[str, str], pu
     proof = {**row['proof'], 'family': placement.family, 'approval': approval}
     if replaces:
         proof['replaced_selection'] = asset.pop('reader_selection')
-    work = work_fields(proof)
+    work: dict[str, Any] = work_fields(proof)
     if row['author']:
         work['author'] = row['author']
+    work.update({field: value for field, value in (('summary', row.get('summary')),
+                 ('genres', list(filter(None, row.get('genres', []))))) if value})
     asset['work_result'] = {'status': 'identified', 'reason': 'Operator approved the file name',
                             'reason_code': REASON, 'identification_method': METHOD, 'work': work,
                             'field_conflicts': {}, 'candidates': [], 'concordant_candidates': [],

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import os
 import re
 import tempfile
 from typing import Any
@@ -23,7 +24,7 @@ from library.primitives import LibraryError, digest, lock
 from library.readers import scan_barcodes
 from library.stage_model import Obligation, METHODS, StepResult, Task
 from library.store import Store
-from library.work_items import Item, WorkItems
+from library.work_items import Item, WorkHeld, WorkItems
 from library.work_stages import work_stages
 
 
@@ -236,6 +237,9 @@ def complete(catalog: Catalog, state: dict[str, Any], pending: Obligation, now: 
 def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
     assets: dict[str, dict[str, Any]] | None = None
 
+    def held(key: str) -> bool:
+        return bool(os.environ.get('BOOKSYS_OPERATOR_NAME_SOURCES') and operator_names.name_required(store.discovery_set(key), key))
+
     def needed(key: str, entry: dict[str, Any]) -> bool:
         nonlocal assets
         if assets is None:
@@ -244,7 +248,7 @@ def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
         if current is None or accepted_identity(current) or has_barcode_isbn(current_barcode(current, key)):
             return False
         due = obligation(current, key, now)
-        return bool(due and due.source == 'backfill' and entry['revision'] == revision(key, batch.model))
+        return bool(due and not held(key) and due.source == 'backfill' and entry['revision'] == revision(key, batch.model))
 
     if batch.finished:
         keys = batch.members
@@ -257,7 +261,7 @@ def advance_batch(store: Store, batch: Batch, now: datetime) -> None:
                           if (asset.get('file_evidence', {}).get('batch_receipt') == batch.receipt
                               or batch.receipt in asset.get('file_evidence_batch_history', {})
                               # An excluded file keeps no reading, so its saved result has no other use.
-                              or content_screen.excluded(asset))})
+                              or content_screen.excluded(asset) or held(key))})
     batch.advance(needed)
 
 
@@ -331,6 +335,8 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
         return StepResult()
     if content_screen.apply(state, task.entity):
         return StepResult('done', prepared=catalog.prepare(state))
+    if operator_names.name_required(state, task.entity):
+        raise WorkHeld('Operator name required', reason='operator_name_required')
     pending = obligation(asset, task.entity, now)
     if pending and task.input_revision in pending.same_input:
         pending = replace(pending, input_revision=task.input_revision, source=task.source)
