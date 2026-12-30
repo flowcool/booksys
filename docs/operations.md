@@ -8,6 +8,7 @@ Recreate the affected services after a change. An image build is not required.
 | Variable | Default | Effect | When to raise |
 | --- | --- | --- | --- |
 | `BOOKSYS_BYPARR_BUDGET` | 120 | Default client solve budget and API default/maximum. Includes browser startup and navigation. The client sends `maxTimeout` in milliseconds and allows another 20 seconds for HTTP cleanup. | A slow host cannot finish a valid solve within the current budget. Set the same value on the collection client and Byparr service. |
+| `BOOKSYS_SOLVER_HOST` | empty | Names one host that `--byparr` may use besides loopback and `byparr`. That host must serve the standard FlareSolverr API. See [shared solver](#shared-solver). | Not a limit. Set it on the collection client only when a shared solver replaces Byparr. |
 | `BOOKSYS_BYPARR_HARD_DEADLINE` | budget + 25 (145) | Absolute limit for one Byparr request, cleanup included. Must be at least budget + 20. A watchdog thread exits the process with status 1 when it expires, so the restart policy brings a clean browser. | Keep it above the longest valid solve. Set it on the Byparr service only. |
 | `BOOKSYS_BYPARR_LOOP_SILENCE` | hard deadline (145) | Longest allowed gap between event-loop heartbeats, idle time included. A stalled loop makes the watchdog exit the process with status 1. | Only if a valid blocking step exceeds it. Set it on the Byparr service only. |
 | `BOOKSYS_DB_DEADLINE` | 30 | Default total database transaction deadline. Connection, lock, query and commit share it. Explicit `seconds=` values and earlier enclosing deadlines still apply. | Valid transactions reach `storage_busy` on slow storage. Check contention before raising it. Set it on the application services that use PostgreSQL. |
@@ -800,3 +801,29 @@ startup. Standalone mirror routing runs a full catalogue audit.
 Schema 3 keeps admission proof in the copy operation and points the current
 asset to it. See the [schema map](schema-3.md) for the cold conversion.
 Use tools that match the retained database schema for recovery.
+
+## Shared solver
+
+The collection client can use a shared solver with the FlareSolverr API in place of the Byparr image.
+The contract is qualified against GoAndBypassCloudflare v3.0.12. Byparr stays the default.
+
+Set `BOOKSYS_SOLVER_HOST` to the host name and pass the same host in `--byparr`, for example
+`BOOKSYS_SOLVER_HOST=solver` with `--byparr http://solver:8191/v1`. Clear HTTP is accepted only for
+loopback and for a container name without a dot. Other hosts need HTTPS.
+To go back to Byparr, restore `--byparr http://byparr:8191/v1`.
+
+Use a route that exposes `/v1`, `/health` and `/browsers`:
+
+- `/browsers` shows a busy pool. The solver itself queues a request without a signal until the budget
+  ends. Without this route, a busy solver is reported as `browser_timeout`.
+- `/health` is necessary for recovery after `cleanup_failed`.
+- A reverse proxy must wait longer than `BOOKSYS_BYPARR_BUDGET` plus 20 seconds.
+
+Differences from Byparr:
+
+- Each request sends `waitInSeconds: 1`. The solver then skips its response cache, so an old category
+  page cannot advance the cursor.
+- The solver does not return the remote `Retry-After` header. After a remote 429, the collection waits
+  its minimum of 15 minutes. If the solver returned cookies, the next read is direct and honors `Retry-After`.
+- The client accepts one site, checks the final address and the page content, and logs each read with
+  the request ID that the solver receives in `X-Request-ID`.
