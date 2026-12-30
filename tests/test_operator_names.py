@@ -21,6 +21,7 @@ from library.telegram_paths import ADULT_SCOPES, SCOPES
 from library.telegram_pull import receipt_origin
 from library.work_identity import normalized
 from tests.postgres_fixture import create_catalog
+from tests.reading_journal_fixture import set_publications
 
 COLUMNS = 'decision;motif;nom_actuel;nom_final;auteur;serie;tome;chapitre;titre;note;pages;asset;double_de'
 
@@ -73,6 +74,98 @@ def approval(folder: Path, *rows: str) -> Path:
     path = folder / 'list.csv'
     path.write_text('\ufeff' + '\n'.join((COLUMNS, *rows)) + '\n', encoding='utf-8')
     return path
+
+
+class OperatorNameHoldTest(unittest.TestCase):
+    def test_scoped_hold_and_approved_evidence(self):
+        from library import evidence_stage
+        from library.operator_names import name_required
+        from library.stage_model import Task
+        from library.work_items import WorkHeld
+
+        state = empty()
+        asset_id = add(state, 1)
+        asset = state['assets'][asset_id]
+        scope = next(iter(state['origins'].values()))['path'].split('/')[1]
+        stamp = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': ''}):
+            self.assertTrue(any(not task.blocked for task in BusinessStages.obligations(state, asset_id, now=stamp)))
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'metadata'}):
+            only, = BusinessStages.obligations(state, asset_id, now=stamp)
+            self.assertEqual((only.stage, only.blocked), ('metadata', 'operator_name_required'))
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'evidence,metadata'}):
+            member = {'path': 'bundle-inputs/member.cbz', 'parent': asset['origins'][0]}
+            direct = asset['origins']
+            state['origins']['member'], asset['origins'] = member, ['member']
+            self.assertFalse(name_required(state, asset_id))
+            asset['origins'] = direct
+            blocked = BusinessStages.obligations(state, asset_id, now=stamp)
+            self.assertEqual({task.stage: task.blocked for task in blocked},
+                             dict.fromkeys(('evidence', 'metadata'), 'operator_name_required'))
+            with patch('library.content_screen.matches', return_value=True):
+                screen, = BusinessStages.obligations(state, asset_id, now=stamp)
+                self.assertTrue(screen.input_revision.startswith(content_screen.METHOD + ':'))
+            pending = blocked[0]
+            task = Task(pending.key, 'evidence', asset_id, pending.input_revision, pending.method, None, stamp.isoformat())
+            catalog = MagicMock()
+            catalog.working_set.return_value = state
+            with patch.object(evidence_stage, 'VisionReader') as vision:
+                with self.assertRaisesRegex(WorkHeld, 'Operator name required'):
+                    evidence_stage.execute(catalog, Path('.'), task, stamp)
+                vision.assert_not_called()
+            asset['work_result'] = {'status': 'identified', 'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
+            self.assertFalse(name_required(state, asset_id))
+            self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
+            asset['work_result'] = {'status': 'identified', 'reason_code': 'operator_name',
+                                    'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
+            self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
+            reader = MagicMock(model='test', provider='gemini', key='offline')
+            with patch.object(evidence_stage, 'scan_barcodes', return_value={}), patch.object(evidence_stage, 'run') as read:
+                _, result = evidence_stage.collect(Path('unused'), asset_id, asset, reader, Path('.'))
+                self.assertTrue(result['vision_skipped'])
+                read.assert_not_called()
+                self.assertEqual(reader.mock_calls, [])
+
+
+    @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+    def test_approval_releases_stored_items(self):
+        from library.operator_names import approve_names
+        from library.stage_tasks import StageTasks
+        from library.work_items import WorkItems
+
+        raw = empty()
+        asset_id = add(raw, 1)
+        scope = next(iter(raw['origins'].values()))['path'].split('/')[1]
+        stamp = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {
+            'BOOKSYS_OPERATOR_NAME_SOURCES': scope, 'BOOKSYS_WORK_STAGES': 'evidence,metadata,copies',
+        }):
+            root = Path(directory)
+            catalog = create_catalog(self, root / 'state', raw)
+            reading_publisher(self, root)
+            backend = catalog.backend()
+            stage_tasks = StageTasks(backend)
+            work = WorkItems(backend._database)
+            stages = BusinessStages(catalog, root, root, MagicMock())
+            stages.discover(stage_tasks, keys=[asset_id], now=stamp)
+            self.assertEqual(work.counts('evidence'), {'evidence': {'blocked': 1}})
+            self.assertEqual(work.counts('metadata'), {'metadata': {'blocked': 1}})
+            listing = approval(root, row(asset_id, chapter='1'))
+            result = approve_names(catalog, listing, 'review-test', apply_changes=True)
+            self.assertEqual(result['counts'], {'approved': 1})
+            stages.discover(stage_tasks, keys=[asset_id], now=stamp)
+            for queue in ('evidence', 'metadata'):
+                with backend._database.connection() as db:
+                    self.assertEqual(db.execute('SELECT state,wait_reason FROM work_items WHERE stage=%s AND item=%s',
+                                                (queue, asset_id)).fetchone(), ('ready', ''))
+            claimed = work.claim_item('metadata', asset_id, 'test', now=stamp)
+            self.assertIsNotNone(claimed)
+            from library.stage_model import METHODS, Obligation, Task
+            pending = Obligation('metadata', asset_id, claimed.input_rev, METHODS['metadata'])
+            task = Task(pending.key, 'metadata', asset_id, pending.input_revision, pending.method, None, stamp.isoformat())
+            with patch('library.metadata.search') as search:
+                self.assertEqual(stages.execute(task, now=stamp).outcome, 'done')
+                search.assert_not_called()
 
 
 class ApprovalListTests(unittest.TestCase):
@@ -262,7 +355,7 @@ class StandardRefusalTests(unittest.TestCase):
         (publisher.root / target).parent.mkdir(parents=True)
         (publisher.root / target).write_bytes(b'copy')
         publisher.private.mkdir(mode=0o700)
-        publisher.save({series_key('BD', 'Plain Saga') + ':' + digest('1'): {
+        set_publications(publisher, {series_key('BD', 'Plain Saga') + ':' + digest('1'): {
             'asset': key(9), 'sha256': key(9), 'target': target, 'previous': '', 'pending': False}})
         report = approve_names(catalog, standard_list(
             base, standard(review, 'bd/First/First v01.cbz', series='First', volume='1'),
@@ -295,7 +388,7 @@ class StandardRefusalTests(unittest.TestCase):
             (publisher.root / target).write_bytes(b'copy')
             records[series_key('BD', 'Plain Saga') + ':' + digest(issue)] = {
                 'asset': key(number), 'sha256': key(number), 'target': target, 'previous': '', 'pending': False}
-        publisher.save(records)
+        set_publications(publisher, records)
         report = approve_names(catalog, standard_list(
             base, standard(integral, 'manga/Plain Saga/Plain Saga Intégrale 01.cbz', family='Manga', volume='1'),
             standard(suffixed, 'manga/Plain Saga/Plain Saga v01bis.cbz', family='Manga', volume='1bis'),
@@ -396,7 +489,7 @@ class ApprovalTests(unittest.TestCase):
             issues[issue or f'{key(index)}:{key(index)}'] = {
                 'asset': asset, 'sha256': key(index), 'target': target, 'previous': '', 'pending': pending}
         self.reading.private.mkdir(mode=0o700, exist_ok=True)
-        self.reading.save(issues)
+        set_publications(self.reading, issues)
 
     def test_adopts_the_family_that_owns_the_series_folder(self):
         from library.reading import series_key
@@ -460,8 +553,8 @@ class ApprovalTests(unittest.TestCase):
         rows = [row(keys[0], series='', title='New - Story 2'), row(keys[1], series='', title='New Story 2'),
                 row(keys[2], volume='4', title='One'), row(keys[3], volume='04', title='Two')]
         preview = self.approve(catalog, *rows, apply=False)
-        with patch.object(type(self.reading), 'records', autospec=True,
-                          side_effect=type(self.reading).records) as journal:
+        with patch.object(type(self.reading), 'journal', autospec=True,
+                          side_effect=type(self.reading).journal) as journal:
             report = self.approve(catalog, *rows)
         self.assertEqual(journal.call_count, 1 + len(rows))  # Workers can publish between two rows.
         self.assertEqual(preview['assets'], report['assets'])
@@ -650,6 +743,7 @@ class ApprovalTests(unittest.TestCase):
     def test_a_withdrawn_copy_is_not_published(self):
         from library.reading import PublicationWithdrawn
 
+        self.catalog(empty())
         with self.assertRaises(PublicationWithdrawn):
             self.reading.publish(MagicMock(), None, eligible=lambda: False)
         self.assertEqual(self.reading.records(), {})
@@ -1006,7 +1100,7 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
         for apply in (False, True):
             self.assertEqual(self.approve(apply), {'kept_copy_pending': 1})
         self.publisher.private.mkdir(mode=0o700, exist_ok=True)
-        self.publisher.save({f'{key(1)}:{key(1)}': {
+        set_publications(self.publisher, {f'{key(1)}:{key(1)}': {
             'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
             'previous': '', 'pending': False}})
         self.assertEqual(self.approve(), {'already_identified': 1})
@@ -1015,7 +1109,7 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
     def test_a_published_original_keeps_the_duplicate_rules(self):
         self.approve()
         self.publisher.private.mkdir(mode=0o700, exist_ok=True)
-        self.publisher.save({f'{key(1)}:{key(1)}': {
+        set_publications(self.publisher, {f'{key(1)}:{key(1)}': {
             'asset': self.original, 'sha256': key(1), 'target': 'bd/Old Saga/Old Saga v02.cbz',
             'previous': '', 'pending': False}})
         self.admit.publish_asset(self.asset)

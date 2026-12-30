@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import os
 import unittest
 from unittest.mock import Mock
 
@@ -8,7 +9,9 @@ from library.automatic import evidence_version
 from library.business_stages import BusinessStages
 from library.metadata import prepare_enrichment, Providers
 from library.presentation import reader_publication
+from library.primitives import empty
 from library.stage_model import METHODS
+from postgres_fixture import create_store
 
 
 KEY = 'a' * 64
@@ -24,6 +27,7 @@ def snapshot(label, *, pages=22, web=None, adult=True):
 
 
 class PrivateUnitsTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
     def test_confirmed_adult_series_and_chapter_publish_without_earlier_chapters(self):
         from base64 import b64encode
         from dataclasses import replace
@@ -74,6 +78,7 @@ class PrivateUnitsTests(unittest.TestCase):
             original_hash = sha256(source)
             reading = root / 'reading'
             reading.mkdir(mode=0o755)
+            create_store(self, root, empty())
             publisher = ReadingPublisher(reading, root, check_mount=lambda: None)
             book = replace(book, source=source, sha256=original_hash)
             self.assertEqual(publisher.publish(book, target), 'published')

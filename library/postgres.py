@@ -205,7 +205,7 @@ class Database:
         finally:
             if connection is not None:
                 connection.work_failures = None
-                if keep:
+                if keep and key not in _POOL:  # A nested transaction can return its connection first.
                     _POOL[key] = connection
                     # Threads and schemas that are gone leave their idle connection here: keep at most 8 per process
                     # (a test run that creates many stores otherwise exhausts max_connections), oldest first out.

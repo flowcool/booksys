@@ -18,7 +18,7 @@ from library.french_metadata import ONE_SHOT_PROOF_METHOD
 from library.operator_names import REASON as APPROVED_NAME, duplicate
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
-from library.primitives import LibraryError, LibraryLockBusy
+from library.primitives import LibraryError
 from library.reader_selection import (
     READING_ORIGIN, identity, output_pages, same_scan_work, scan_resolution)
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
@@ -28,8 +28,7 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate)
-from library.reading_journal import JournalCache
-from library.reading_relocation import ReadingRelocation
+from library.reading_relocation import collision
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
@@ -111,14 +110,13 @@ class ReadingContinuous:
         self.after = ''
         self.actor = WorkActor(self.store, self.work, 'reading', self.publish,
                                gate=self.publication_gate, claim=self.claim, receipt=self.readback)
-        self.journal_cache: JournalCache = {}
-        self.retirement = (ReadingRetirement(catalog, reception, library, publisher, cache=self.journal_cache)
+        self.retirement = (ReadingRetirement(catalog, reception, library, publisher)
                            if reception else None)
         self.retirement_work = WorkItems(self.store._database, max_attempts={'reading-retire': 3},
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
-        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher, cache=self.journal_cache)
+        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher)
                         if self.retirement and retire_sources else None)
         self.retirement_after = ''
         self.records: dict[str, Record] = {}
@@ -228,7 +226,7 @@ class ReadingContinuous:
                 return self.retirement_actor.step(now=now) if claim else 'idle'
             if closed := self.gate(now):
                 return closed
-            records = self.publisher.records(cache=self.journal_cache)
+            records = self.publisher.records()
             with self.store._database.connection() as db:
                 admissions = self.current_admissions(db)
             if self.retirement_full_at:
@@ -304,7 +302,7 @@ class ReadingContinuous:
         assert self.retirement is not None
         if task.input_revision in (source_retirement.DUPLICATE, source_retirement.BLOCKED):
             return self.retire_source(task.entity)
-        records = self.publisher.records(cache=self.journal_cache)
+        records = self.publisher.records()
         reading = reservation(records, task.entity)
         if reading is None or reading['pending']:
             return StepResult('done', diagnostic={'detail': 'Reading handoff is not complete'})
@@ -458,8 +456,7 @@ class ReadingContinuous:
 
         # Page, recent admissions and priority inputs each contribute at most PAGE rows.
         cleared = [row for row in rechecks if (
-            self.target_available(row[0], row[1], records, published_only=True)
-            if row[-1] == SCAN_WAIT else self.target_available(row[0], row[1], records))]
+            self.target_available(row[0], row[1], published_only=row[-1] == SCAN_WAIT))]
         if cleared:
             with self.store._database.connection(write=True) as db:
                 for asset, operation, method, revision, prior_method, state_at, wait_reason in cleared:
@@ -476,12 +473,10 @@ class ReadingContinuous:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
 
-    def target_available(self, asset: str, operation: str, records: dict[str, Record], *,
-                         published_only: bool = False) -> bool:
+    def target_available(self, asset: str, operation: str, *, published_only: bool = False) -> bool:
         """Check a held destination without claiming work or changing a file."""
         try:
-            locations = self.publisher.locations(records, cache=self.journal_cache)
-            legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
+            records, locations, legacy_keys = self.publisher.journal()
             book = select_candidate(self.catalog, self.library, asset, records,
                                     operation=operation, require_selection=True, allow_integrals=True,
                                     allow_catalogue_one_shots=True, allow_scan_review=True,
@@ -491,7 +486,7 @@ class ReadingContinuous:
             if published_only:
                 return False
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
-            ReadingRelocation(self.publisher).collision(target)
+            collision(target)
             return not (target.exists() or target.is_symlink())
         except (LibraryError, OSError):
             return False
@@ -517,7 +512,7 @@ class ReadingContinuous:
                                wait_for_stage='metadata', recovery_items=pending)
 
     def readback(self, task: Task) -> StepResult:
-        records = self.publisher.records(cache=self.journal_cache)
+        records = self.publisher.records()
         prior = reservation(records, task.entity)
         if prior is None:
             return StepResult('absent')
@@ -529,13 +524,9 @@ class ReadingContinuous:
         if reason := self.gate(now):
             return reason, {}
         try:
-            records = self.publisher.records(cache=self.journal_cache)
-            self.publisher.locations(records, cache=self.journal_cache)
-        except LibraryLockBusy:
-            return 'processing_lock_busy', {}
-        except (LibraryError, OSError):
+            return '', self.publisher.records()
+        except OSError:
             return 'nas_unavailable', {}
-        return '', records
 
     def publication_gate(self, now: datetime) -> str:
         return self.publication_view(now)[0]
@@ -634,8 +625,7 @@ class ReadingContinuous:
 
     def publish(self, task: Task, now: datetime) -> StepResult:
         try:
-            records = self.publisher.records(cache=self.journal_cache)
-            locations = self.publisher.locations(records, cache=self.journal_cache)
+            records, locations, legacy_keys = self.publisher.journal()
             prior = reservation(records, task.entity)
             if prior is not None:
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
@@ -647,7 +637,6 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
             if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
-            legacy_keys = self.publisher.legacy_keys(records, cache=self.journal_cache)
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
@@ -655,14 +644,12 @@ class ReadingContinuous:
             if isinstance(selected, Candidate):
                 receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
                 if receipt is None:
-                    status = self.publisher.publish(selected, None, cache=self.journal_cache, eligible=lambda: not duplicate(
+                    status = self.publisher.publish(selected, None, eligible=lambda: not duplicate(
                         self.store.get('assets', task.entity, media=False, cold=False) or {}))
                     if status != 'already_published':
                         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
-                    records = self.publisher.records(cache=self.journal_cache)
-                    receipt = named_reservation(records, selected,
-                                                self.publisher.locations(records, cache=self.journal_cache),
-                                                self.publisher.legacy_keys(records, cache=self.journal_cache))
+                    records, locations, legacy_keys = self.publisher.journal()
+                    receipt = named_reservation(records, selected, locations, legacy_keys)
                     if receipt is None:
                         raise LibraryError('Published reading reservation disappeared')
             else:

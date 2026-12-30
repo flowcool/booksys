@@ -39,14 +39,34 @@ def build_archive(source: Path, destination: Path, xml: bytes, asset_hash: str, 
             'input_sha256': asset_hash, 'source_asset_sha256': asset_hash}
 
 
-def readback_archive(output: Path, outcome: dict[str, Any]) -> FileIdentity:
+def rewrite_pdf_archive(held: Path, destination: Path, xml: bytes, checksum: str,
+                        proof: dict[str, Any], asset_hash: str) -> dict[str, Any] | None:
+    if (proof.get('format') != 'pdf' or proof.get('transform_version') != VERSION
+            or proof.get('reader_policy') != READER_POLICY or proof.get('source_asset_sha256') != asset_hash
+            or proof.get('input_sha256') != asset_hash):
+        return None
+    from library.decode import run
+
+    try:
+        rewritten = run('transform', held, {'comicinfo': base64.b64encode(xml).decode(),
+                                           'verified_pdf_cbz': checksum}, destination)
+    except (LibraryError, FileNotFoundError):
+        return None
+    if rewritten['status'] != 'validated':
+        return None
+    return {**proof, 'xml_sha256': hashlib.sha256(xml).hexdigest(),
+            'member_order_sha256': rewritten['member_order_sha256'],
+            'tool_versions': {**proof['tool_versions'], **rewritten['tool_versions']}}
+
+
+def readback_archive(output: Path, outcome: dict[str, Any], *, verified_pages: bool = False) -> FileIdentity:
     """Verify the synced CBZ and retain its digest and in-flight file identity."""
     from library.decode import run
 
     stamp = fingerprint(output)
     if not 0 < stamp[2] <= MAX_CBZ_FILE:
         raise LibraryError('File size limit or empty generated CBZ')
-    parsed = run('readback', output, {'decode_pages': outcome['format'] == 'pdf'})
+    parsed = run('readback', output, {'decode_pages': outcome['format'] == 'pdf' and not verified_pages})
     if parsed['status'] != 'validated':
         raise LibraryError(f'CBZ readback could not validate the output: {parsed.get("reason") or parsed["status"]}')
     checks = (

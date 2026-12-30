@@ -17,8 +17,9 @@ from library.primitives import LibraryError
 from library.publication import publication_lock
 from library.reader_selection import identity, work_comparison
 from library.reading import Candidate, Entry, HASH, ReadingPublisher, Record, select_candidate, target_path, target_series
+from library.reading_journal import Journal
 from library.reading_names import path_key
-from library.reading_relocation import ReadingRelocation
+from library.reading_relocation import collision
 from library.work_identity import normalized
 
 
@@ -124,7 +125,7 @@ def checked_candidate(catalog: Catalog, library: Path, publisher: ReadingPublish
     relative = target_path(entry['target'])
     publisher.check_integral(book, relative, records, locations)
     target = publisher.root / relative
-    ReadingRelocation(publisher).collision(target)
+    collision(target)
     for parent in (target.parent.parent, target.parent):
         if parent.exists() or parent.is_symlink():
             publisher.directory(parent)
@@ -139,10 +140,9 @@ def publish_exact(catalog: Catalog, library: Path, publisher: ReadingPublisher,
     if publisher.state != catalog.directory:
         raise LibraryError('Exact publication must use the library state lock')
 
-    def view() -> tuple[dict[str, Record], dict[str, tuple[str, str]], dict[str, str]]:
+    def view() -> Journal:
         publisher.guard()
-        records = publisher.records()
-        return records, publisher.locations(records), publisher.legacy_keys(records)
+        return publisher.journal()
 
     snapshot = view()
     prepared = []

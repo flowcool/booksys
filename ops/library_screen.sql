@@ -8,7 +8,7 @@ WITH members AS (
     SELECT item, false, true FROM work_items
     WHERE stage IN ('evidence', 'metadata', 'copies', 'reading') AND state IN ('ready', 'claimed', 'waiting', 'blocked')
     UNION ALL
-    SELECT unnest(string_to_array(current_setting('booksys.screen_published'), ',')), false, false
+    SELECT asset, false, false FROM reading_publications WHERE NOT pending OR previous <> ''
 ), cohort AS MATERIALIZED (
     SELECT id, bool_or(held) AS held, bool_or(queued) AS queued FROM members GROUP BY id
 )

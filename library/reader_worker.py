@@ -484,13 +484,18 @@ def main() -> None:
                 request = json.loads(sys.stdin.buffer.read(2 * 1024**2))
                 xml = base64.b64decode(request['comicinfo'], validate=True)
                 schema = validate_xml(xml)
+                verified_pdf_cbz = request.get('verified_pdf_cbz')
+                if verified_pdf_cbz and (real != '.cbz' or sha256(path) != verified_pdf_cbz):
+                    raise PendingFile('Held PDF archive does not match the committed digest')
                 destination = work / 'book.cbz'
                 with zipfile.ZipFile(destination, 'x', compression=zipfile.ZIP_STORED) as archive:
                     def write_member(name: str, data: bytes) -> None:
                         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                         info.external_attr = 0o100600 << 16
                         archive.writestr(info, data)
-                    if real == '.pdf':
+                    if verified_pdf_cbz:
+                        output = inspect_archive(path, real, sink=write_member, publication=True, decode_pages=False)
+                    elif real == '.pdf':
                         from library.pdf_pages import convert_pdf_pages
                         output = convert_pdf_pages(path, write_member)
                     else:

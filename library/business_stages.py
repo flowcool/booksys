@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from library.stage_model import Task, Obligation, StepResult, instant, METHODS
 from library.stage_tasks import StageTasks
 from library.telegram_family import METHOD as TELEGRAM_FAMILY_METHOD, with_telegram_family, without_telegram_family
 from library.webtoons import webtoon_origins
+from library.work_items import WorkItems
 
 
 class BusinessStages:
@@ -53,7 +55,7 @@ class BusinessStages:
         methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
                        content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
-                       self._reference_digest, *([rules.source] if (rules := series_blocks.current()).rules else [])])
+                       self._reference_digest, *os.getenv('BOOKSYS_OPERATOR_NAME_SOURCES', '').split(), *([rules.source] if (rules := series_blocks.current()).rules else [])])
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
@@ -92,6 +94,9 @@ class BusinessStages:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
                 references = read_references(self.catalog.directory)
+            if operator_names.approved(asset):
+                for stage in ('evidence', 'metadata'):
+                    WorkItems(backend._database).release(stage, key, now=now, reason='operator_name_required')
             for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
@@ -149,6 +154,11 @@ class BusinessStages:
         if rule := content_screen.operator_rule(state, key):
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
+        if operator_names.name_required(state, key):
+            from library.work_stages import work_stages
+
+            return [Obligation(stage, key, content_screen.METHOD + ':operator-name-required', METHODS[stage], blocked='operator_name_required')
+                    for stage in ('evidence', 'metadata') if stage in work_stages()]
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:

@@ -21,14 +21,14 @@ from library.catalog import Catalog
 from library.locking import check_effect
 from library.operational_state import CopyOperations
 from library.origins import resolve_verified_origin
-from library.primitives import LibraryError, LibraryLockBusy, WorkingState, atomic_yaml, lock, sync_dir
+from library.primitives import LibraryError, WorkingState, atomic_yaml, lock, sync_dir
 from library.publication import Capacity, private_tree, publication_lock, rename_atomic, verify
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.readers import MAX_COMICINFO_BYTES
-from library.reading import Record, ReadingPublisher, configured, target_path
-from library.reading_journal import JournalCache
+from library.reading import ReadingPublisher, configured, target_path
+from library.reading_journal import Journal
 from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, path_key
-from library.reading_relocation import ReadingRelocation, moves_from
+from library.reading_relocation import ReadingRelocation, collision, moves_from
 from library.transform import transform_archive
 
 if TYPE_CHECKING:
@@ -160,9 +160,7 @@ def verify_private_admission(root: Path, path: Path, admission: dict[str, Any]) 
 
 
 class ReadingRetirement:
-    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher, *,
-                 cache: JournalCache | None = None):
-        self.cache: JournalCache = {} if cache is None else cache
+    def __init__(self, store: Catalog, reception: Path, root: Path, reading: ReadingPublisher):
         self.store, self.reception, self.root, self.reading = store, reception, root, reading
         if any(not path.is_absolute() or path.resolve() != path for path in (reception, root, reading.root)):
             raise LibraryError('Retirement requires absolute roots without symlinks')
@@ -195,8 +193,8 @@ class ReadingRetirement:
              sources: SourceRetirement | None = None) -> dict[str, Any]:
         directory = retirement_path(self.root, operation)
         self.reading.guard()
-        reservations = self.reading.records(cache=self.cache)
-        matches = [(issue, row) for issue, row in reservations.items() if row['asset'] == asset]
+        journal = self.reading.journal()
+        matches = [(issue, row) for issue, row in journal.records.items() if row['asset'] == asset]
         if len(matches) != 1 or matches[0][1]['pending']:
             raise LibraryError('Exact completed reading handoff is missing')
         issue, reading = matches[0]
@@ -217,16 +215,16 @@ class ReadingRetirement:
             # The sealed receipt describes the earlier handoff. A completed adult
             # rating move can change its digest without changing that handoff.
             historical = receipt['reading']
-            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache)
+            relocation = ReadingRelocation(self.reading, adult=True)
             relocated = relocation.state()
             if (historical != {**reading, 'sha256': historical['sha256']}
                     or relocated is None or relocated['phase'] != 'complete'
                     or not any(move.issue == issue and move.tag_adult
                                and move.receipt_sha256 == historical['sha256']
-                               for move in relocation.verify_plan(relocated['plan'], reservations))):
+                               for move in relocation.verify_plan(relocated['plan'], journal.records))):
                 raise LibraryError('Retirement receipt differs from the reading handoff')
         current, retained = path / 'book.cbz', directory / 'book.cbz'
-        public = (self._public_copy(issue, reservations)
+        public = (self._public_copy(issue, journal)
                   if action == 'retire-and-reclaim' and receipt is None and sha == published_sha else None)
         private = retained if retained.exists() else current
         private_identity = (fingerprint(private) if (public is not None or sources is not None) and private.exists()
@@ -367,13 +365,10 @@ class ReadingRetirement:
         verify_private_admission(self.root, path, admission)
         return {**result, 'status': 'retired'}
 
-    def _public_copy(self, issue: str, records: dict[str, Record]) -> Path | None:
+    def _public_copy(self, issue: str, journal: Journal) -> Path | None:
+        records, locations, _ = journal
         relative = target_path(records[issue]['target'])
         if self.reading.paused or relative.parts[0] == ADULT_ROOT:
-            return None
-        try:
-            locations = self.reading.locations(records, cache=self.cache)
-        except LibraryLockBusy:
             return None
         target = path_key(str(relative))
         if issue in locations or sum(
@@ -381,14 +376,14 @@ class ReadingRetirement:
         ) != 1:
             return None
         if relative.parts[0] == FAMILY_ROOTS['Periodical']:
-            relocation = ReadingRelocation(self.reading, adult=True, cache=self.cache).state()
+            relocation = ReadingRelocation(self.reading, adult=True).state()
             if relocation and relocation['phase'] == 'complete' and any(
                 move.issue == issue for move in moves_from(relocation['plan'], adult=True)
             ):
                 return None
         public = self.reading.root / relative
         try:
-            ReadingRelocation(self.reading).collision(public)
+            collision(public)
         except LibraryError:
             return None
         self.reading.directory(public.parent.parent)
