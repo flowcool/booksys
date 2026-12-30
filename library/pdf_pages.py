@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,11 @@ from library.primitives import LibraryError
 from library.readers import MAX_EXPANDED, MAX_PAGES
 
 PDF_IMAGE_EXTRACTION_TIMEOUT = 600
+RESOLUTION = 150.0
+# The readback refuses 100 million pixels. JPEG refuses a side of 65,536 pixels.
+MAX_PIXELS = 99_000_000
+MAX_SIDE = 65_000
+IMAGE_SUFFIXES = ('.jpg', '.png', '.jp2', '.tif')
 
 
 def run_poppler(argv: list[str], *, step: str, timeout: int) -> bytes:
@@ -53,8 +59,51 @@ def inspect_pdf(path: Path) -> dict[str, Any]:
     return {'status': 'validated', 'format': 'pdf', 'pages': count, 'embedded': {}}
 
 
+def page_size(page: pikepdf.Page) -> tuple[float, float]:
+    left, bottom, right, top = (float(value) for value in page.mediabox)
+    return abs(right - left), abs(top - bottom)
+
+
+def single_image_page(page: pikepdf.Page) -> bool:
+    """Whether the page only draws one upright image that fills it. Its image file is then the page."""
+    if any(page.obj.get(key) for key in ('/Annots', '/Rotate', '/CropBox')):
+        return False
+    width, height = page_size(page)
+    across, up, x, y = 1.0, 1.0, 0.0, 0.0  # The current scale and origin.
+    saved: list[tuple[float, ...]] = []
+    drawn: list[tuple[float, ...]] = []
+    for step in pikepdf.parse_content_stream(page):
+        operands, name = step.operands, str(step.operator)
+        if name == 'q':
+            saved.append((across, up, x, y))
+        elif name == 'Q' and saved:
+            across, up, x, y = saved.pop()
+        elif name == 'cm':
+            a, b, c, d, e, f = (float(value) for value in operands)
+            if b or c:
+                return False
+            across, up, x, y = across * a, up * d, x + across * e, y + up * f
+        elif name == 'Do':
+            image = page.resources['/XObject'][str(operands[0])]
+            if image.get('/Subtype') != '/Image' or any(
+                    key in image for key in ('/ImageMask', '/Mask', '/SMask', '/Decode')):
+                return False
+            drawn.append((across, up, x, y))
+        elif name not in ('w', 'G', 'g', 'RG', 'rg'):
+            return False
+    left, bottom = float(page.mediabox[0]), float(page.mediabox[1])
+    return len(drawn) == 1 and all(abs(actual - expected) <= 0.01 * size for actual, expected, size in zip(
+        drawn[0], (width, height, left, bottom), (width, height, width, height)))
+
+
 def render_pdf_page(path: Path, index: int) -> bytes:
-    return run_poppler(['pdftoppm', '-r', '150', '-jpeg', '-jpegopt', 'quality=90',
+    with pikepdf.open(path) as pdf:
+        width, height = page_size(pdf.pages[index - 1])
+    resolution = RESOLUTION
+    if width and height:
+        resolution = min(RESOLUTION, 72 * MAX_SIDE / max(width, height),
+                         72 * math.sqrt(MAX_PIXELS / (width * height)))
+    return run_poppler(['pdftoppm', '-r', f'{resolution:g}', '-jpeg', '-jpegopt', 'quality=90',
         '-f', str(index), '-l', str(index), '-singlefile', str(path)],
         step=f'rendering PDF page {index}', timeout=300)
 
@@ -69,13 +118,22 @@ def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
     expanded = 0
     with tempfile.TemporaryDirectory() as directory:
         prefix = Path(directory) / 'img'
-        run_poppler(['pdfimages', '-all', str(path), str(prefix)],
+        run_poppler(['pdfimages', '-all', '-p', str(path), str(prefix)],
                     step='extracting PDF images', timeout=PDF_IMAGE_EXTRACTION_TIMEOUT)
-        images = sorted(Path(directory).iterdir())
-        extracted = len(images) == count and all(p.suffix in ('.jpg', '.png', '.jp2', '.tif') for p in images)
+        # Poppler names each file img-<page>-<number>.
+        images = list(Path(directory).iterdir())
+        by_page: dict[int, list[Path]] = {}
+        for image in images:
+            by_page.setdefault(int(image.stem.split('-')[1]), []).append(image)
+        extracted = {page: files[0] for page, files in by_page.items()
+                     if len(files) == 1 and files[0].suffix in IMAGE_SUFFIXES}
+        if len(extracted) != count or len(images) != count:
+            with pikepdf.open(path) as pdf:
+                extracted = {page: image for page, image in extracted.items()
+                             if image.suffix in ('.jpg', '.png') and single_image_page(pdf.pages[page - 1])}
         for index in wanted:
-            if extracted:
-                image = images[index - 1]
+            if index in extracted:
+                image = extracted[index]
                 data, extension = image.read_bytes(), image.suffix
             else:
                 data, extension = render_pdf_page(path, index), '.jpg'
