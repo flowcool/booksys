@@ -1,6 +1,7 @@
 """One retryable evidence obligation per hash and reader method."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -75,7 +76,12 @@ def obligation(asset: dict[str, Any], asset_id: str, now: datetime) -> Obligatio
         priority = 'new' if recent else 'backfill'
     # Reopen unfinished tasks from the previous routing policy without invalidating page readings.
     input_revision = version if priority == 'new' else digest({'evidence': version, 'route': priority})
-    return Obligation('evidence', asset_id, input_revision, METHODS['evidence'], source=priority)
+    # The scan age alone selects 'new' or 'backfill'. Started work keeps the route that it has.
+    same_input: tuple[str, ...] = ()
+    if priority != 'barcode':
+        same_input = (digest({'evidence': version, 'route': 'backfill'}) if priority == 'new' else version,)
+    return Obligation('evidence', asset_id, input_revision, METHODS['evidence'], source=priority,
+                      same_input=same_input)
 
 
 def waiting_for_evidence(asset: dict[str, Any], asset_id: str, now: datetime) -> bool:
@@ -326,6 +332,8 @@ def execute(catalog: Catalog, reception: Path, task: Task, now: datetime) -> Ste
     if content_screen.apply(state, task.entity):
         return StepResult('done', prepared=catalog.prepare(state))
     pending = obligation(asset, task.entity, now)
+    if pending and task.input_revision in pending.same_input:
+        pending = replace(pending, input_revision=task.input_revision, source=task.source)
 
     def verify_unresolved() -> None:
         current = catalog.backend().get('assets', task.entity, media=False)

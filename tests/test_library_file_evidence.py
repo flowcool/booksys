@@ -416,6 +416,77 @@ class EvidenceStageTests(unittest.TestCase):
         self.sync.assert_called_once()
         self.batch.assert_not_called()
 
+    def row(self, key):
+        with self.catalog.backend()._database.connection() as db:
+            return db.execute("SELECT state,source,attempts FROM work_items WHERE stage='evidence' AND item=%s",
+                              (key,)).fetchone()
+
+    def test_time_alone_does_not_invalidate_a_running_or_queued_attempt(self):
+        running, queued = (letter * 64 for letter in 'ab')
+        for key in (running, queued):
+            self.add_asset(key, arrival=True)
+        actor = self.use_store()
+        later = self.now + timedelta(minutes=10)
+
+        def read(*args, **kwargs):
+            if self.sync.call_count == 1:
+                self.discover(running, later)  # The scan is no longer recent during the step.
+            return 200, json.dumps(self.reply()).encode()
+
+        self.sync.side_effect = read
+        self.discover(running, self.now)
+        self.assertEqual(actor.step(now=self.now), 'done')
+        self.assertEqual(self.row(running), ('done', 'new', 1))
+        self.sync.assert_called_once()
+        # A queued item that no discovery moved keeps its route when the step starts late.
+        self.discover(queued, self.now)
+        self.assertEqual(actor.step(now=later), 'done')
+        self.assertEqual(self.sync.call_count, 2)
+        self.assertEqual(self.catalog.get('assets', queued)['file_evidence']['priority'], 'new')
+        self.batch.assert_not_called()
+
+    def test_waiting_and_failed_items_keep_their_route_and_unstarted_items_move_to_batch(self):
+        waiting, failed, unstarted = (letter * 64 for letter in 'abc')
+        for key in (waiting, failed, unstarted):
+            self.add_asset(key, arrival=True)
+        actor = self.use_store()
+        later = self.now + timedelta(minutes=10)
+        self.sync.side_effect = None
+        self.sync.return_value = (500, b'')
+        self.discover(waiting, self.now)
+        self.assertEqual(actor.step(now=self.now), 'defer')
+        before = self.row(waiting)
+        self.assertEqual(before[:2], ('waiting', 'new'))
+        self.discover(failed, self.now)
+        self.assertTrue(self.work.fail(self.work.claim('evidence', 'worker', now=self.now, item=failed),
+                                       'reader_unavailable', now=self.now))
+        self.discover(unstarted, self.now)
+        for key in (waiting, failed, unstarted):
+            self.discover(key, later)
+        self.assertEqual(self.row(waiting), before)
+        self.assertEqual(self.row(failed)[:2], ('failed', 'new'))
+        self.assertEqual(self.row(unstarted), ('ready', 'backfill', 0))
+        self.sync.reset_mock()
+        self.sync.return_value = (200, json.dumps(self.reply()).encode())
+        self.assertEqual(actor.step(now=self.now + timedelta(minutes=16)), 'done')
+        self.sync.assert_called_once()
+        self.assertEqual(self.catalog.get('assets', waiting)['file_evidence']['priority'], 'new')
+
+    def test_a_real_input_change_still_supersedes_a_running_attempt(self):
+        key = 'a' * 64
+        self.add_asset(key, arrival=True)
+        self.use_store()
+        self.discover(key, self.now)
+        claimed = self.work.claim('evidence', 'worker', now=self.now)
+        state = self.catalog.read()
+        state['assets'][key]['work_result'] = {'status': 'identified', 'work': {
+            'family': 'BD', 'series': 'Asterix', 'number': '19', 'title': 'Le devin'}}
+        self.catalog.save(state, expected=state['revision'])
+        self.discover(key, self.now)
+        self.assertEqual(self.row(key), ('claimed', 'barcode', 1))
+        self.assertTrue(self.work.done(claimed, now=self.now))
+        self.assertEqual(self.row(key), ('ready', 'barcode', 0))
+
     def test_batch_results_commit_three_members_and_allow_the_next_batch(self):
         members = [letter * 64 for letter in 'abc']
         next_member = 'd' * 64
