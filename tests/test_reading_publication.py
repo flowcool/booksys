@@ -456,11 +456,22 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.publish(updated, target), 'already_published')
         self.assertEqual((self.root / target).read_bytes(), b'first')
 
-        second = self.candidate(b'new arrival', title='The second', asset='b', issue='2')
+        second = self.candidate(b'new arrival', title='The second', asset='b', series='Old Series', issue='2')
         next_target = 'bd/Old series/Old series v02 - The second.cbz'
         self.publisher.publish(second, next_target)
         self.assertEqual(len(list((self.root / 'bd/Old series').glob('*.cbz'))), 2)
         self.assertEqual((self.root / next_target).read_bytes(), b'new arrival')
+
+    def test_adult_volume_uses_the_folder_of_the_same_series_in_another_family(self) -> None:
+        first = self.candidate(family='Manga', series='Sample Saga')
+        first_target = 'adult/Sample Saga/Sample Saga v01.cbz'
+        (self.root / first_target).parent.mkdir(parents=True)
+        (self.root / first_target).write_bytes(b'first')
+        set_publications(self.publisher, {first.issue_key: {
+            'asset': first.asset, 'sha256': first.sha256, 'target': first_target,
+            'previous': '', 'pending': False}})
+        second = self.candidate(b'second', title='', asset='b', family='BD_X18', series='Sample saga', issue='2')
+        self.assertEqual(self.publisher.target(second), 'adult/Sample Saga/Sample Saga v02.cbz')
 
     def test_finalized_asset_does_not_read_edited_or_deleted_public_file(self) -> None:
         from unittest.mock import patch

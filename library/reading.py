@@ -543,10 +543,16 @@ class ReadingPublisher:
             raise WorkHeld('Relocated series has conflicting folders', reason='conflict_wait')
         folder = next(iter(folders), target.parent)
         folder_key = path_key(str(folder))
-        if folder.name != ONE_SHOTS and any(
-                path_key(path.rpartition('/')[0]) == folder_key
-                for key, (path, alias) in effective.items() if not (alias or key).startswith(prefix)):
+        allowed: tuple[str, ...] = (prefix,)
+        if folder.parts[0] == 'adult':
+            allowed += tuple(replace(book, family=family).series_key + ':' for family in COMIC_FAMILIES)
+        same = [(Path(path).parent, alias or key) for key, (path, alias) in effective.items()
+                if path_key(path.rpartition('/')[0]) == folder_key]
+        if folder.name != ONE_SHOTS and any(not identity.startswith(allowed) for _, identity in same):
             raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
+        exact_folders = {parent for parent, _ in same}
+        if len(exact_folders) == 1:
+            folder = next(iter(exact_folders))
         filename = target.name
         if folder != target.parent:
             filename = folder.name + filename.removeprefix(target.parent.name)
