@@ -1197,7 +1197,12 @@ class ContinuousReadingTests(unittest.TestCase):
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-url', {'series': 'Old series'}, 'bd/Old series/Old series Hors-série 02 - Album seul.cbz', ''),
+            ('hs-cached-series', {}, 'bd/Old series/Old series Hors-série - Album seul.cbz', ''),
+            ('hs-year', {'series': 'Old series', 'number': '1980'}, 'bd/Old series/Old series Hors-série 1980 - Album seul.cbz', ''),
+            ('hs-missing-series', {}, '', 'Reading series is unconfirmed'),
+            ('first-print', {'series': 'Old series'}, 'bd/Old series/Old series v02 - Album seul.cbz', ''),
+            ('limited-print', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-replaced', {}, '', 'Special edition is not a reading one-shot'),
             ('rejected-replacement', {}, 'bd/_oneshots/Album seul.cbz', ''),
@@ -1234,8 +1239,12 @@ class ContinuousReadingTests(unittest.TestCase):
                              else 'Old series (2020) #INT005 - Complete.cbz')
                     source = original.rename(original.with_name(label))
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
-                album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
-                             if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
+                code = {'special-url': 'HS2', 'hs-cached-series': 'HS', 'hs-year': 'HS1980',
+                        'hs-missing-series': 'HS', 'first-print': 'Tome-2TT', 'limited-print': 'Tome-2TL',
+                        'special-cached': 'TL'}.get(case)
+                album_url = 'https://www.bedetheque.com/BD-Album-seul-123.html'
+                if code:
+                    album_url = album_url.replace('-Album-', f'-{code}-Album-')
                 if case in ('existing-integral', 'contradiction'):
                     code = 'INT05' if case == 'existing-integral' else 'INT'
                     album_url = album_url.replace('-Album-', f'-{code}-Album-')
@@ -1249,6 +1258,8 @@ class ContinuousReadingTests(unittest.TestCase):
                 special_page = (f'<link rel="canonical" href="{album_url}">'
                                 '<meta itemprop="name" content="Album seul">'
                                 '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>')
+                if case == 'special-cached':
+                    special_page = special_page.replace('>HS2<', '>TL<')
                 if case in ('rejected-page', 'special-replaced', 'rejected-replacement'):
                     rejected_page = special_page.replace('Album seul', 'Other album')
                     cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
@@ -1268,6 +1279,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     cache.retain(album_url, {'status': 'ok', 'body':
                         special_page.replace('Album seul', 'Different album') if case == 'rejected-replacement'
                         else special_page})
+                if case == 'hs-cached-series':
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body': '<h1><a>Old series</a></h1>' + special_page})
                 cutoff = datetime.now(timezone.utc)
                 operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':
@@ -1277,6 +1291,9 @@ class ContinuousReadingTests(unittest.TestCase):
                 if case == 'existing-integral':
                     previous = Candidate('f' * 64, asset_id, source, 'BD', 'Club', '4', '', integral=True)
                     publisher.publish(previous, 'bd/Club/Club Intégrale 04.cbz')
+                if case == 'special-url':
+                    previous = Candidate('f' * 64, asset_id, source, 'BD', 'Old series', '2', '')
+                    publisher.publish(previous, 'bd/Old series/Old series v02.cbz')
                 backfill = case == 'backfill'
                 if backfill:
                     cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -1303,11 +1320,17 @@ class ContinuousReadingTests(unittest.TestCase):
                 elif target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
+                    if case == 'special-url':
+                        self.assertTrue((reading / 'bd/Old series/Old series v02.cbz').is_file())
+                        self.assertEqual(len(publisher.records()), 2)
+                    if case == 'first-print':
+                        normal = Candidate('f' * 64, asset_id, source, 'BD', 'Old series', '2', '')
+                        self.assertIn(normal.issue_key, publisher.records())
                     if case in ('adult-series', 'adult-one-shot'):
                         with ZipFile(reading / target) as archive:
                             self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
-                    refused = case.startswith('special-')
+                    refused = case.startswith('special-') or case == 'limited-print'
                     self.assertEqual(outcome, 'failed' if refused else 'blocked')
                     event = continuous.work.events('reading', asset_id)[0]
                     self.assertIn(error, event[3])

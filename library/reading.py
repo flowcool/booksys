@@ -22,7 +22,7 @@ from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
 from library import content_screen, operator_names, reading_journal
-from library.french_metadata import parse_album_special, special_album_url
+from library.french_metadata import parse_album_page, parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
 from library.postgres import Database
@@ -392,10 +392,36 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     unnumbered = not integral and raw_number in ('', None) and set(proof) <= {'reference', 'standalone'}
     standalone_fields = (bool(title) and unnumbered
                          and (not series or normalized(series, 'series') == normalized(title, 'title')))
-    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and unnumbered else ()
+    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and not integral else ()
     catalogue_title = (title or series) if 'title' not in conflicts else ''
-    catalogue_one_shot = allow_catalogue_one_shots and bool(albums and catalogue_title.strip())
-    if proof.get('standalone') or standalone or catalogue_one_shot:
+    catalogue_one_shot = allow_catalogue_one_shots and unnumbered and bool(albums and catalogue_title.strip())
+    editions = {match.groups() if (match := re.search(r'-(?:HS([0-9]*)|Tome-([0-9]+)TT)(?=-)',
+                                                       urlsplit(url).path, re.I)) else None for url in albums}
+    if len(editions) == 1 and None not in editions and set(proof) <= {'reference', 'standalone'}:
+        edition = next(iter(editions))
+        assert edition is not None
+        special, volume = edition
+        if not normalized(series, 'series'):
+            store = catalog.backend()
+            cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
+            for url in albums:
+                page = cache.get(url)
+                if page and page.get('status') == 'ok':
+                    body = page.get('body', '')
+                    if not rejected_album_page(work, url, body):
+                        series = parse_album_page(body, url, '').series or ''
+                        if series:
+                            break
+            if not normalized(series, 'series'):
+                raise WorkHeld(UNCONFIRMED_SERIES, reason='identity_unknown')
+        if special is not None:
+            number = normalized(special, 'number') if special else ''
+            issue = 'h' + (number or ' ' + normalized(title, 'title'))
+            name = ReadingName(family, series, title, issue=number, kind='special', adult=adult)
+            name.target()
+            return Candidate(asset_id, '', Path(), family, series, issue, title, name=name)
+        raw_number = volume
+    elif proof.get('standalone') or standalone or catalogue_one_shot:
         if not catalogue_one_shot and (not standalone_fields or (status != 'identified' and not standalone)):
             raise WorkHeld('Standalone proof contradicts the accepted work', reason='identity_unknown')
         if (any(special_album_url(url) for url in albums)
