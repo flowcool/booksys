@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+from runpy import run_path
 import threading
 import unittest
 from email.message import Message
@@ -181,6 +182,24 @@ class CommonSolverTests(unittest.TestCase):
 
 
 class EndpointTests(unittest.TestCase):
+    def test_solver_budget_uses_the_new_setting_then_the_legacy_setting(self):
+        cases = (
+            ({}, 120),
+            ({"BOOKSYS_BYPARR_BUDGET": "300"}, 300),
+            ({"BOOKSYS_SOLVER_BUDGET": "180", "BOOKSYS_BYPARR_BUDGET": "300"}, 180),
+        )
+        for environment, expected in cases:
+            with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True):
+                client_type = run_path(transport.__file__)["Solver"]
+                self.assertEqual(client_type("http://127.0.0.1:8191/v1").timeout, expected)
+
+    def test_invalid_budget_refuses_startup(self):
+        for name in ("BOOKSYS_SOLVER_BUDGET", "BOOKSYS_BYPARR_BUDGET"):
+            for value in ("0", "-1", "invalid", "1.5"):
+                with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "BOOKSYS_SOLVER_BUDGET must be a positive integer"):
+                        run_path(transport.__file__)
+
     def test_only_the_named_host_joins_the_local_ones(self):
         cases = (
             ('', 'http://127.0.0.1:8191/v1', True),

@@ -17,7 +17,8 @@ reads. Restarting the process clears that session.
 
 For a rolling upgrade, the old `--byparr` spelling and
 `BOOKSYS_BYPARR_BUDGET` remain aliases for the shared solver client.
-Use the new names in new configurations.
+Use the new names in new configurations. Solver events now use `stage=solver`.
+Update collector log filters that match `stage=byparr`.
 
 See the [limit audit](audit-limits.md) for the resource guards.
 
