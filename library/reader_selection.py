@@ -153,7 +153,9 @@ def recheck_reviews(catalog: Catalog, assets: list[str], library: Path | None, *
                     raise LibraryError('Reading copy already reserved')
                 action, peer = service.check_scan_choice(book, asset['admission']['operation'], journal, preview=True)
                 if action in ('replace', 'retain'):
-                    peer = journal.records[peer]['asset']
+                    prior = journal.records[peer]
+                    row['target'] = journal.locations.get(peer, (prior['target'], ''))[0] or prior['target']
+                    peer = prior['asset']
                 other = store.get('assets', peer, media=False) if peer else None
                 row.update(action=action if book.scan_comparable else 'publish, not compared',
                            peer=peer, peer_title=label(other or {}))

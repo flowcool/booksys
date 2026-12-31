@@ -26,7 +26,7 @@ from library.reading_journal import Journal
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, PublicationWithdrawn, Record, ReadingAdultConflict, ReadingFamilyUnconfirmed,
+                             Candidate, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate, target_path)
@@ -35,7 +35,7 @@ from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
 from library.work_actor import WorkActor
-from library.work_items import Item, WorkHeld, WorkItems, WorkRefused, WorkWait
+from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -487,7 +487,8 @@ class ReadingContinuous:
             if not isinstance(book, Candidate):
                 return not book['pending']
             if prior := named_reservation(records, book, locations, legacy_keys):
-                return not prior['pending']
+                return not prior['pending'] and (not book.scan_comparable or self.check_scan_choice(
+                    book, operation, Journal(records, locations, legacy_keys))[0] != 'publish')
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
             collision(target)
             return not (target.exists() or target.is_symlink())
@@ -616,10 +617,9 @@ class ReadingContinuous:
                 if (not isinstance(scan, Candidate) or not scan.scan_comparable
                         or named_reservation(records, scan, locations, legacy_keys)):
                     continue
-            except (ScreenedPublication, WorkRefused, ReadingFamilyUnconfirmed, ReadingAdultConflict,
-                    ReadingSelectionPending, WorkHeld, ReadingPeriodicalConflict):
+                other_pages = self.scan_pages(scan.source)
+            except LibraryError:
                 continue
-            other_pages = self.scan_pages(scan.source)
             other_rank = median(p['width'] * p['height'] for p in other_pages), other['size'], peer
             if other_rank > rank and match_share(pages, other_pages) >= SAME_ALBUM_THRESHOLD:
                 return 'wait', peer

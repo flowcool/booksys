@@ -1154,9 +1154,26 @@ class ReaderSelectionTests(unittest.TestCase):
         service.discover(datetime.now(timezone.utc))
         for _ in range(3):
             service.step()
-        (published,) = service.publisher.records().values()
+            if service.publisher.records():
+                break
+        issue, = service.publisher.records()
+        published = service.publisher.records()[issue]
         self.assertEqual(publishing['target'], published['target'])
         self.assertEqual(published['asset'], second)
+        service.work.add('reading', first, input_rev=copies[0]['id'], method=service.method,
+                         blocked='reading_scan_choice')
+        relocated = str(Path(published['target']).with_name('Relocated.cbz'))
+        with patch('library.reading.require_reading_mount'), patch.dict(
+                os.environ, BOOKSYS_READING_PUBLICATION_PAUSE='1', BOOKSYS_READING_ROOT=str(service.publisher.root),
+                BOOKSYS_NAS_WRITER_UID=str(os.getuid()), BOOKSYS_READING_NFS_SOURCE='fixture'):
+            for target in (published['target'], relocated):
+                if target == relocated:
+                    (service.publisher.root / published['target']).rename(service.publisher.root / target)
+                    set_publications(service.publisher, {issue: published}, {issue: (target, '')})
+                retained, = run(parser().parse_args(command))['reviews']
+                self.assertEqual((retained['action'], retained['peer'], retained['target']), ('retain', second, target))
+        for _ in range(3):
+            service.step()
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
 
@@ -1260,6 +1277,30 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(service.step(), 'done')
         self.assertEqual(service.step(), 'done')
         self.assertEqual({row['asset'] for row in service.publisher.records().values()}, {first, second})
+
+    def test_scan_skips_an_unreadable_private_peer(self):
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(width=180, height=160))
+        copies = [admission.publish_asset(key) for key in (first, second)]
+        (admission.root / copies[1]['target'] / 'book.cbz').write_bytes(b'truncated CBZ')
+        now = datetime.now(timezone.utc)
+        for index, key in enumerate((first, second)):
+            service.work.add('reading', key, input_rev=copies[index]['id'], method=service.method,
+                             now=now + timedelta(microseconds=index))
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual({row['asset'] for row in service.publisher.records().values()}, {first})
+
+    def test_different_pages_with_same_issue_stay_held_after_discovery(self):
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(range(5, 10)))
+        admission.publish_asset(first)
+        self.assertEqual(service.step(), 'done')
+        admission.publish_asset(second)
+        self.assertEqual(service.step(), 'blocked')
+        self.assertEqual(service.work.counts('reading'), {'reading': {'done': 1, 'blocked': 1}})
+        service.after = ''
+        service.discover(datetime.now(timezone.utc), full=True)
+        self.assertEqual(service.work.counts('reading'), {'reading': {'done': 1, 'blocked': 1}})
 
     def test_scan_does_not_wait_for_peer_with_path_conflict(self):
         from library.reading import candidate
