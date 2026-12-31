@@ -227,19 +227,3 @@ class WorkingState(CatalogState):
         self.original = copy.deepcopy(dict(state))
         self.media_omitted = False
         self.conflict: dict[str, Any] | None = None
-
-
-@contextmanager
-def catalogue_commit_lock(directory: Any, *, wait: bool) -> Iterator[None]:
-    """Serialize only the short commit; scoped writers allow bounded contention."""
-    import time
-    from library.locking import bounded_acquisition, acquisition_deadline
-    if not wait:
-        with lock(directory/'library.lock', blocking=False):
-            yield
-        return
-    stop = min(acquisition_deadline.get() or time.monotonic()+10, time.monotonic()+10)
-    # The mutex keeps its own 500 ms bound. Its internal acquisition deadline
-    # must not replace the worker's total ten-second database budget.
-    with bounded_acquisition(stop), lock(directory/'library.lock'):
-        yield

@@ -176,7 +176,7 @@ class Release:
         released = 0
         for source, _, package in chosen:
             if any(p['pid'] == package['pid'] and same_package(package, p) for p in remaining):
-                continue  # Still there: stays 'deleting'; the next run never resends it.
+                continue  # Still there: stays 'deleting'; reconcile() proves the package again, then resends.
             operation = records[source]
             operation.update(phase='retired', confirmed_at=now())
             history.retire(source, operation)

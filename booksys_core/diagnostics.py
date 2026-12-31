@@ -391,22 +391,6 @@ def emit(*, service: str, stage: str, code: str, reason: str = 'none', **fields:
         return False
 
 
-def relay(value: dict[str, Any]) -> bool:
-    """Relay a validated child record without replacing its identity or time."""
-    global _default, _failed_emissions
-    try:
-        checked = validate(value)
-        with _emit_lock:
-            if _default is None:
-                import atexit
-                _default = Emitter()
-                atexit.register(_default.close)
-            return _default.emit(checked)
-    except (ValueError, TypeError, OSError):
-        _failed_emissions += 1
-        return False
-
-
 def degradation() -> dict[str, int]:
     value = _default.degradation() if _default else {'dropped_count': 0, 'rejected_count': 0, 'queued_count': 0}
     return {**value, 'rejected_count': value['rejected_count']+_failed_emissions}

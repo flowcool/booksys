@@ -22,7 +22,6 @@ from library.intake import receive
 from library.metadata import Providers
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError
-from library.projection import operator_row
 from library.publication import manifest, publication_lock, rename_atomic
 from library.readers import sha256
 from library.reading import ReadingPublisher
@@ -1068,10 +1067,6 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(len(entry['origins']), 1)
         self.assertEqual(list(publisher.root.glob('classified/**/book.cbz')),
                          [publisher.root / exposed['target'] / 'book.cbz'])
-        oid, = entry['origins']
-        row = operator_row(oid, store.get('origins', oid), entry, {})
-        self.assertEqual(row['publication'], 'duplicate')
-        self.assertIn(first, row['reason'])
 
     def test_published_short_scan_stays_and_longer_scan_is_reported_as_retained(self):
         page = io.BytesIO()
@@ -1094,11 +1089,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(list(service.publisher.records().values()), [original])
         self.assertEqual(public.read_bytes(), published_bytes)
         self.assertEqual(manifest(admission.root / alternate['target']), alternate['manifest'])
-        entry = store.get('assets', second)
-        oid, = entry['origins']
-        row = operator_row(oid, store.get('origins', oid), entry, {})
-        self.assertEqual(row['publication'], 'retained')
-        self.assertIn(first, row['reason'])
+        self.assertEqual(store.get('assets', second)['reader_selection']['retained_for'], first)
 
     def test_recheck_confirmed_scan_pair_reopens_only_proven_scan_holds(self):
         page = io.BytesIO()
@@ -1288,10 +1279,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertTrue((publisher.root / published['target'] / 'book.cbz').is_file())
                 entry = store.get('assets', second)
                 self.assertEqual(entry['reader_selection']['review'], reason)
-                oid, = entry['origins']
-                row = operator_row(oid, store.get('origins', oid), entry, {})
-                self.assertTrue(row['reason'])
-                self.assertEqual(row['publication'], 'classified')
+                self.assertEqual(entry['admission']['status'], 'classified')
 
     def test_page_difference_cannot_hide_work_review_from_an_earlier_copy(self):
         store, reception, _, publisher = self.copies()

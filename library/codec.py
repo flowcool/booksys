@@ -110,18 +110,3 @@ def decode(payload: str) -> Any:
 
 def value_digest(value: Any) -> str:
     return hashlib.sha256(encode(value).encode()).hexdigest()
-
-
-def state_digest(state: dict[str, Any]) -> str:
-    """Streaming semantic digest; media strings are never concatenated globally."""
-    from library.primitives import TABLES
-    result = hashlib.sha256()
-    def add(value: Any) -> None:
-        raw = encode(value).encode()
-        result.update(len(raw).to_bytes(8, 'big')); result.update(raw)
-    add({key: state[key] for key in ('schema', 'revision', 'ledger')})
-    for kind in TABLES:
-        add(kind)
-        for ident in sorted(state[kind]):
-            add([ident, state[kind][ident]])
-    return result.hexdigest()

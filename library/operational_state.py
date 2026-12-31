@@ -336,15 +336,6 @@ class CollectorState:
             return self.native_view_in(db, queue, kind)
 
 
-def native_input_guards(binding: dict[str,Any]) -> set[str]:
-    """The same concrete keys guard canonical writers and native task claims."""
-    kind,identity=binding['kind'],binding['identity']
-    if kind=='category':
-        return {'category:'+identity,'collection-checkpoint:schedule'}
-    if kind=='submission':return {'submission:'+identity}
-    raise LibraryError('Invalid native source binding')
-
-
 def native_input(db: DeadlineConnection, binding: dict[str,Any], queue: str, *, active: bool=False) -> tuple[str,str,str] | None:
     """Read one bound canonical source. Never read the complete monitor."""
     from library.native_projection import project
@@ -672,9 +663,6 @@ class NativeHistory:
             self._database, 'validated-retirements', self.RETIREMENT_TABLES, load, detached=False)
         return value
 
-    def retirement_sources(self) -> frozenset[str]:
-        return self._retirement_view().sources
-
     def pending_releases(self) -> dict[str, Any]:
         from library.versioned import cached
         from retirement_history import validate_history
@@ -697,11 +685,6 @@ class NativeHistory:
         with self._database.connection(write=True) as db:
             guards(db,{'retirement-acquisition:'+source})
             retain_retirement(db,source,value)
-
-    def retirement_cursor(self, source: str) -> None:
-        with self._database.connection(write=True) as db:
-            db.execute('INSERT INTO retirement_cursor VALUES (1,%s) ON CONFLICT(singleton) DO UPDATE SET source=excluded.source',(source,))
-
 
 class CopyOperations:
     def __init__(self, database: Database, namespace: str):
@@ -778,15 +761,3 @@ def source_binding(db: DeadlineConnection, task: Task) -> dict[str,Any] | None:
     if binding.get('registration_kind')!=registration.get('kind','monitor'):
         raise LibraryError('Invalid native registration binding')
     return binding
-
-
-def native_validation(*,tasks: list[Task],db: DeadlineConnection) -> tuple[str,set[str]]:
-    values=[];keys:set[str]=set()
-    for task in tasks:
-        if not task.source:continue
-        binding=source_binding(db,task)
-        if binding is not None:
-            keys.update(native_input_guards(binding))
-            values.append([task.key,binding,native_input(db,binding,task.stage)])
-        else:values.append([task.key,None])
-    return digest(values),keys

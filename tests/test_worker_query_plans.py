@@ -179,7 +179,6 @@ class WorkerQueryPlans(unittest.TestCase):
                                  'origin_parent'} <= large)
                 recorder = Recorder(db)
                 first = hashlib.sha256((1).to_bytes(4, 'big')).hexdigest()
-                revised = sorted(hashlib.sha256(n.to_bytes(4, 'big')).hexdigest() for n in range(1, 8))
                 closure = sorted(hashlib.sha256(n.to_bytes(4, 'big')).hexdigest() for n in range(1, 10))
                 source_two = 'source-' + hashlib.sha256((2).to_bytes(4, 'big')).hexdigest()
 
@@ -198,7 +197,6 @@ class WorkerQueryPlans(unittest.TestCase):
                     ('work claim', lambda: work.claim('copies', 'test', now=NOW).item, first),
                     ('idle reading claim', lambda: work.claim('reading', 'test', now=NOW, method='current',
                                                              wait_for_stage='metadata'), None),
-                    ('changed assets', lambda: store.changed_ids('assets', 1), revised),
                     ('changed closure', changed_closure, closure),
                     ('live or changed submissions',
                      lambda: sorted(collector.queued_submissions(pids=[1], sources=[source_two])),

@@ -60,6 +60,30 @@ class SourceInputWriteTests(unittest.TestCase):
             updated, _ = policy._scan_projection(journal, 'collection')
             self.assertEqual(updated.view['items']['category-' + digest(category)]['blocked'], 'remote_review_block')
 
+    def test_a_failed_source_gives_its_turn_to_the_next_source(self) -> None:
+        now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store: Store = create_store(self, root, empty())  # type: ignore[no-untyped-call]
+            policy = SourcePolicy(root / 'task-policy.yaml', store=store)
+            tasks = StageTasks(store, policy=policy)
+            names = {policy.register(queue, root / 'monitor.yaml')[0]: queue for queue in ('collection', 'routing')}
+            served: list[str] = []
+
+            def scan(queue: str, *_: object, **__: object) -> Scan:
+                served.append(queue)
+                return Scan(blocked='synthetic failure')
+
+            before = policy.sources()
+            with patch.object(tasks, 'scan', side_effect=scan):
+                for _ in range(3):
+                    tasks.scan_next(now=now)
+                self.assertEqual(sorted(served), ['collection', 'routing'])
+                tasks.scan_next(now=now + timedelta(seconds=60))
+            self.assertEqual(served[2], served[0])
+            for source, record in policy.sources().items():
+                self.assertEqual(record['cursor'], before[source]['cursor'], names[source])
+
     def test_collection_poll_only_writes_changed_inputs(self) -> None:
         now = datetime(2026, 12, 6, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as directory, \

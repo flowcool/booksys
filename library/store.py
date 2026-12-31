@@ -392,13 +392,6 @@ class Store:
                 'after': items[-1]['id']}).encode()).decode() if len(rows) > limit else None
             return {'revision': revision, 'items': items, 'cursor': next_cursor}
 
-    def changed_ids(self, kind: str, since_revision: int) -> list[str]:
-        """Ids written after a catalogue revision: a commit at revision R stamps its rows R+1."""
-        self._kind(kind)
-        with self._database.connection() as db:
-            self.verify(db)
-            return [row[0] for row in db.execute(f'SELECT id FROM {kind} WHERE revision > %s ORDER BY id', (since_revision,))]
-
     def classified_works(self, *, include_excluded: bool = False) -> list[tuple[str, dict[str, Any]]]:
         """Read the stored identity projection in publication order."""
         with self._database.connection() as db:

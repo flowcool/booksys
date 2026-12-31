@@ -21,17 +21,6 @@ class DiagnosticTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 parse_event(json.dumps({**value, **fields}))
 
-    def test_public_relay_preserves_child_identity_and_registers_drain(self):
-        from unittest.mock import patch, Mock
-        from booksys_core import diagnostics
-        child = event(service='library', stage='local', code='progress', reason='none')
-        sink = Mock()
-        with patch.object(diagnostics, '_default', None), patch.object(diagnostics, 'Emitter', return_value=sink), \
-             patch('atexit.register') as registration:
-            self.assertTrue(diagnostics.relay(child))
-            sink.emit.assert_called_once_with(child)
-            registration.assert_called_once_with(sink.close)
-
     @unittest.skipUnless(os.path.isdir('/proc/self/task'), 'Linux thread counters required')
     def test_idle_writer_has_no_periodic_wakeups(self):
         from pathlib import Path
