@@ -307,7 +307,9 @@ The running implementation is not evidence that this accepted change is delivere
 27. Blocked series (Florent, 29 December 2026). The operator can keep a list
     of series to block on arrival. The list stays outside the repository. Each
     rule has a stable ID, its Telegram sources, and exact series names or
-    anchored patterns.
+    anchored patterns. A rule can also list `titles`. Each title needs four
+    letters or digits and matches consecutive whole words anywhere in one label.
+    If a title rule omits sources, it covers all adult sources.
     Compare a rule with the file name, the path in a bundle, the caption lines
     and the index title. Ignore case, accents and punctuation. A name must equal
     the whole text, or the series before an explicit volume or chapter number.
@@ -318,7 +320,11 @@ The running implementation is not evidence that this accepted change is delivere
     the next stage for a file that is already recorded, before a page reading,
     a provider call or a publication. Only the operator command
     `clear-content-block` can remove the exclusion of an exact file.
-    Do not change the record of a published file, also when its private copy goes
+    Run the preview before each new title. Only a title match also excludes
+    a published book. With `BOOKSYS_SOURCE_RETIREMENT=adult`, delete the public
+    file first, then private copies and sources. Keep the reservation.
+    Deletion of a published book is final.
+    For names and patterns, keep a published file even when its private copy goes
     back to the holding area. Report it to the operator. The proof is a committed
     copy in the classified collection: only such a file can have a reading
     receipt. A classified file without a publication is excluded when reading

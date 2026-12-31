@@ -57,6 +57,16 @@ class RuleTests(unittest.TestCase):
             'size': 1, 'sha256': 'a' * 64, 'completion_proof': 'native', 'completion_ref': 'receipts/1.json',
             'caption': caption}, scope)[1]
 
+    def test_titles_match_consecutive_words(self):
+        path = configure(self, self.folder, 'schema: 1\nrules: [{id: t, titles: ["5 five", "femme objet", five]}]')
+        rules = series_blocks.load(path)
+        for label, expected in (('[Oh! Great] 5 ~FIVE~ [English]@BD_fr.cbz', 't'),
+                                ('Pin-up 3 - Femme-objet - Aslan.cbz', 't'), ('fiveteen.cbz', '')):
+            self.assertEqual(series_blocks.match(rules, {'o': self.origin(label)}), expected)
+        path.write_text('schema: 1\nrules: [{id: t, titles: ["a-12"]}]')
+        with self.assertRaises(LibraryError):
+            series_blocks.load(path)
+
     def test_matches_exact_names_and_anchored_patterns(self):
         rules = series_blocks.load(configure(self, self.folder))
         for name, caption, expected in (
@@ -96,6 +106,7 @@ class RuleTests(unittest.TestCase):
             'no name': rule, 'empty name': rule + '    names: ["--"]', 'number': rule + '    names: [300]',
             'one text': rule + '    names: Area', 'typing error': rule + '    name: [Area]',
             'repeated key': rule + '    names: [Area]\n    names: [Other]',
+            'title scope': rule.replace('BD_X18', 'N_art_BD_FR') + '    titles: [Area]',
             'source': rule.replace('BD_X18', 'Unknown') + '    names: [Area]',
             'repeated ID': rule + '    names: [Area]\n' + rule[rule.index('  - id'):] + '    names: [Other]',
             'open pattern': rule + "    patterns: ['area']", 'empty pattern': rule + "    patterns: ['^.*$']",
@@ -341,7 +352,12 @@ class SeriesBlockTests(unittest.TestCase):
             self.catalog.save(current, expected=current['revision'])
             successors = []
             prepared = receive_external(self.catalog, oid, at=cutoff, successors=successors)
-        self.assertEqual(prepared.change.upserts['assets'][digest]['operator_block']['rule'], 'rule-1')
+            self.assertEqual(prepared.change.upserts['assets'][digest]['operator_block']['rule'], 'rule-1')
+            self.assertEqual(successors, [])
+            path.write_text('schema: 1\nrules: [{id: title, titles: [Area]}]')
+            series_blocks.refresh()
+            prepared = receive_external(self.catalog, oid, at=cutoff, successors=successors)
+        self.assertTrue(prepared.change.upserts['assets'][digest]['operator_block']['published'])
         self.assertEqual(successors, [])
 
     def test_preview_command_changes_nothing(self):

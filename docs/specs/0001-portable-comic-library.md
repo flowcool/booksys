@@ -130,10 +130,9 @@ Three classes are eligible:
   duplicate must have no reading receipt of its own. Booksys also deletes its
   private CBZ files. A duplicate that reader selection found alone is not in
   this class.
-- An asset that an operator series rule blocks. No publication is necessary. If
-  the asset has a reading receipt, Booksys deletes nothing and reports it: the
-  operator decides.
-  Booksys also deletes its private CBZ files.
+- An asset that an operator series rule blocks. No publication is necessary. With
+  a reading receipt, only a title match permits deletion. Delete the public
+  file first, then the private copies and the source. Keep the reservation.
   The automatic text screen alone does not make an asset eligible.
 
 All linked files of the asset must pass, or none is deleted. Each file must be a

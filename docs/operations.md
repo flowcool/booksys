@@ -688,8 +688,13 @@ rules:
   - id: rule-2
     sources: [BD_X18]
     patterns: ['^example saga( part \d+)?$']
+  - id: rule-3
+    titles: ["5 five", "femme objet"]
 ```
 
+- `titles` match consecutive whole words anywhere in one label. Use at least
+  four letters or digits. Without `sources`, the rule covers all adult sources.
+  Run the preview before each new title. **Deletion of a published book is final.**
 - `sources` are Telegram source names, such as the funnel shows.
 - `names` ignore case, accents and punctuation. `Example Series` matches
   `Example_Series T03.cbz`, `Example Series - 03.cbz` and `example series ch 4.cbz`.
@@ -717,14 +722,16 @@ It lists the recorded files that each rule names:
 | `would_block` | The rule blocks this file at the next stage. |
 | `already_blocked` | An operator rule blocked this file. |
 | `already_screened` | The text screen excluded this file before. The rule changes nothing. |
-| `published` | The file is in the reading library. The rule does not change its record or its file. `path` gives its path. |
+| `would_delete` | With `BOOKSYS_SOURCE_RETIREMENT=adult`, workers delete the published file at `path`, then private copies and sources. The publication record reserves the book permanently. |
+| `published` | The rule does not schedule deletion. |
 | `not_changed` | The file is or was classified without a publication, or is excluded for another reason. Reading excludes a classified file when it tries to publish it. |
 
 If [source retirement](runtime.md#retirement-of-adult-sources) is on, a block
-also deletes the source and private CBZ of a file without a reading receipt.
+also deletes private copies and sources of unpublished books.
+Only a title match can delete a published book.
 This cannot be reversed. Run the preview before you activate a rule.
 
-A block is permanent for the workers. If you remove a rule, its files stay blocked.
+Removing a title or rule does not restore an excluded book.
 Only an operator command can remove the block of exact files, after a check of the
 work. Remove the series rule and restore the source files first:
 
@@ -742,6 +749,8 @@ pass. If the file is missing or invalid, intake, evidence, metadata and
 copies wait with the reason `schema_invalid`, reading waits, and the discovery
 process stops with the error. No task loses an attempt. Correct the file to
 continue.
+
+Remove rules with `titles` before rollback. Older releases reject the whole rule file.
 
 The database schema does not change. A release up to v0.4.11 keeps
 `operator_block` and treats the file as an ordinary screened file. It does not

@@ -13,7 +13,7 @@ import yaml
 from library.names import folded, parse_name
 from library.primitives import LibraryError
 from library.reading_adult import adult_origin
-from library.telegram_paths import SCOPES, without_signature
+from library.telegram_paths import ADULT_SCOPES, SCOPES, without_signature
 
 SETTING = 'BOOKSYS_SERIES_BLOCKS_FILE'
 MAX_BYTES = 1024**2
@@ -27,6 +27,11 @@ class Rule:
     sources: tuple[str, ...]
     names: frozenset[str]
     patterns: tuple[re.Pattern[str], ...]
+    titles: tuple[str, ...]
+
+
+class TitleMatch(str):
+    """A rule ID that matched by title and can also block a published file."""
 
 
 @dataclass(frozen=True)
@@ -76,16 +81,21 @@ def load(path: Path) -> Rules:
         raise LibraryError('Invalid series block file: expected schema 1 and a list of rules')
     rules = []
     for row in data['rules']:
-        if (not isinstance(row, dict) or not {'id', 'sources'} <= set(row) <= {'id', 'sources', 'names', 'patterns'}
+        if (not isinstance(row, dict) or not {'id'} <= set(row) <= {'id', 'sources', 'names', 'patterns', 'titles'}
                 or not isinstance(row['id'], str) or not RULE_ID.fullmatch(row['id'])):
             raise LibraryError('Invalid series block file: invalid rule')
         sources, names = _texts(row, 'sources'), [folded(name) for name in _texts(row, 'names')]
         patterns = tuple(_pattern(value) for value in _texts(row, 'patterns'))
-        if not sources or set(sources) - set(SCOPES):
+        titles = tuple(folded(value) for value in _texts(row, 'titles'))
+        if any(len(title.replace(' ', '')) < 4 for title in titles):
+            raise LibraryError('Invalid series block file: a title needs four letters or digits')
+        if titles and 'sources' not in row:
+            sources = list(ADULT_SCOPES)
+        if not sources or set(sources) - set(ADULT_SCOPES if titles else SCOPES):
             raise LibraryError('Invalid series block file: unknown source')
-        if not all(names) or not (names or patterns):
-            raise LibraryError('Invalid series block file: a rule needs a name or a pattern')
-        rules.append(Rule(row['id'], tuple(sources), frozenset(names), patterns))
+        if not all(names) or not (names or patterns or titles):
+            raise LibraryError('Invalid series block file: a rule needs a name, pattern or title')
+        rules.append(Rule(row['id'], tuple(sources), frozenset(names), patterns, titles))
     if len({rule.ident for rule in rules}) != len(rules):
         raise LibraryError('Invalid series block file: repeated rule ID')
     return Rules(tuple(rules))
@@ -154,15 +164,27 @@ def _labels(origin: dict[str, Any]) -> Iterator[str]:
 
 
 def match(rules: Rules, origins: dict[str, dict[str, Any]]) -> str:
-    """Return the first rule that names this file, or no text."""
+    """Prefer a title match over a series match."""
     if not rules.rules:
         return ''
     received = []
     for origin in origins.values():
         feed = origins.get(origin.get('parent_origin') or '', origin)
-        received.append((feed, {form for label in _labels(origin) for form in _forms(label) if form}))
+        labels = list(_labels(origin))
+        received.append((feed, labels))
     for rule in rules.rules:
-        for feed, forms in received:
+        if not rule.titles:
+            continue
+        for feed, labels in received:
+            if not adult_origin({'': feed}, scopes=rule.sources):
+                continue
+            for label in labels:
+                words = f' {folded(label)} '
+                if any(f' {title} ' in words for title in rule.titles):
+                    return TitleMatch(rule.ident)
+    series = [(feed, {form for label in labels for form in _forms(label) if form}) for feed, labels in received]
+    for rule in rules.rules:
+        for feed, forms in series:
             if adult_origin({'': feed}, scopes=rule.sources) and any(
                     form in rule.names or any(pattern.fullmatch(form) for pattern in rule.patterns) for form in forms):
                 return rule.ident
