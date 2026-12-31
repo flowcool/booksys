@@ -1,6 +1,6 @@
 """Gate G2 of the state-column design: kill test, two workers, lost claim, supersede.
 
-Needs a disposable PostgreSQL: set BOOKSYS_SCRATCH_DSN (a numeric host or a socket). Each test uses its own schema.
+Needs a disposable PostgreSQL: set BOOKSYS_TEST_PG_DSN_FILE, like the rest of the suite. Each test uses its own schema.
 """
 from __future__ import annotations
 
@@ -11,16 +11,18 @@ import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-DSN = os.environ.get('BOOKSYS_SCRATCH_DSN', '')
+DSN_FILE = os.environ.get('BOOKSYS_TEST_PG_DSN_FILE', '')
+DSN = Path(DSN_FILE).read_text().strip() if DSN_FILE else ''
 T0 = datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc)
 
 
-def test_retry_delay() -> None:
-    from library.work_items import retry_delay
-
-    for attempts, seconds in ((1, 300), (2, 900), (3, 2700), (4, 3600), (0, 300)):
-        assert retry_delay(attempts) == timedelta(seconds=seconds)
+class RetryDelayTests(unittest.TestCase):
+    def test_the_delay_grows_to_one_hour(self) -> None:
+        from library.work_items import retry_delay
+        for attempts, seconds in ((1, 300), (2, 900), (3, 2700), (4, 3600), (0, 300)):
+            self.assertEqual(retry_delay(attempts), timedelta(seconds=seconds))
 
 
 def _copy_lane(schema, directory, barrier, lane, pulse):
@@ -48,7 +50,7 @@ def _copy_lane(schema, directory, barrier, lane, pulse):
         work.close()
 
 
-@unittest.skipUnless(DSN, 'BOOKSYS_SCRATCH_DSN is not set')
+@unittest.skipUnless(DSN, 'isolated PostgreSQL required')
 class WorkItemsTests(unittest.TestCase):
     def setUp(self) -> None:
         import psycopg
@@ -149,7 +151,6 @@ class WorkItemsTests(unittest.TestCase):
     def test_private_copy_and_publication_overlap_with_distinct_claims(self) -> None:
         from functools import partial
         import multiprocessing
-        from pathlib import Path
         import signal
         from tempfile import TemporaryDirectory
         from library.stage_supervisor import supervise_copies
@@ -211,11 +212,11 @@ class WorkItemsTests(unittest.TestCase):
 
     def test_kill_at_each_point_ends_in_the_same_state(self) -> None:
         """The worker dies after the claim (before any effect). The next run finishes the item once."""
-        env = dict(os.environ, BOOKSYS_SCRATCH_SCHEMA=self.schema)
+        env = dict(os.environ, BOOKSYS_TEST_SCHEMA=self.schema)
         work = self.make(lease_seconds=60)
         work.add('intake', 'k', input_rev='r', method='m', now=datetime.now(timezone.utc) - timedelta(hours=1))
-        child = ("import os; from library.postgres import Database; from library.work_items import WorkItems; "
-                 "w=WorkItems(Database(os.environ['BOOKSYS_SCRATCH_DSN'], os.environ['BOOKSYS_SCRATCH_SCHEMA']), lease_seconds=60); "
+        child = ("import os, pathlib; from library.postgres import Database; from library.work_items import WorkItems; "
+                 "w=WorkItems(Database(pathlib.Path(os.environ['BOOKSYS_TEST_PG_DSN_FILE']).read_text().strip(), os.environ['BOOKSYS_TEST_SCHEMA']), lease_seconds=60); "
                  "i=w.claim('intake','dying'); assert i is not None; os._exit(17)")
         result = subprocess.run([sys.executable, '-c', child], env=env, cwd=os.getcwd(), capture_output=True)
         self.assertEqual(result.returncode, 17, result.stderr.decode()[-300:])
