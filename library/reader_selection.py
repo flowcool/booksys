@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from statistics import median
 from typing import TYPE_CHECKING, Any
-from zipfile import ZipFile
 
 from library.primitives import LibraryError
-from library.reader_inputs import FileIdentity, fingerprint, verify_source_identity
 from library.work_identity import IDENTITY_FIELDS, accepted_work, creator_names, informative, normalized
 
 if TYPE_CHECKING:
@@ -77,10 +74,6 @@ def keeps_edition(incoming: dict[str, Any], default: dict[str, Any]) -> bool:
     return incoming['edition'] is None or incoming['edition'] == default['edition']
 
 
-def same_scan_work(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    return work_comparison(left, right)[1] and (keeps_edition(left, right) or keeps_edition(right, left))
-
-
 def work_leads(work: dict[str, Any]) -> set[tuple[str, ...]]:
     if not work:
         return set()
@@ -110,100 +103,71 @@ def output_pages(asset: str, record: dict[str, Any]) -> tuple[str, ...]:
     return tuple(digests)
 
 
-def scan_resolution(path: Path, checksum: str, retained: FileIdentity | None, names: list[str]) -> float:
-    """Return the median pixel area of the verified CBZ pages."""
-    from PIL import Image
-
-    before = verify_source_identity(path, checksum, retained)
-    pixels = []
-    with ZipFile(path) as archive:
-        for name in names:
-            with archive.open(name) as page, Image.open(page) as image:
-                pixels.append(image.width * image.height)
-    if fingerprint(path) != before:
-        raise LibraryError('Scan changed during comparison')
-    return median(pixels)
-
-
 def copies_signature(asset: dict[str, Any]) -> str | None:
     return (asset.get('reader_selection') or asset.get('admission') or {}).get('signature')
 
 
-def recheck_scan_pair(catalog: Catalog, pair: list[str], *, apply_changes: bool) -> dict[str, list[str]]:
-    """Return one confirmed pair to the existing scan choice without opening its copies."""
-    from library.content_screen import blocked
-    from library.operational_state import CopyOperations
-
-    if len(set(pair)) != 2 or len(pair) != 2 or any(not re.fullmatch('[0-9a-f]{64}', key) for key in pair):
-        raise LibraryError('Scan recheck requires two distinct asset IDs')
-    store = catalog.backend()
-    state = catalog.result_set('admit', {'assets': pair}, media=False)
-    if not all(key in state['assets'] for key in pair):
-        raise LibraryError('Scan recheck could not read both assets')
-    first, second = (identity(state['assets'][key]) for key in pair)
-    if not same_scan_work(first, second):
-        raise LibraryError('Scan pair does not prove the same work and edition')
-
-    classified = set()
-    for key, summary in store.classified_works():
-        if key in pair:
-            classified.add(key)
-            continue
-        peer = identity(summary)
-        if work_comparison(first, peer)[0] or work_comparison(second, peer)[0]:
-            raise LibraryError('Scan pair still has another work lead')
-    if classified != set(pair):
-        raise LibraryError('Scan recheck requires two eligible classified copies')
-
-    operations = CopyOperations(store._database, 'admission')
-    pages = []
-    revisable = []
-    for key in pair:
-        asset = state['assets'][key]
-        selection = asset.get('reader_selection') or {}
-        admission = asset.get('admission') or {}
-        if blocked(state, key) or operations.has_nonterminal(key):
-            raise LibraryError('Scan pair includes an excluded copy or an unsettled admission')
-        review = selection.get('review')
-        if selection and (set(selection) - {'review', 'signature'}
-                          or review not in ('work_unconfirmed', 'pages_differ')
-                          or selection.get('signature') != admission.get('signature')):
-            raise LibraryError('Scan pair has a different review or an unsettled admission')
-        pages.append(output_pages(key, admission))
-        if review == 'work_unconfirmed':
-            revisable.append(key)
-    if not pages[0] or len(pages[0]) != len(pages[1]) or pages[0] == pages[1]:
-        raise LibraryError('Scan pair requires distinct verified scans with the same page count')
-
-    if catalog.revision != state['revision']:
-        raise LibraryError('Catalogue changed during scan pair recheck')
-    if apply_changes and revisable:
-        for key in revisable:
-            state['assets'][key]['reader_selection']['review'] = 'pages_differ'
-        change = catalog.prepare(state).change
-        # A new competing work can appear outside the pair. Guard the whole revision.
-        store.commit(change, expected_revision=state['revision'])
-    return {'scan_choice_assets': revisable}
-
-
-def recheck_reviews(catalog: Catalog, *, apply_changes: bool) -> dict[str, Any]:
-    """Release the unconfirmed-work holds that the current comparison no longer supports."""
+def recheck_reviews(catalog: Catalog, assets: list[str], library: Path | None, *, apply_changes: bool) -> dict[str, Any]:
+    from datetime import datetime, timezone
+    from library.reading import Candidate, configured, select_candidate
+    from library.reading_continuous import ReadingContinuous, SCAN_WAIT
     from library.content_screen import blocked
     from library.operational_state import CopyOperations
 
     store = catalog.backend()
     operations = CopyOperations(store._database, 'admission')
-    works = [(key, identity(summary)) for key, summary in store.classified_works()]
     with store._database.connection() as db:
         held = {row[0] for row in db.execute(
             "SELECT a.id FROM assets a JOIN reader_selections s ON s.digest=a.selection "
-            "WHERE coalesce(s.review, s.residual::json->>'review')='work_unconfirmed'")}
-    cleared = [key for key, work in works if key in held and work
-               and not any(peer != key and work_comparison(work, other)[0] for peer, other in works)]
+            "WHERE coalesce(s.review, s.residual::json->>'review')='work_unconfirmed' "
+            "UNION SELECT item FROM work_items WHERE stage='reading' AND state='blocked' AND wait_reason IN (%s, 'conflict_wait')",
+            (SCAN_WAIT,))}
+    if invalid := set(assets) - held:
+        raise LibraryError('Unknown or unheld asset: ' + ', '.join(sorted(invalid)))
+    keys = sorted(set(assets) or held)
     if not apply_changes:
-        return {'held': len(held), 'releasable_assets': cleared}
+        publisher = configured(catalog.directory)
+        if not library or not publisher:
+            raise LibraryError('Preview requires --library and a configured reading root')
+        journal = publisher.journal()
+        service = ReadingContinuous(catalog, library, publisher, datetime.now(timezone.utc), backfill=True)
+
+        def label(asset: dict[str, Any]) -> str:
+            work = asset.get('work_result', {}).get('work', {})
+            return ' - '.join(str(work[k]) for k in ('series', 'number', 'title') if work.get(k) not in (None, ''))
+
+        rows = []
+        for key in keys:
+            row = {'asset': key, 'title': ''}
+            try:
+                asset = store.get('assets', key, media=False) or {}
+                row['title'] = label(asset)
+                book = select_candidate(catalog, library, key, journal.records, allow_scan_review=True,
+                                        allow_integrals=True, allow_catalogue_one_shots=True,
+                                        locations=journal.locations, legacy_keys=journal.legacy_keys)
+                if not isinstance(book, Candidate):
+                    raise LibraryError('Reading copy already reserved')
+                action, peer = service.check_scan_choice(book, asset['admission']['operation'], journal, preview=True)
+                if action in ('replace', 'retain'):
+                    prior = journal.records[peer]
+                    row['target'] = journal.locations.get(peer, (prior['target'], ''))[0]
+                    peer = prior['asset']
+                other = store.get('assets', peer, media=False) if peer else None
+                row.update(action=action if book.scan_comparable else 'publish, not compared',
+                           peer=peer, peer_title=label(other or {}))
+                if action == 'publish':
+                    row['target'] = publisher.choose_target(book, *journal)
+            except (LibraryError, OSError, KeyError, ValueError) as exc:
+                row['error'] = str(exc)
+            rows.append(row)
+        service.close()
+        return {'reviews': rows}
+
+    eligible = {key for key, work in store.classified_identities() if work}
     released = []
-    for key in cleared:
+    for key in keys:
+        if key not in eligible:
+            continue
         state = catalog.result_set('admit', {'assets': [key]}, media=False)
         asset = state['assets'][key]
         selection, admission = asset.get('reader_selection', {}), asset.get('admission', {})
@@ -211,7 +175,7 @@ def recheck_reviews(catalog: Catalog, *, apply_changes: bool) -> dict[str, Any]:
                 or admission.get('status') != 'classified'
                 or selection.get('signature') != admission.get('signature')):
             continue
-        asset.pop('reader_selection')
+        selection['review'] = 'pages_differ'
         catalog.save(state, expected=state['revision'])
         released.append(key)
     return {'held': len(held), 'released_assets': released}

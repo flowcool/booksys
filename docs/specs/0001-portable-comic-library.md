@@ -59,7 +59,7 @@ The journal is the PostgreSQL table `reading_publications`. Reuse a snapshot onl
 when no write changed the table. Commit the pending receipt before linking the
 file. Commit the final receipt only after the link and the directory sync.
 
-Publish the reading copy once. Keep its asset and issue in the journal so later
+Publish each asset once. Keep its asset and issue in the journal so later
 revisions cannot publish it again. Komga can update its catalogue and the
 reader-facing file after publication. Keep the private Booksys admission
 record. Keep the original unless source retirement applies. Infra owns Komga deployment.
@@ -83,7 +83,7 @@ a journal records an unfinished move or rollback.
 The SHA-256 in `reading_publications` records the current bytes installed by Booksys.
 If Booksys changes a published CBZ, it must verify the new SHA-256 and commit it
 under the reading publication lock, with recovery after an interruption.
-The current publisher only writes new reading files. A separate exact-list
+The publisher can also [replace a matching scan](../reader-selection.md). A separate exact-list
 repair corrects the hashes from the historical adult rating move.
 
 ## Automatic private CBZ retirement

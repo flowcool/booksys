@@ -1,13 +1,13 @@
 """Discover committed admissions and run durable reading work alongside copies."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import errno
 import os
 from pathlib import Path
+from statistics import median
 from time import monotonic
-from typing import TypeVar, cast
+from typing import Literal, TypeVar, cast
 
 import psycopg
 
@@ -15,25 +15,27 @@ from library.catalog import Catalog
 from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
-from library.operator_names import REASON as APPROVED_NAME, duplicate
+from library.operator_names import REASON as APPROVED_NAME, duplicate, never_read
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError
-from library.reader_selection import (
-    READING_ORIGIN, identity, output_pages, same_scan_work, scan_resolution)
+from library.page_images import PageImage, SAME_ALBUM_THRESHOLD, match_share, read_page_images
+from library.reader_inputs import FileIdentity, fingerprint
+from library.reader_selection import READING_ORIGIN, identity, work_comparison
+from library.reading_journal import Journal
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, PublicationWithdrawn, Record, ReadingAdultConflict, ReadingFamilyUnconfirmed,
+                             Candidate, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
-                             select_candidate)
+                             select_candidate, target_path)
 from library.reading_relocation import collision
 from library.reading_retirement import ReadingRetirement
 from library.stage_model import StepResult, Task
 from library.versioned import cached_in
 from library.work_actor import WorkActor
-from library.work_items import Item, WorkHeld, WorkItems, WorkRefused, WorkWait
+from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
 METHOD = 'reading-copy-v5'
@@ -125,6 +127,7 @@ class ReadingContinuous:
         self.retirement_admissions: AdmissionInputs = {}
         self.metadata_pending: set[str] = set()
         self.queued_reading: set[tuple[str, str, str]] = set()
+        self.scan_cache: dict[tuple[Path, FileIdentity], list[PageImage]] = {}
         self.catalogue_revision: int | None = None
         self.policy = (self.method, self.cutoff, self.backfill)
         self.pending: set[str] = set()
@@ -154,11 +157,12 @@ class ReadingContinuous:
             return held
         assets = self.store.get_many('assets', sorted(held | changed), media=False, cold=False)
         works = {key: identity(asset) for key, asset in assets.items()}
-        peers = [works.get(key, {}) for key in changed]
+        peers = {key: works.get(key, {}) for key in changed}
         # An admission can disappear with its identity. Recheck existing holds once in that case.
-        if not all(peers):
+        if not all(peers.values()):
             return held
-        return {key for key in held if any(same_scan_work(works.get(key, {}), other) for other in peers)}
+        return {key for key in held if any(peer != key and work_comparison(works.get(key, {}), other)[0]
+                                           for peer, other in peers.items())}
 
     def discover_changed(self, now: datetime, records: dict[str, Record]) -> None:
         with self.store._database.connection() as db:
@@ -351,6 +355,7 @@ class ReadingContinuous:
                 SELECT i.asset, page.asset IS NOT NULL, CASE
                     WHEN a.disposition='exclude'
                          AND a.disposition_reason IN (%(screen_reason)s, %(duplicate_reason)s) THEN NULL
+                    WHEN coalesce(s.residual::json->>'retained_for', '')<>'' THEN NULL
                     WHEN p.asset IS NULL AND metadata.retained_alternate
                         AND ((w.state='blocked' AND w.wait_reason IN (%(selection_wait)s, %(scan_wait)s))
                              OR (w.state='failed' AND w.last_error LIKE %(selection_error)s))
@@ -443,10 +448,8 @@ class ReadingContinuous:
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
             for asset, in_page, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
-                unchanged_scan = (wait_reason == SCAN_WAIT and operation == revision and method == prior_method
-                                  and asset not in (priority or []) and not (in_page and self.catch_up))
-                if operation and state == 'blocked' and (wait_reason == 'conflict_wait' or unchanged_scan) and not reason:
-                    rechecks.append((asset, operation, method, revision, prior_method, state_at, wait_reason))
+                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
+                    rechecks.append((asset, operation, method, revision, prior_method, state_at))
                     continue
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
                 if operation and (not reserved or state in ('ready', 'waiting')
@@ -455,25 +458,24 @@ class ReadingContinuous:
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
 
         # Page, recent admissions and priority inputs each contribute at most PAGE rows.
-        cleared = [row for row in rechecks if (
-            self.target_available(row[0], row[1], published_only=row[-1] == SCAN_WAIT))]
+        cleared = [row for row in rechecks if self.target_available(row[0], row[1])]
         if cleared:
             with self.store._database.connection(write=True) as db:
-                for asset, operation, method, revision, prior_method, state_at, wait_reason in cleared:
+                for asset, operation, method, revision, prior_method, state_at in cleared:
                     current = db.execute("""
                         SELECT 1 FROM work_items
-                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason=%s
+                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason='conflict_wait'
                           AND input_rev=%s AND method=%s AND state_at=%s
                           AND EXISTS (SELECT 1 FROM asset_admission WHERE asset=%s AND operation=%s)
                         FOR UPDATE
-                        """, (asset, wait_reason, revision, prior_method, state_at, asset, operation)).fetchone()
+                        """, (asset, revision, prior_method, state_at, asset, operation)).fetchone()
                     if current is not None:
                         self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now)
         if full:
             page = [asset for asset, in_page, *_ in rows if in_page]
             self.after = page[-1] if len(page) == PAGE else ''
 
-    def target_available(self, asset: str, operation: str, *, published_only: bool = False) -> bool:
+    def target_available(self, asset: str, operation: str) -> bool:
         """Check a held destination without claiming work or changing a file."""
         try:
             records, locations, legacy_keys = self.publisher.journal()
@@ -482,9 +484,10 @@ class ReadingContinuous:
                                     allow_catalogue_one_shots=True, allow_scan_review=True,
                                     locations=locations, legacy_keys=legacy_keys)
             if not isinstance(book, Candidate):
-                return not published_only or not book['pending']
-            if published_only:
-                return False
+                return not book['pending']
+            if prior := named_reservation(records, book, locations, legacy_keys):
+                return not prior['pending'] and (not book.scan_comparable or self.check_scan_choice(
+                    book, operation, Journal(records, locations, legacy_keys))[0] != 'publish')
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
             collision(target)
             return not (target.exists() or target.is_symlink())
@@ -542,85 +545,80 @@ class ReadingContinuous:
                 WHERE p.asset=%s AND o.id=%s AND o.phase='committed'
                 """, (self.backfill, self.cutoff, asset, operation)).fetchone()
 
-    def check_scan_choice(self, book: Candidate, operation: str, records: dict[str, Record],
-                          locations: dict[str, tuple[str, str]], legacy_keys: dict[str, str]) -> Record | None:
-        if book.family == 'Periodical' or book.integral:
-            return None
+    def scan_pages(self, path: Path) -> list[PageImage]:
+        key = path, fingerprint(path)
+        if key not in self.scan_cache:
+            self.scan_cache[key] = read_page_images(path)
+            if len(self.scan_cache) > 64:
+                del self.scan_cache[next(iter(self.scan_cache))]
+        return self.scan_cache[key]
+
+    def check_scan_choice(self, book: Candidate, operation: str, journal: Journal, *, preview: bool = False
+                          ) -> tuple[Literal['publish', 'replace', 'retain', 'wait'], str]:
+        if not book.scan_comparable:
+            return 'publish', ''
+        records, locations, legacy_keys = journal
         asset = self.store.get('assets', book.asset, media=False) or {}
-        admission = asset.get('admission', {})
-        if admission.get('operation') != operation:
+        if asset.get('admission', {}).get('operation') != operation:
             raise LibraryError('Reading admission changed after discovery')
-        review = (asset.get('reader_selection') or {}).get('review') == 'pages_differ'
         work = identity(asset)
-        scans = [(book, asset)]
-        unresolved_peer = False
-        matching_peer = False
-        # A revised admission may have lost its previous review. Compare current works.
-        if work:
-            for peer, other in self.store.classified_identities(include_excluded=review):
-                if peer == book.asset or not same_scan_work(work, other):
+        peers = {peer for peer, other in self.store.classified_identities(include_excluded=True)
+                 if peer != book.asset and work_comparison(work, other)[0]}
+        published = {key: prior for key, prior in records.items() if prior['asset'] in peers}
+        if not peers:
+            return 'publish', ''
+
+        pages = self.scan_pages(book.source)
+        resolution = median(page['width'] * page['height'] for page in pages)
+        rank = resolution, asset['size'], book.asset
+        matches = []
+        for key, prior in published.items():
+            if prior['pending']:
+                raise WorkHeld('Reading publication remains unconfirmed', reason='conflict_wait')
+            path = self.publisher.root / target_path(locations.get(key, (prior['target'], ''))[0])
+            try:
+                other_pages = self.scan_pages(path)
+            except (LibraryError, OSError) as exc:
+                raise WorkHeld('Public reading file is missing or unreadable', reason='conflict_wait') from exc
+            if match_share(pages, other_pages) >= SAME_ALBUM_THRESHOLD:
+                other = self.store.get('assets', prior['asset'], media=False) or {}
+                matches.append((median(p['width'] * p['height'] for p in other_pages),
+                                other['size'], prior['asset'], key))
+        if matches:
+            best, _, _, key = max(matches)
+            return ('replace' if resolution * 5 >= best * 6 else 'retain'), key
+
+        private = peers - {prior['asset'] for prior in published.values()}
+        with self.store._database.connection() as db:
+            unavailable = {row[0] for row in db.execute("""
+                SELECT item FROM work_items WHERE item=ANY(%s) AND (
+                    (stage='reading' AND (state IN ('done','failed','superseded')
+                        OR (state='blocked' AND wait_reason<>%s
+                            AND NOT (%s AND wait_reason=%s))))
+                    OR (stage='metadata' AND state IN ('ready','claimed','waiting')))
+                """, (list(private), SCAN_WAIT, preview, SELECTION_WAIT))}
+        for peer in sorted(private - unavailable):
+            other = self.store.get('assets', peer, media=False) or {}
+            peer_operation = other.get('admission', {}).get('operation')
+            if (other.get('disposition') in ('exclude', 'defer') or (other.get('reader_selection') or {}).get('retained_for')
+                    or never_read(self.catalog, peer, records=records) or not peer_operation
+                    or self.reading_scope(peer, peer_operation) != (True, True)):
+                continue
+            try:
+                held = preview and (other.get('reader_selection') or {}).get('review') == 'work_unconfirmed'
+                scan = select_candidate(self.catalog, self.library, peer, records, operation=peer_operation,
+                                        require_selection=not held, allow_scan_review=True, allow_catalogue_one_shots=True,
+                                        locations=locations, legacy_keys=legacy_keys)
+                if (not isinstance(scan, Candidate) or not scan.scan_comparable
+                        or named_reservation(records, scan, locations, legacy_keys)):
                     continue
-                matching_peer = True
-                published = next(((key, record) for key, record in records.items() if record['asset'] == peer), None)
-                if published is not None:
-                    key, prior = published
-                    _, alias = locations.get(key, (prior['target'], ''))
-                    equivalent = [replace(book, family=family) for family in COMIC_FAMILIES]
-                    effective = alias or key
-                    if any(named_reservation({key: prior}, variant,
-                                             {key: locations[key]} if key in locations else {},
-                                             {key: legacy_keys[key]} if key in legacy_keys else {}) is not None
-                           for variant in equivalent):
-                        return prior
-                    # A legacy receipt can only be distinguished when its relocation or
-                    # qualified name identifies the old run independently.
-                    distinct = any(variant.issue_key != variant.legacy_issue_key
-                                   and (key == variant.legacy_issue_key or
-                                        legacy_keys.get(key) == variant.legacy_issue_key)
-                                   and effective != variant.legacy_issue_key
-                                   for variant in equivalent)
-                    unresolved_peer |= not distinct
-                    continue
-                candidate_asset = self.store.get('assets', peer, media=False) or {}
-                if candidate_asset.get('disposition') in ('exclude', 'defer'):
-                    continue
-                peer_operation = candidate_asset.get('admission', {}).get('operation')
-                if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
-                    unresolved_peer = True
-                    continue
-                try:
-                    other_book = select_candidate(self.catalog, self.library, peer, {}, operation=peer_operation,
-                                                  require_selection=True, allow_scan_review=True,
-                                                  allow_catalogue_one_shots=True)
-                except (ScreenedPublication, WorkRefused, ReadingFamilyUnconfirmed, ReadingAdultConflict):
-                    continue
-                except (ReadingSelectionPending, WorkHeld):
-                    unresolved_peer = True
-                    continue
-                if isinstance(other_book, Candidate):
-                    comparable = replace(other_book, family=book.family)
-                    if comparable.issue_key == book.issue_key:
-                        scans.append((other_book, candidate_asset))
-                    elif not (comparable.legacy_issue_key == book.legacy_issue_key
-                              and comparable.naming().year and book.naming().year
-                              and comparable.naming().year != book.naming().year):
-                        unresolved_peer = True
-        if len(scans) == 1:
-            # Reconsider the stale review against current, eligible admissions.
-            if review and (not matching_peer or unresolved_peer):
-                raise WorkHeld(UNRESOLVED_ALTERNATE_COPY, hold=SCAN_WAIT)
-            return None
-        page_counts = {len(output_pages(scan.asset, record['admission'])) for scan, record in scans}
-        if len(page_counts) != 1 or 0 in page_counts:
-            raise WorkHeld('Reading scans have different or unverified page counts', hold=SCAN_WAIT)
-        ranked = []
-        for scan, record in scans:
-            pages = record['admission']['transformation']['page_manifest']
-            resolution = scan_resolution(scan.source, scan.sha256, scan.source_identity, [p['name'] for p in pages])
-            ranked.append((resolution, record['size'], scan.asset))
-        if max(ranked)[-1] != book.asset:
-            raise WorkHeld('Waiting for the selected scan to be published', hold=SCAN_WAIT)
-        return None
+                other_pages = self.scan_pages(scan.source)
+            except LibraryError:
+                continue
+            other_rank = median(p['width'] * p['height'] for p in other_pages), other['size'], peer
+            if other_rank > rank and match_share(pages, other_pages) >= SAME_ALBUM_THRESHOLD:
+                return 'wait', peer
+        return 'publish', ''
 
     def publish(self, task: Task, now: datetime) -> StepResult:
         try:
@@ -636,39 +634,47 @@ class ReadingContinuous:
                 return StepResult('done', diagnostic={'detail': OUTSIDE_CUTOFF})
             if not row[1]:
                 return StepResult('done', diagnostic={'detail': 'Admission is outside continuous reading scope'})
+            asset = self.store.get('assets', task.entity, media=False) or {}
+            if (asset.get('reader_selection') or {}).get('retained_for'):
+                return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,
                                         locations=locations, legacy_keys=legacy_keys)
-            if isinstance(selected, Candidate):
-                receipt = self.check_scan_choice(selected, task.input_revision, records, locations, legacy_keys)
-                if receipt is None:
-                    status = self.publisher.publish(selected, None, eligible=lambda: not duplicate(
-                        self.store.get('assets', task.entity, media=False, cold=False) or {}))
-                    if status != 'already_published':
-                        return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
-                    records, locations, legacy_keys = self.publisher.journal()
-                    receipt = named_reservation(records, selected, locations, legacy_keys)
-                    if receipt is None:
-                        raise LibraryError('Published reading reservation disappeared')
-            else:
-                receipt = selected
-            if not receipt['pending'] and receipt['asset'] != task.entity:
-                state = self.catalog.result_set('publish', {'assets': [task.entity]}, media=False)
-                asset = state['assets'][task.entity]
-                admission = asset.get('admission', {})
-                if admission.get('operation') != task.input_revision:
-                    raise LibraryError('Reading admission changed after discovery')
-                selection = asset.get('reader_selection') or {}
-                reference = self.store.get('assets', receipt['asset'], media=False, cold=False) or {}
-                if (admission['status'] == 'classified' and not selection.get('duplicate_of')
-                        and selection.get('review') in (None, 'pages_differ')
-                        and same_scan_work(identity(asset), identity(reference))):
-                    asset['reader_selection'] = {**selection,
-                                                 'signature': admission['signature'], 'retained_for': receipt['asset']}
-                    return StepResult('done', prepared=self.catalog.prepare(state),
-                                      diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
-            status = reservation_status(receipt)
+            if not isinstance(selected, Candidate):
+                return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(selected)]})
+            journal = Journal(records, locations, legacy_keys)
+            action, issue = self.check_scan_choice(selected, task.input_revision, journal)
+            if action == 'wait':
+                raise WorkHeld('Waiting for the selected scan to be published', hold=SCAN_WAIT)
+
+            def eligible() -> bool:
+                return not duplicate(self.store.get('assets', task.entity, media=False, cold=False) or {})
+
+            if action == 'publish':
+                status = self.publisher.publish(selected, None, eligible=eligible)
+                if (status in ('already_published', 'uncertain') and selected.scan_comparable
+                        and reservation(self.publisher.records(), task.entity) is None):
+                    raise WorkHeld('Reading issue is reserved for a different asset', reason='conflict_wait')
+                return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
+            peer = records[issue]['asset']
+            retained, winner = (task.entity, peer) if action == 'retain' else (peer, task.entity)
+            if action == 'replace':
+                try:
+                    self.publisher.replace(issue, journal, selected, eligible=eligible)
+                except (LibraryError, OSError, psycopg.Error):
+                    current = self.publisher.records().get(issue)
+                    if current is None or current['pending'] or current['asset'] != task.entity:
+                        raise
+            state = self.catalog.result_set('publish', {'assets': [retained]}, media=False)
+            asset = state['assets'][retained]
+            if retained == task.entity and asset['admission']['operation'] != task.input_revision:
+                raise LibraryError('Reading admission changed after discovery')
+            selection = asset.get('reader_selection') or {}
+            asset['reader_selection'] = {**selection, 'signature': asset['admission']['signature'], 'retained_for': winner}
+            status = 'published' if action == 'replace' else 'already_published'
+            return StepResult('done', prepared=self.catalog.prepare(state),
+                              diagnostic={'detail': PUBLICATION_DETAILS[status]})
         except ScreenedPublication as exc:
             return self.record_series_block(task.entity, str(exc))
         except PublicationWithdrawn as exc:
@@ -684,7 +690,6 @@ class ReadingContinuous:
             if exc.errno not in (errno.EIO, errno.ESTALE, errno.EACCES, errno.EROFS):
                 raise
             raise WorkWait('Reading filesystem unavailable', reason='nas_unavailable') from exc
-        return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[status]})
 
     def record_series_block(self, key: str, detail: str) -> StepResult:
         """Exclude a classified copy that a series rule names before its first publication."""
@@ -702,6 +707,7 @@ class ReadingContinuous:
         try:
             closed, records = self.publication_view(now)
             if not closed:
+                records = self.publisher.recover_replacements(records)
                 self.discover_changed(now, records)
             # The indexed claim checks due times and expired leases even without input changes.
             return self.actor.step(now=now, gate_result=closed)

@@ -492,7 +492,8 @@ class ApprovalTests(unittest.TestCase):
         set_publications(self.reading, issues)
 
     def test_adopts_the_family_that_owns_the_series_folder(self):
-        from library.reading import series_key
+        from library.reading import Candidate, series_key
+        from library.work_items import WorkHeld
 
         state = empty()
         keys = [add(state, index) for index in range(1, 7)]
@@ -522,6 +523,10 @@ class ApprovalTests(unittest.TestCase):
         book = self.describe(catalog, keys[0])
         self.assertEqual((book.family, book.naming().is_adult), ('Manga', True))
         self.assertEqual(self.reading.target(book), 'adult/Owned Saga/Owned Saga v02.cbz')
+        taken = Candidate(keys[3], '', Path(), 'BD_X18', 'Taken Saga', '2', '')
+        with self.assertRaises(WorkHeld) as held:
+            self.reading.target(taken)
+        self.assertEqual(held.exception.reason, 'conflict_wait')
         fresh = catalog.backend().get('assets', keys[4], media=False)['work_result']
         self.assertEqual(fresh['work']['family'], 'BD_X18')
 
@@ -1027,7 +1032,9 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
         self.cutoff = datetime.now(timezone.utc)
         self.admit = AdmissionPublisher(self.catalog, reception, base / 'library', isolated=True)
         self.admit.publish_asset(self.original)
-        self.admit.publish_asset(self.asset)
+        # Seed the duplicate link left by earlier admissions.
+        with patch('library.operator_names.never_read', return_value=False):
+            self.admit.publish_asset(self.asset)
         self.assertEqual(self.record(self.asset)['reader_selection']['duplicate_of'], self.original)
         self.business = BusinessStages(self.catalog, reception, base / 'library', MagicMock())
         self.rows = [row(self.asset, series='Old Saga', volume='2', title='Shared Night', author='A. Writer')]

@@ -7,22 +7,26 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 from typing import Any, Literal, TypedDict
+from urllib.parse import urlsplit
+
+import psycopg
 
 from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
 from library.catalog import Catalog
 from library import content_screen, operator_names, reading_journal
-from library.french_metadata import parse_album_special, special_album_url
+from library.french_metadata import parse_album_page, parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
 from library.postgres import Database
-from library.primitives import LibraryError, digest, lock, sync_dir
+from library.primitives import LibraryError, LibraryLockBusy, digest, lock, sync_dir
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_journal import Journal
@@ -163,9 +167,15 @@ class Candidate:
                            volume=self.issue if self.family != 'Comics' else '')
 
     @property
+    def scan_comparable(self) -> bool:
+        name = self.naming()
+        return (self.family != 'Periodical' and not self.integral
+                and name.kind not in ('periodical', 'integral') and not name.chapter)
+
+    @property
     def legacy_issue_key(self) -> str:
         name = self.naming()
-        if name.chapter and not (name.volume or name.issue):
+        if (self.integral and self.issue) or (name.chapter and not (name.volume or name.issue)):
             return self.issue_key
         return issue_key(self.family, self.series, self.issue, self.integral)
 
@@ -184,7 +194,7 @@ class Candidate:
         if name.kind == 'one-shot':
             return self.series_key + ':' + digest(['one-shot'])
         if self.integral:
-            return self.series_key + ':' + digest(['integral'])
+            return self.series_key + ':' + digest('i' + self.issue if self.issue else ['integral'])
         identifiers = [value for value in (name.volume, name.issue, name.chapter) if value]
         if not identifiers and name.kind in ('integral', 'special'):
             return self.series_key + ':' + digest(self.issue)
@@ -203,11 +213,13 @@ def issue_key(family: str, series: str, issue: str, integral: bool) -> str:
     return series_key(family, series) + ':' + digest(['integral'] if integral else issue)
 
 
-def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
+def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str, work: dict[str, Any]) -> str:
     from library.names import parse_name
 
-    markers: set[str] = set()
-    numbered = False
+    markers = {code for url in accepted_bedetheque_albums(work)
+               for code in re.findall(r'-INT([0-9]{0,3})(?=-)', urlsplit(url).path, re.I)}
+    catalogue = {str(int(value)) for value in markers if value}
+    contradiction = False
     for origin in origins.values():
         path = origin.get('path')
         if (origin.get('availability') != 'validated' or origin.get('sha256') != asset_id
@@ -215,10 +227,12 @@ def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
             continue
         label = Path(path).stem
         markers.update(re.findall(r'(?<!\S)#INT([0-9]{0,3})(?=\s|$)', label, re.I))
-        numbered |= bool(parse_name(Path(path).name).get('number')
-                         or re.search(r'(?<!\S)#\s*[0-9]+(?=\s|$)', label))
+        numbers = re.findall(r'(?<!\S)#\s*([0-9]+)(?=\s|$)', label)
+        if number := parse_name(Path(path).name).get('number'):
+            numbers.append(number)
+        contradiction |= any(normalized(n, 'number') not in catalogue for n in numbers)
     ordinals = {str(int(value)) for value in markers if value}
-    if not markers or numbered or len(ordinals) > 1:
+    if not markers or contradiction or len(ordinals) > 1:
         raise WorkHeld('Reading publication requires a confirmed integral marker without a numbered contradiction', reason='identity_unknown')
     return next(iter(ordinals), '')
 
@@ -250,7 +264,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
-    if prior is not None:
+    if prior is not None and not (allow_scan_review and book.scan_comparable):
         return prior
     if not eligible_asset(asset):
         raise WorkRefused('Asset is not eligible for reading publication')
@@ -378,10 +392,36 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     unnumbered = not integral and raw_number in ('', None) and set(proof) <= {'reference', 'standalone'}
     standalone_fields = (bool(title) and unnumbered
                          and (not series or normalized(series, 'series') == normalized(title, 'title')))
-    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and unnumbered else ()
+    albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and not integral else ()
     catalogue_title = (title or series) if 'title' not in conflicts else ''
-    catalogue_one_shot = allow_catalogue_one_shots and bool(albums and catalogue_title.strip())
-    if proof.get('standalone') or standalone or catalogue_one_shot:
+    catalogue_one_shot = allow_catalogue_one_shots and unnumbered and bool(albums and catalogue_title.strip())
+    editions = {match.groups() if (match := re.search(r'-(?:HS([0-9]*)|Tome-([0-9]+)TT)(?=-)',
+                                                       urlsplit(url).path, re.I)) else None for url in albums}
+    if len(editions) == 1 and None not in editions and set(proof) <= {'reference', 'standalone'}:
+        edition = next(iter(editions))
+        assert edition is not None
+        special, volume = edition
+        if not normalized(series, 'series'):
+            store = catalog.backend()
+            cache = ProviderCache(store.directory, str((store.directory / 'library-provider-cache').absolute()))
+            for url in albums:
+                page = cache.get(url)
+                if page and page.get('status') == 'ok':
+                    body = page.get('body', '')
+                    if not rejected_album_page(work, url, body):
+                        series = parse_album_page(body, url, '').series or ''
+                        if series:
+                            break
+            if not normalized(series, 'series'):
+                raise WorkHeld(UNCONFIRMED_SERIES, reason='identity_unknown')
+        if special is not None:
+            number = normalized(special, 'number') if special else ''
+            issue = 'h' + (number or ' ' + normalized(title, 'title'))
+            name = ReadingName(family, series, title, issue=number, kind='special', adult=adult)
+            name.target()
+            return Candidate(asset_id, '', Path(), family, series, issue, title, name=name)
+        raw_number = volume
+    elif proof.get('standalone') or standalone or catalogue_one_shot:
         if not catalogue_one_shot and (not standalone_fields or (status != 'identified' and not standalone)):
             raise WorkHeld('Standalone proof contradicts the accepted work', reason='identity_unknown')
         if (any(special_album_url(url) for url in albums)
@@ -403,7 +443,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 or set(proof) - {'reference', 'year'}):
             raise WorkHeld('Reading publication requires a confirmed integral', reason='identity_unknown')
         origins = catalog.backend().get_many('origins', asset['origins'], media=False)
-        issue = integral_ordinal(origins, asset_id)
+        issue = integral_ordinal(origins, asset_id, work)
         name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
     else:
         if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
@@ -483,8 +523,6 @@ class ReadingPublisher:
         self.directory(self.root)
 
     def publication_guard(self) -> None:
-        from library.primitives import LibraryLockBusy
-
         if self.paused:
             raise LibraryLockBusy('Reading publication is paused for relocation')
         self.guard()
@@ -536,10 +574,16 @@ class ReadingPublisher:
             raise WorkHeld('Relocated series has conflicting folders', reason='conflict_wait')
         folder = next(iter(folders), target.parent)
         folder_key = path_key(str(folder))
-        if folder.name != ONE_SHOTS and any(
-                path_key(path.rpartition('/')[0]) == folder_key
-                for key, (path, alias) in effective.items() if not (alias or key).startswith(prefix)):
+        allowed: tuple[str, ...] = (prefix,)
+        if folder.parts[0] == 'adult':
+            allowed += tuple(replace(book, family=family).series_key + ':' for family in COMIC_FAMILIES)
+        same = [(Path(path).parent, alias or key) for key, (path, alias) in effective.items()
+                if path_key(path.rpartition('/')[0]) == folder_key]
+        if folder.name != ONE_SHOTS and any(not identity.startswith(allowed) for _, identity in same):
             raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
+        exact_folders = {parent for parent, _ in same}
+        if len(exact_folders) == 1:
+            folder = next(iter(exact_folders))
         filename = target.name
         if folder != target.parent:
             filename = folder.name + filename.removeprefix(target.parent.name)
@@ -574,7 +618,7 @@ class ReadingPublisher:
             # An operator exclusion takes the same lock, so this answer holds until the receipt.
             if eligible is not None and not eligible():
                 raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
-            records, locations, legacy_keys = self.journal()
+            records, locations, legacy_keys = self.recover_pending(self.journal())
             prior = named_reservation(records, book, locations, legacy_keys)
             if prior is not None:
                 return reservation_status(prior)
@@ -594,32 +638,9 @@ class ReadingPublisher:
                 if parent.exists() or parent.is_symlink():
                     self.directory(parent)
 
-            self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
-            self.clear_temporary(book)
-            check_effect()
-            mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             try:
-                adult = book.naming().is_adult
-                if any(path.is_symlink() for path in book.source.parents):
-                    raise LibraryError('Symlink in reading source path')
-                try:
-                    before = (verify_source_identity(book.source, book.sha256, book.source_identity)
-                              if adult else fingerprint(book.source))
-                except LibraryError as exc:
-                    raise LibraryError('Committed admission CBZ digest changed') from exc
-                with (os.fdopen(os.open(book.source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source,
-                      os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied):
-                    if adult:
-                        copy_adult(source, copied)
-                    else:
-                        shutil.copyfileobj(source, copied)
-                    copied.flush()
-                    os.fsync(copied.fileno())
-                installed_identity = fingerprint(temporary)
-                artifact = sha256(temporary)
-                if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
-                    raise LibraryError('Committed admission CBZ digest changed')
+                installed_identity, artifact = self.prepare(book)
                 final: Record = {'asset': book.asset, 'sha256': artifact, 'target': relative,
                                  'previous': '', 'pending': False}
                 pending: Record = {**final, 'pending': True}
@@ -655,6 +676,165 @@ class ReadingPublisher:
             finally:
                 self.clear_temporary(book)
             return 'published'
+
+    def prepare(self, book: Candidate) -> tuple[FileIdentity, str]:
+        self.directory(self.private, create=True, mode=0o700)
+        temporary = self.temporary(book)
+        self.clear_temporary(book)
+        check_effect()
+        mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        adult = book.naming().is_adult
+        if any(path.is_symlink() for path in book.source.parents):
+            raise LibraryError('Symlink in reading source path')
+        try:
+            before = (verify_source_identity(book.source, book.sha256, book.source_identity)
+                      if adult else fingerprint(book.source))
+        except LibraryError as exc:
+            raise LibraryError('Committed admission CBZ digest changed') from exc
+        with (os.fdopen(os.open(book.source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source,
+              os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied):
+            if adult:
+                copy_adult(source, copied)
+            else:
+                shutil.copyfileobj(source, copied)
+            copied.flush()
+            os.fsync(copied.fileno())
+        installed_identity = fingerprint(temporary)
+        artifact = sha256(temporary)
+        if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
+            raise LibraryError('Committed admission CBZ digest changed')
+        return installed_identity, artifact
+
+    def retained(self, asset: str, checksum: str) -> Path:
+        return self.private / f'{asset}-{checksum}.retained.cbz'
+
+    def verified_file(self, path: Path, checksum: str) -> FileIdentity:
+        self.check_file(path)
+        return verify_source_identity(path, checksum)
+
+    def retain_link(self, source: Path, retained: Path, checksum: str) -> FileIdentity:
+        check_effect()
+        try:
+            os.link(source, retained)
+        except FileExistsError:
+            pass
+        sync_dir(self.private)
+        return self.verified_file(retained, checksum)
+
+    def recover_pending(self, journal: Journal) -> Journal:
+        """Roll back interrupted replacements under the reading lock."""
+        changed = False
+        for issue, row in journal.records.items():
+            if not (row['pending'] and row['previous']):
+                continue
+            try:
+                self.publication_guard()
+                target = self.root / target_path(journal.locations.get(issue, (row['target'], ''))[0])
+                self.directory(target.parent.parent)
+                self.directory(target.parent)
+                self.directory(self.private)
+                retained = self.retained(row['asset'], row['previous'])
+                if present(target):
+                    self.check_file(target)
+                    before = fingerprint(target)
+                    current = sha256(target)
+                    if fingerprint(target) != before or current not in (row['previous'], row['sha256']):
+                        raise LibraryError('Public file changed during replacement recovery')
+                else:
+                    current = ''
+                if current != row['previous']:
+                    self.verified_file(retained, row['previous'])
+                    restore = retained.with_suffix('.restore')
+                    self.retain_link(retained, restore, row['previous'])
+                    check_effect()
+                    if (fingerprint(target) != before if current else present(target)):
+                        raise LibraryError('Public file changed during replacement recovery')
+                    os.replace(restore, target)
+                sync_dir(self.private)
+                sync_dir(target.parent)
+                self.verified_file(target, row['previous'])
+                check_effect()
+                reading_journal.replace(self.database, issue, row,
+                                        {**row, 'sha256': row['previous'], 'previous': '', 'pending': False})
+                changed = True
+            except (LibraryError, OSError, psycopg.Error) as exc:
+                logging.getLogger(__name__).warning('Reading replacement %s recovery held: %s', issue, exc)
+        return self.journal() if changed else journal
+
+    def recover_replacements(self, records: dict[str, Record]) -> dict[str, Record]:
+        if not any(row['pending'] and row['previous'] for row in records.values()):
+            return records
+        try:
+            with lock(self.state / 'reading-copy.lock', blocking=False):
+                return self.recover_pending(self.journal()).records
+        except LibraryLockBusy:
+            return records
+
+    def replace(self, issue: str, expected: Journal, book: Candidate, *,
+                eligible: Callable[[], bool] | None = None) -> None:
+        """Replace a selected issue and retain the original under .booksys."""
+        with lock(self.state / 'reading-copy.lock', blocking=False):
+            self.publication_guard()
+            journal = self.journal()
+            old = journal.records.get(issue)
+            if (old is None or old != expected.records.get(issue) or old['pending']
+                    or journal.locations.get(issue) != expected.locations.get(issue)
+                    or journal.legacy_keys.get(issue) != expected.legacy_keys.get(issue)):
+                raise WorkHeld('Reading publication changed before replacement', reason='conflict_wait')
+            if reservation(journal.records, book.asset) is not None:
+                raise WorkHeld('Replacement asset already has a reading reservation', reason='conflict_wait')
+            if eligible is not None and not eligible():
+                raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
+            target = self.root / target_path(journal.locations.get(issue, (old['target'], ''))[0])
+            if target.parent.parent.name != Path(book.naming().target()).parts[0]:
+                raise WorkHeld('Replacement changes the reading family root', reason='conflict_wait')
+            collision(target)
+            self.directory(target.parent.parent)
+            self.directory(target.parent)
+            try:
+                before = self.verified_file(target, old['sha256'])
+            except (LibraryError, FileNotFoundError) as exc:
+                raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait') from exc
+            temporary = self.temporary(book)
+            retained = self.retained(old['asset'], old['sha256'])
+            try:
+                identity, artifact = self.prepare(book)
+                self.guard()
+                retained_identity = self.retain_link(target, retained, old['sha256'])
+                verified = fingerprint(target)
+                # A new link changes ctime. An existing identical retained file may have another inode.
+                if verified not in (before, retained_identity):
+                    raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait')
+                pending: Record = {**old, 'sha256': artifact, 'previous': old['sha256'], 'pending': True}
+                with book.exposure():
+                    check_effect()
+                    reading_journal.replace(self.database, issue, old, pending)
+                    self.guard()
+                    self.directory(target.parent.parent)
+                    self.directory(target.parent)
+                    self.directory(self.private)
+                    check_effect()
+                    if fingerprint(temporary) != identity:
+                        raise LibraryError('Reading CBZ changed before installation')
+                    try:
+                        if fingerprint(target) != verified:
+                            raise LibraryError('Public reading file changed before replacement')
+                    except (LibraryError, FileNotFoundError) as exc:
+                        reading_journal.replace(self.database, issue, pending, old)
+                        raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait') from exc
+                    os.replace(temporary, target)
+                    sync_dir(target.parent)
+                    sync_dir(self.private)
+                    if fingerprint(target)[:4] != identity[:4]:
+                        raise LibraryError('Installed reading CBZ changed')
+                    check_effect()
+                    reading_journal.replace(self.database, issue, pending,
+                                            {**pending, 'asset': book.asset, 'previous': '', 'pending': False})
+            except Exception:
+                self.recover_pending(self.journal())
+                raise
+            finally:
+                self.clear_temporary(book)
 
     def temporary(self, book: Candidate) -> Path:
         return self.private / f'{book.asset}-{book.sha256}.part'

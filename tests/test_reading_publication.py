@@ -148,7 +148,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
         first = replace(self.candidate(asset='a', series='Club', issue='4', title=''), integral=True)
         first_target = 'bd/Club/Club Intégrale 04.cbz'
-        second = replace(self.candidate(asset='b', series='?Le Club', issue='5', title=''), integral=True)
+        second = replace(self.candidate(asset='b', series='?Le Club', issue='4', title=''), integral=True)
         target = self.publisher.target(second)
         entries = [{'asset': book.asset, 'operation': 'c' * 32, 'sha256': book.sha256, 'target': path}
                    for book, path in ((first, first_target), (second, target))]
@@ -456,11 +456,22 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(self.publisher.publish(updated, target), 'already_published')
         self.assertEqual((self.root / target).read_bytes(), b'first')
 
-        second = self.candidate(b'new arrival', title='The second', asset='b', issue='2')
+        second = self.candidate(b'new arrival', title='The second', asset='b', series='Old Series', issue='2')
         next_target = 'bd/Old series/Old series v02 - The second.cbz'
         self.publisher.publish(second, next_target)
         self.assertEqual(len(list((self.root / 'bd/Old series').glob('*.cbz'))), 2)
         self.assertEqual((self.root / next_target).read_bytes(), b'new arrival')
+
+    def test_adult_volume_uses_the_folder_of_the_same_series_in_another_family(self) -> None:
+        first = self.candidate(family='Manga', series='Sample Saga')
+        first_target = 'adult/Sample Saga/Sample Saga v01.cbz'
+        (self.root / first_target).parent.mkdir(parents=True)
+        (self.root / first_target).write_bytes(b'first')
+        set_publications(self.publisher, {first.issue_key: {
+            'asset': first.asset, 'sha256': first.sha256, 'target': first_target,
+            'previous': '', 'pending': False}})
+        second = self.candidate(b'second', title='', asset='b', family='BD_X18', series='Sample saga', issue='2')
+        self.assertEqual(self.publisher.target(second), 'adult/Sample Saga/Sample Saga v02.cbz')
 
     def test_finalized_asset_does_not_read_edited_or_deleted_public_file(self) -> None:
         from unittest.mock import patch
@@ -679,6 +690,208 @@ class ReadingPublicationTests(unittest.TestCase):
         another = self.candidate(b'independent first write', asset='b', issue='2')
         self.assertEqual(restarted.publish(another, 'bd/Old series/Old series v02 - The first.cbz'), 'published')
         self.assertEqual(restarted.records()[book.issue_key], records[book.issue_key])
+
+    def test_replaces_a_relocated_adult_copy_and_retains_the_original(self) -> None:
+        from contextlib import contextmanager
+        from dataclasses import replace
+        from io import BytesIO
+        from unittest.mock import patch
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        from library.content_screen import ScreenedPublication
+        from library.reader_inputs import sha256
+        from library.reading import PublicationWithdrawn
+        from library.reading_hash_repair import repair_hash
+        from library.reading_relocation import ReadingRelocation
+        from reading_relocation_fixture import record_move, tag_move
+
+        def archive(page: bytes, rating: str = 'Teen') -> bytes:
+            data = BytesIO()
+            with ZipFile(data, 'w') as cbz:
+                cbz.writestr('001.png', page)
+                cbz.writestr('ComicInfo.xml', f'<ComicInfo><AgeRating>{rating}</AgeRating></ComicInfo>')
+            return data.getvalue()
+
+        first = self.candidate(archive(b'first'))
+        self.publisher.publish(first, None)
+        original = self.publisher.records()[first.issue_key]['target']
+        renamed = 'bd/Old series/Old series v01 - Renamed.cbz'
+        (self.root / original).rename(self.root / renamed)
+        alias = self.candidate(issue='9').issue_key
+        record_move(self.publisher, first.issue_key, original, renamed, alias=alias)
+        adult = 'adult/Old series/Old series v01 - Renamed.cbz'
+        tagged = archive(b'first', 'Adults Only 18+')
+        tag_move(self.publisher, first.issue_key, renamed, adult, tagged, alias=alias)
+        repair_hash(self.publisher, first.asset, apply=True)
+        before = snapshot(self.publisher)
+        set_publications(self.publisher, before.records, legacy_keys={first.issue_key: alias})
+        before = snapshot(self.publisher)
+        revised = self.candidate(archive(b'better'), asset='b', family='BD_X18')
+        target = self.root / adult
+        old_sha = sha256(target)
+        retained = self.publisher.retained(first.asset, old_sha)
+        with self.assertRaises(PublicationWithdrawn):
+            self.publisher.replace(first.issue_key, before, revised, eligible=lambda: False)
+
+        @contextmanager
+        def screened():
+            raise ScreenedPublication()
+            yield
+
+        with self.assertRaises(ScreenedPublication):
+            self.publisher.replace(first.issue_key, before, replace(revised, exposure=screened))
+        self.assertEqual(snapshot(self.publisher), before)
+        self.assertEqual(sha256(target), old_sha)
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertFalse(self.publisher.temporary(revised).exists())
+        @contextmanager
+        def exposed():
+            with (patch('library.reading.sha256', side_effect=AssertionError('Hash under exposure lock')),
+                  patch('library.reader_inputs.sha256', side_effect=AssertionError('Hash under exposure lock'))):
+                yield
+
+        self.publisher.replace(first.issue_key, before, replace(revised, exposure=exposed))
+        after = snapshot(self.publisher)
+        self.assertEqual(after.records[first.issue_key], {**before.records[first.issue_key],
+                         'asset': revised.asset, 'sha256': sha256(target)})
+        self.assertEqual((after.locations, after.legacy_keys), (before.locations, before.legacy_keys))
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertNotEqual(sha256(target), revised.sha256)
+        with ZipFile(target) as cbz:
+            self.assertEqual(cbz.read('001.png'), b'better')
+            self.assertEqual(ElementTree.fromstring(cbz.read('ComicInfo.xml')).findtext('AgeRating'),
+                             'Adults Only 18+')
+        self.assertEqual(ReadingRelocation(self.publisher, adult=True).locations(after.records),
+                         before.locations)
+        for asset in (first.asset, revised.asset):
+            with self.assertRaises(LibraryError):
+                repair_hash(self.publisher, asset, apply=True)
+        with self.assertRaises(LibraryError):
+            self.publisher.replace(first.issue_key, before, revised)
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertEqual(snapshot(self.publisher), after)
+
+    def test_replacement_refuses_a_public_file_changed_before_rename(self) -> None:
+        from unittest.mock import patch
+        from library import reading_journal
+        from library.reader_inputs import sha256
+
+        for number, late in enumerate((False, True), 1):
+            with self.subTest(late=late):
+                first = self.candidate(asset=str(number), issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=str(number + 2), issue=str(number))
+                update = reading_journal.replace
+
+                def change(db, issue, old, new):
+                    update(db, issue, old, new)
+                    if new['pending']:
+                        path.write_bytes(b'Komga edit')
+
+                if not late:
+                    path.write_bytes(b'Komga edit')
+                with patch('library.reading_journal.replace', side_effect=change), self.assertRaises(LibraryError):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(snapshot(self.publisher), before)
+                self.assertFalse(self.publisher.temporary(revised).exists())
+                self.assertEqual(sha256(path), hashlib.sha256(b'Komga edit').hexdigest())
+                retained = self.publisher.retained(first.asset, first.sha256)
+                if late:
+                    self.assertEqual(sha256(retained), sha256(path))
+                else:
+                    self.assertFalse(retained.exists())
+
+    def test_replacement_repeats_after_a_crash_before_the_pending_row(self) -> None:
+        from unittest.mock import patch
+        from library.reader_inputs import sha256
+
+        for number, boundary in enumerate(('before_link', 'after_link', 'before_row'), 1):
+            with self.subTest(boundary=boundary):
+                first = self.candidate(asset=str(number), issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=str(number + 3), issue=str(number))
+                retained = self.publisher.retained(first.asset, first.sha256)
+                link = os.link
+
+                def interrupted(source, dest):
+                    if boundary == 'before_link':
+                        raise KeyboardInterrupt
+                    link(source, dest)
+                    if boundary == 'after_link':
+                        raise KeyboardInterrupt
+
+                with (patch('library.reading.os.link', side_effect=interrupted),
+                      patch('library.reading_journal.replace', side_effect=KeyboardInterrupt),
+                      self.assertRaises(KeyboardInterrupt)):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(snapshot(self.publisher), before)
+                self.assertEqual(sha256(path), first.sha256)
+                if retained.exists():
+                    self.assertEqual(sha256(retained), first.sha256)
+                restarted = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None)
+                restarted.replace(first.issue_key, before, revised)
+                self.assertEqual(sha256(path), revised.sha256)
+                self.assertEqual(sha256(retained), first.sha256)
+
+    def test_replacement_recovers_after_the_pending_row(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from library import reading_journal
+        from library.catalog import Catalog
+        from library.reader_inputs import sha256
+        from library.reading_continuous import ReadingContinuous
+
+        for number, boundary in enumerate(('after_row', 'before_rename', 'after_rename', 'before_final',
+                                           'after_final', 'ordinary_error'), 1):
+            with self.subTest(boundary=boundary):
+                first = self.candidate(asset=hex(number)[2:], issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=hex(number + 6)[2:], issue=str(number))
+                retained = self.publisher.retained(first.asset, first.sha256)
+                update, rename = reading_journal.replace, os.replace
+
+                def row_changed(db, issue, old, new):
+                    if boundary == 'before_final' and not new['pending']:
+                        raise KeyboardInterrupt
+                    update(db, issue, old, new)
+                    if boundary == 'after_row' and new['pending'] or boundary == 'after_final' and not new['pending']:
+                        raise KeyboardInterrupt
+
+                def renamed(source, dest):
+                    if boundary == 'before_rename':
+                        raise KeyboardInterrupt
+                    rename(source, dest)
+                    if boundary == 'after_rename':
+                        raise KeyboardInterrupt
+                    if boundary == 'ordinary_error' and source == self.publisher.temporary(revised):
+                        raise OSError('Interrupted after rename')
+
+                with (patch('library.reading_journal.replace', side_effect=row_changed),
+                      patch('library.reading.os.replace', side_effect=renamed),
+                      self.assertRaises(OSError if boundary == 'ordinary_error' else KeyboardInterrupt)):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(sha256(retained), first.sha256)
+                self.assertIn(sha256(path), (first.sha256, revised.sha256))
+                restarted = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None)
+                service = ReadingContinuous(Catalog(restarted.state), self.root.parent, restarted,
+                                            datetime.now(timezone.utc))
+                try:
+                    service.step()
+                finally:
+                    service.close()
+                final = snapshot(restarted).records[first.issue_key]
+                self.assertFalse(final['pending'])
+                expected = revised.asset if boundary == 'after_final' else first.asset
+                self.assertEqual(final['asset'], expected)
+                self.assertEqual(sha256(path), final['sha256'])
+                self.assertEqual(sha256(retained), first.sha256)
 
     def test_mount_guard_pins_the_exact_writable_nfs_bind(self) -> None:
         from unittest.mock import patch
@@ -983,7 +1196,12 @@ class ContinuousReadingTests(unittest.TestCase):
             ('backfill', {'series': 'Album seul'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('no-proof', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
             ('different-series', {'series': 'Old series'}, 'bd/_oneshots/Album seul.cbz', ''),
-            ('special-url', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
+            ('special-url', {'series': 'Old series'}, 'bd/Old series/Old series Hors-série 02 - Album seul.cbz', ''),
+            ('hs-cached-series', {}, 'bd/Old series/Old series Hors-série - Album seul.cbz', ''),
+            ('hs-year', {'series': 'Old series', 'number': '1980'}, 'bd/Old series/Old series Hors-série 1980 - Album seul.cbz', ''),
+            ('hs-missing-series', {}, '', 'Reading series is unconfirmed'),
+            ('first-print', {'series': 'Old series'}, 'bd/Old series/Old series v02 - Album seul.cbz', ''),
+            ('limited-print', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-cached', {'series': 'Old series'}, '', 'Special edition is not a reading one-shot'),
             ('special-replaced', {}, '', 'Special edition is not a reading one-shot'),
             ('rejected-replacement', {}, 'bd/_oneshots/Album seul.cbz', ''),
@@ -996,8 +1214,9 @@ class ContinuousReadingTests(unittest.TestCase):
              'adult/_oneshots/Album seul.cbz', ''),
             ('review', {'series': 'Old series', 'integral': True}, '',
              'Reading publication requires a confirmed integral'),
-            ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
-             'Reading publication contains multiple integrals for a series'),
+            ('existing-integral', {'series': 'Club', 'integral': True}, 'bd/Club/Club Intégrale 05 - Album seul.cbz', ''),
+            ('contradiction', {'series': 'Club', 'integral': True}, '',
+             'confirmed integral marker'),
         )
         for case, fields, target, error in cases:
             with self.subTest(case=case):
@@ -1015,10 +1234,19 @@ class ContinuousReadingTests(unittest.TestCase):
                 state = catalog.working_set('admit', refs)
                 source = original
                 if fields.get('integral'):
-                    source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
+                    label = ('Old series T05.cbz' if case in ('existing-integral', 'contradiction')
+                             else 'Old series (2020) #INT005 - Complete.cbz')
+                    source = original.rename(original.with_name(label))
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
-                album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
-                             if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
+                code = {'special-url': 'HS2', 'hs-cached-series': 'HS', 'hs-year': 'HS1980',
+                        'hs-missing-series': 'HS', 'first-print': 'Tome-2TT', 'limited-print': 'Tome-2TL',
+                        'special-cached': 'TL'}.get(case)
+                album_url = 'https://www.bedetheque.com/BD-Album-seul-123.html'
+                if code:
+                    album_url = album_url.replace('-Album-', f'-{code}-Album-')
+                if case in ('existing-integral', 'contradiction'):
+                    code = 'INT05' if case == 'existing-integral' else 'INT'
+                    album_url = album_url.replace('-Album-', f'-{code}-Album-')
                 album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url, 'title': 'Album seul'}
                 state['assets'][asset_id]['work_result'] = {
                     'status': 'series_identified' if case == 'adult-series' else 'identified',
@@ -1029,6 +1257,8 @@ class ContinuousReadingTests(unittest.TestCase):
                 special_page = (f'<link rel="canonical" href="{album_url}">'
                                 '<meta itemprop="name" content="Album seul">'
                                 '<h2 class="bdt-ah-sub"><span class="bdt-numa">HS2</span>Album seul</h2>')
+                if case == 'special-cached':
+                    special_page = special_page.replace('>HS2<', '>TL<')
                 if case in ('rejected-page', 'special-replaced', 'rejected-replacement'):
                     rejected_page = special_page.replace('Album seul', 'Other album')
                     cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
@@ -1048,6 +1278,9 @@ class ContinuousReadingTests(unittest.TestCase):
                     cache.retain(album_url, {'status': 'ok', 'body':
                         special_page.replace('Album seul', 'Different album') if case == 'rejected-replacement'
                         else special_page})
+                if case == 'hs-cached-series':
+                    cache = ProviderCache(catalog.directory, str(catalog.directory / 'library-provider-cache'))
+                    cache.retain(album_url, {'status': 'ok', 'body': '<h1><a>Old series</a></h1>' + special_page})
                 cutoff = datetime.now(timezone.utc)
                 operation = AdmissionPublisher(catalog, reception, library, isolated=True).publish_asset(asset_id)['id']
                 if case == 'review':
@@ -1057,6 +1290,9 @@ class ContinuousReadingTests(unittest.TestCase):
                 if case == 'existing-integral':
                     previous = Candidate('f' * 64, asset_id, source, 'BD', 'Club', '4', '', integral=True)
                     publisher.publish(previous, 'bd/Club/Club Intégrale 04.cbz')
+                if case == 'special-url':
+                    previous = Candidate('f' * 64, asset_id, source, 'BD', 'Old series', '2', '')
+                    publisher.publish(previous, 'bd/Old series/Old series v02.cbz')
                 backfill = case == 'backfill'
                 if backfill:
                     cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -1083,11 +1319,17 @@ class ContinuousReadingTests(unittest.TestCase):
                 elif target:
                     self.assertEqual(outcome, 'done')
                     self.assertTrue((reading / target).is_file())
+                    if case == 'special-url':
+                        self.assertTrue((reading / 'bd/Old series/Old series v02.cbz').is_file())
+                        self.assertEqual(len(publisher.records()), 2)
+                    if case == 'first-print':
+                        normal = Candidate('f' * 64, asset_id, source, 'BD', 'Old series', '2', '')
+                        self.assertIn(normal.issue_key, publisher.records())
                     if case in ('adult-series', 'adult-one-shot'):
                         with ZipFile(reading / target) as archive:
                             self.assertIn(b'<AgeRating>Adults Only 18+</AgeRating>', archive.read('ComicInfo.xml'))
                 else:
-                    refused = case.startswith('special-')
+                    refused = case.startswith('special-') or case == 'limited-print'
                     self.assertEqual(outcome, 'failed' if refused else 'blocked')
                     event = continuous.work.events('reading', asset_id)[0]
                     self.assertIn(error, event[3])
@@ -1107,7 +1349,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from test_library_publish import setup_library
 
         cases = (('pages_differ', False, True), ('work_unconfirmed', False, True),
-                 ('pages_differ', True, True), ('work_unconfirmed', False, False))
+                 ('work_unconfirmed', True, True), ('work_unconfirmed', False, False))
         for reason, retained, failed in cases:
             with self.subTest(reason=reason, retained=retained, failed=failed), TemporaryDirectory() as folder:
                 base = Path(folder)
@@ -1136,8 +1378,10 @@ class ContinuousReadingTests(unittest.TestCase):
                     assert old is not None
                     work.fail(old, 'LibraryError: Reading issue has an unresolved alternate copy', now=now)
                     if reason == 'pages_differ':
-                        # The scan policy checks old holds once, including those with no qualified peer.
-                        self.assertEqual(service.step(), 'blocked')
+                        # A scan review with no current peer can publish immediately.
+                        self.assertEqual(service.step(), 'done')
+                        self.assertEqual({row['asset'] for row in publisher.records().values()}, {asset_id})
+                        continue
                 else:
                     self.assertEqual(service.step(), 'blocked')
 
@@ -1145,8 +1389,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(service.step(), 'idle')
                 with catalog.backend()._database.connection() as db:
                     row = db.execute("SELECT state, attempts, wait_reason FROM work_items WHERE stage='reading'").fetchone()
-                wait_reason = 'reading_scan_choice' if reason == 'pages_differ' else 'reading_alternate_copy_selection'
-                self.assertEqual(row, ('blocked', 0, wait_reason))
+                self.assertEqual(row, ('blocked', 0, 'reading_alternate_copy_selection'))
                 self.assertFalse(publisher.records())
 
                 state = catalog.working_set('admit', {'assets': [asset_id]})
@@ -1213,23 +1456,11 @@ class ContinuousReadingTests(unittest.TestCase):
 
         # Discovery already passed the first asset when the copy choice became pending.
         service.after = first
-        self.assertEqual(service.step(), 'blocked')
-        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1, 'ready': 1}})
-        event = work.events('reading', first)[0]
-        self.assertEqual(event[2], 'blocked')
-        self.assertIn('Reading issue has an unresolved alternate copy', event[3])
         self.assertEqual(service.step(), 'done')
-        self.assertEqual({record['asset'] for record in publisher.records().values()}, {second})
+        self.assertEqual(service.step(), 'done')
         self.assertEqual(service.step(), 'idle')
-
-        state = catalog.working_set('admit', {'assets': [first]})
-        del state['assets'][first]['reader_selection']
-        catalog.save(state, expected=state['revision'])
-        self.assertEqual(service.step(), 'done')
         self.assertEqual({record['asset'] for record in publisher.records().values()}, {first, second})
         self.assertEqual(work.counts('reading'), {'reading': {'done': 2}})
-        self.assertEqual([event[2] for event in reversed(work.events('reading', first))],
-                         ['ready', 'ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
 
     def test_scan_choice_uses_the_current_issue_and_eligible_peers(self) -> None:
         from datetime import datetime, timezone
@@ -1244,7 +1475,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         cases = [('separate published runs', 0), ('separate private runs', 0),
                  ('cross-family unknown year', 0), ('relocated run', 0)]
-        cases += [(reason, index) for reason in ('excluded peer', 'unknown family', 'adult conflict')
+        cases += [(reason, index) for reason in ('excluded peer', 'personal peer', 'unknown family', 'adult conflict')
                   for index in (0, 1)]
         for case, index in cases:
             with self.subTest(case=case, index=index), TemporaryDirectory() as folder:
@@ -1299,7 +1530,7 @@ class ContinuousReadingTests(unittest.TestCase):
                         self.assertEqual(service.step(), 'done')
                         admission.publish_asset(second)
                         self.assertEqual(service.step(), 'done')
-                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first})
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
                     continue
 
                 if case.startswith('separate'):
@@ -1322,19 +1553,22 @@ class ContinuousReadingTests(unittest.TestCase):
 
                 for key in (first, second):
                     admission.publish_asset(key)
-                self.assertEqual(service.step(), 'blocked')
-                self.assertEqual(service.step(), 'blocked')
-                self.assertFalse(publisher.records())
                 changed, expected = (first, second) if index == 0 else (second, first)
                 state = catalog.working_set('admit', {'assets': [changed]})
                 peer = state['assets'][changed]
                 if case == 'excluded peer':
                     peer['disposition'] = 'exclude'
+                elif case == 'personal peer':
+                    origin, = peer['origins']
+                    source = state['origins'][origin]
+                    source['source'] = 'external:' + source['path']
                 elif case == 'unknown family':
                     peer['work_result']['work']['family'] = None
                 else:
                     peer['work_result']['field_conflicts'] = {'adult': [{'value': True}]}
                 catalog.save(state, expected=state['revision'])
+                if case == 'personal peer':
+                    service.discover(datetime.now(timezone.utc), priority=[expected], full=False)
                 for _ in range(3):
                     service.step()
                 self.assertEqual({row['asset'] for row in publisher.records().values()}, {expected})
@@ -1828,7 +2062,7 @@ class IntegralReadingTests(unittest.TestCase):
         self.assertEqual((reading / 'bd/Old series/Old series v05 - Numbered.cbz').read_bytes(), contents)
 
         self.assertEqual(publisher.target(replace(book, title='Corrected title')), target)
-        self.assertEqual(publisher.target(replace(book, asset='e' * 64, issue='6')), target)
+        self.assertEqual(publisher.target(replace(book, asset='e' * 64)), target)
 
         numbered_label = source.parent / 'Old series (2020) #05.cbz'
         state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})

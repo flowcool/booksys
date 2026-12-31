@@ -85,8 +85,9 @@ def replace(database: Database, issue: str, old: Record, new: Record) -> None:
     """Change the state of one exact row. The caller holds the publication lock."""
     with database.connection(write=True) as db:
         if db.execute(f"""
-                UPDATE {TABLE} SET sha256=%s, pending=%s
+                UPDATE {TABLE} SET asset=%s, sha256=%s, previous=%s, pending=%s
                 WHERE (issue,asset,sha256,target,previous,pending)=(%s,%s,%s,%s,%s,%s)
-                """, (new['sha256'], new['pending'], issue, old['asset'], old['sha256'], old['target'],
+                """, (new['asset'], new['sha256'], new['previous'], new['pending'],
+                      issue, old['asset'], old['sha256'], old['target'],
                       old['previous'], old['pending'])).rowcount != 1:
             raise LibraryError('Reading publication changed during its update')

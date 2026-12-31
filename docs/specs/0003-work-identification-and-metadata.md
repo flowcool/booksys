@@ -239,9 +239,10 @@ The running implementation is not evidence that this accepted change is delivere
     work with an accepted Bedetheque album and no number as `<family>/_oneshots/<title>.cbz`.
     Use the accepted series name when the title is absent and has no conflict.
     The accepted album is sufficient. Series-page confirmation is optional.
-    A Hors-série or special edition marker on the album excludes it from this rule.
-    Read markers from saved album metadata, the accepted URL and the cached album heading.
-    Apply the existing integral rules.
+    An accepted album URL with `HS` gives a special issue. `Tome-NTT` gives volume N.
+    For either code, get a missing series only from the cached album page.
+    Other special edition markers exclude the album from this rule.
+    An accepted album URL with `INT` confirms an integral marker and its number, if present.
 23. BDneX query fallback (Florent, 2026-12-05). Start with the file label.
     If BDneX returns no candidate, try the qualified printed series and its
     number when present. Use the first two pages or an assertion bound to
@@ -355,7 +356,8 @@ Keep the source `Genre` if the accepted work supplies no genre. A qualified
 genre replaces it. An explicit override or unresolved genre conflict still takes
 priority.
 
-Publish each reading copy once. Use the accepted family, series and issue at first
+Publish each asset once. Allow [scan replacement](../reader-selection.md).
+Use the accepted family, series and issue at first
 publication. Keep the asset and issue in the durable reading journal. A later
 identification or admission can improve Booksys metadata and its private copy.
 It leaves the reader-facing CBZ and its path alone. Komga owns subsequent
@@ -545,9 +547,9 @@ continues to use its existing separate scope.
   an absent title or an unresolved title stays out of the filename.
   Normalize Unicode, handle unsafe characters and reject collisions caused
   by normalization, case, or component length limits.
-- Give a confirmed integral one file. Use `Intégrale` with its qualified
-  ordinal when one exists. Evidence for one numbered volume or one file in a
-  series is insufficient to classify a standalone book. Put a proven
+- Give each confirmed integral one file and treat each integral number as one
+  book. Use `Intégrale` with its number when present. One numbered volume or
+  one file in a series is insufficient to classify a standalone book. Put a proven
   standalone under its family root in `_oneshots`, with its accepted title.
 - Use the existing periodical qualification in rule 12. An accepted issue
   number uses `#NNN`. An accepted issue year and month use `YYYY-MM`.
