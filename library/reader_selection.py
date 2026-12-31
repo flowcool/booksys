@@ -74,10 +74,6 @@ def keeps_edition(incoming: dict[str, Any], default: dict[str, Any]) -> bool:
     return incoming['edition'] is None or incoming['edition'] == default['edition']
 
 
-def same_scan_work(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    return work_comparison(left, right)[1] and (keeps_edition(left, right) or keeps_edition(right, left))
-
-
 def work_leads(work: dict[str, Any]) -> set[tuple[str, ...]]:
     if not work:
         return set()
@@ -124,7 +120,7 @@ def recheck_reviews(catalog: Catalog, assets: list[str], library: Path | None, *
         held = {row[0] for row in db.execute(
             "SELECT a.id FROM assets a JOIN reader_selections s ON s.digest=a.selection "
             "WHERE coalesce(s.review, s.residual::json->>'review')='work_unconfirmed' "
-            "UNION SELECT item FROM work_items WHERE stage='reading' AND state='blocked' AND wait_reason=%s",
+            "UNION SELECT item FROM work_items WHERE stage='reading' AND state='blocked' AND wait_reason IN (%s, 'conflict_wait')",
             (SCAN_WAIT,))}
     if invalid := set(assets) - held:
         raise LibraryError('Unknown or unheld asset: ' + ', '.join(sorted(invalid)))
@@ -154,7 +150,7 @@ def recheck_reviews(catalog: Catalog, assets: list[str], library: Path | None, *
                 action, peer = service.check_scan_choice(book, asset['admission']['operation'], journal, preview=True)
                 if action in ('replace', 'retain'):
                     prior = journal.records[peer]
-                    row['target'] = journal.locations.get(peer, (prior['target'], ''))[0] or prior['target']
+                    row['target'] = journal.locations.get(peer, (prior['target'], ''))[0]
                     peer = prior['asset']
                 other = store.get('assets', peer, media=False) if peer else None
                 row.update(action=action if book.scan_comparable else 'publish, not compared',

@@ -449,7 +449,7 @@ class ReadingContinuous:
             for asset, in_page, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
                 if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
-                    rechecks.append((asset, operation, method, revision, prior_method, state_at, wait_reason))
+                    rechecks.append((asset, operation, method, revision, prior_method, state_at))
                     continue
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
                 if operation and (not reserved or state in ('ready', 'waiting')
@@ -458,18 +458,17 @@ class ReadingContinuous:
                                      replay=bool(replay), blocked='' if reserved and reason == FAMILY_WAIT else reason)
 
         # Page, recent admissions and priority inputs each contribute at most PAGE rows.
-        cleared = [row for row in rechecks if (
-            self.target_available(row[0], row[1]))]
+        cleared = [row for row in rechecks if self.target_available(row[0], row[1])]
         if cleared:
             with self.store._database.connection(write=True) as db:
-                for asset, operation, method, revision, prior_method, state_at, wait_reason in cleared:
+                for asset, operation, method, revision, prior_method, state_at in cleared:
                     current = db.execute("""
                         SELECT 1 FROM work_items
-                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason=%s
+                        WHERE stage='reading' AND item=%s AND state='blocked' AND wait_reason='conflict_wait'
                           AND input_rev=%s AND method=%s AND state_at=%s
                           AND EXISTS (SELECT 1 FROM asset_admission WHERE asset=%s AND operation=%s)
                         FOR UPDATE
-                        """, (asset, wait_reason, revision, prior_method, state_at, asset, operation)).fetchone()
+                        """, (asset, revision, prior_method, state_at, asset, operation)).fetchone()
                     if current is not None:
                         self.work.add_in(db, 'reading', asset, input_rev=operation, method=method, now=now)
         if full:
@@ -547,13 +546,9 @@ class ReadingContinuous:
                 """, (self.backfill, self.cutoff, asset, operation)).fetchone()
 
     def scan_pages(self, path: Path) -> list[PageImage]:
-        before = fingerprint(path)
-        key = path, before
+        key = path, fingerprint(path)
         if key not in self.scan_cache:
-            pages = read_page_images(path)
-            if fingerprint(path) != before:
-                raise LibraryError('Scan changed during comparison')
-            self.scan_cache[key] = pages
+            self.scan_cache[key] = read_page_images(path)
             if len(self.scan_cache) > 64:
                 del self.scan_cache[next(iter(self.scan_cache))]
         return self.scan_cache[key]
@@ -580,7 +575,7 @@ class ReadingContinuous:
         for key, prior in published.items():
             if prior['pending']:
                 raise WorkHeld('Reading publication remains unconfirmed', reason='conflict_wait')
-            path = self.publisher.root / target_path(locations.get(key, (prior['target'], ''))[0] or prior['target'])
+            path = self.publisher.root / target_path(locations.get(key, (prior['target'], ''))[0])
             try:
                 other_pages = self.scan_pages(path)
             except (LibraryError, OSError) as exc:

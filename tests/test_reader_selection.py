@@ -1161,7 +1161,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(publishing['target'], published['target'])
         self.assertEqual(published['asset'], second)
         service.work.add('reading', first, input_rev=copies[0]['id'], method=service.method,
-                         blocked='reading_scan_choice')
+                         blocked='conflict_wait')
         relocated = str(Path(published['target']).with_name('Relocated.cbz'))
         with patch('library.reading.require_reading_mount'), patch.dict(
                 os.environ, BOOKSYS_READING_PUBLICATION_PAUSE='1', BOOKSYS_READING_ROOT=str(service.publisher.root),
@@ -1172,6 +1172,8 @@ class ReaderSelectionTests(unittest.TestCase):
                     set_publications(service.publisher, {issue: published}, {issue: (target, '')})
                 retained, = run(parser().parse_args(command))['reviews']
                 self.assertEqual((retained['action'], retained['peer'], retained['target']), ('retain', second, target))
+        self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'held': 1, 'released_assets': []})
+        self.assertEqual(service.work.counts('reading'), {'reading': {'done': 1, 'blocked': 1}})
         for _ in range(3):
             service.step()
         for copy in copies:

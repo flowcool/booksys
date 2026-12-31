@@ -771,8 +771,8 @@ class ReadingPublisher:
             return records
 
     def replace(self, issue: str, expected: Journal, book: Candidate, *,
-                eligible: Callable[[], bool] | None = None) -> int:
-        """Replace a selected issue, returning the bytes retained under .booksys."""
+                eligible: Callable[[], bool] | None = None) -> None:
+        """Replace a selected issue and retain the original under .booksys."""
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
             journal = self.journal()
@@ -835,7 +835,6 @@ class ReadingPublisher:
                 raise
             finally:
                 self.clear_temporary(book)
-            return retained_identity[2]
 
     def temporary(self, book: Candidate) -> Path:
         return self.private / f'{book.asset}-{book.sha256}.part'

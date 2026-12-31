@@ -751,8 +751,7 @@ class ReadingPublicationTests(unittest.TestCase):
                   patch('library.reader_inputs.sha256', side_effect=AssertionError('Hash under exposure lock'))):
                 yield
 
-        self.assertEqual(self.publisher.replace(first.issue_key, before, replace(revised, exposure=exposed)),
-                         len(tagged))
+        self.publisher.replace(first.issue_key, before, replace(revised, exposure=exposed))
         after = snapshot(self.publisher)
         self.assertEqual(after.records[first.issue_key], {**before.records[first.issue_key],
                          'asset': revised.asset, 'sha256': sha256(target)})
@@ -835,7 +834,7 @@ class ReadingPublicationTests(unittest.TestCase):
                 if retained.exists():
                     self.assertEqual(sha256(retained), first.sha256)
                 restarted = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None)
-                self.assertEqual(restarted.replace(first.issue_key, before, revised), len(b'first'))
+                restarted.replace(first.issue_key, before, revised)
                 self.assertEqual(sha256(path), revised.sha256)
                 self.assertEqual(sha256(retained), first.sha256)
 
