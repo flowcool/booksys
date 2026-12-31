@@ -148,7 +148,7 @@ class ReadingPublicationTests(unittest.TestCase):
 
         first = replace(self.candidate(asset='a', series='Club', issue='4', title=''), integral=True)
         first_target = 'bd/Club/Club Intégrale 04.cbz'
-        second = replace(self.candidate(asset='b', series='?Le Club', issue='5', title=''), integral=True)
+        second = replace(self.candidate(asset='b', series='?Le Club', issue='4', title=''), integral=True)
         target = self.publisher.target(second)
         entries = [{'asset': book.asset, 'operation': 'c' * 32, 'sha256': book.sha256, 'target': path}
                    for book, path in ((first, first_target), (second, target))]
@@ -1210,8 +1210,9 @@ class ContinuousReadingTests(unittest.TestCase):
              'adult/_oneshots/Album seul.cbz', ''),
             ('review', {'series': 'Old series', 'integral': True}, '',
              'Reading publication requires a confirmed integral'),
-            ('existing-integral', {'series': '?Le Club', 'integral': True}, '',
-             'Reading publication contains multiple integrals for a series'),
+            ('existing-integral', {'series': 'Club', 'integral': True}, 'bd/Club/Club Intégrale 05 - Album seul.cbz', ''),
+            ('contradiction', {'series': 'Club', 'integral': True}, '',
+             'confirmed integral marker'),
         )
         for case, fields, target, error in cases:
             with self.subTest(case=case):
@@ -1229,10 +1230,15 @@ class ContinuousReadingTests(unittest.TestCase):
                 state = catalog.working_set('admit', refs)
                 source = original
                 if fields.get('integral'):
-                    source = original.rename(original.with_name('Old series (2020) #INT005 - Complete.cbz'))
+                    label = ('Old series T05.cbz' if case in ('existing-integral', 'contradiction')
+                             else 'Old series (2020) #INT005 - Complete.cbz')
+                    source = original.rename(original.with_name(label))
                     state['origins'][origin_id]['path'] = str(source.relative_to(reception))
                 album_url = ('https://www.bedetheque.com/BD-Old-series-HS1-Album-seul-123.html'
                              if case == 'special-url' else 'https://www.bedetheque.com/BD-Album-seul-123.html')
+                if case in ('existing-integral', 'contradiction'):
+                    code = 'INT05' if case == 'existing-integral' else 'INT'
+                    album_url = album_url.replace('-Album-', f'-{code}-Album-')
                 album = {'source': 'bedetheque', 'edition_ref': '123', 'url': album_url, 'title': 'Album seul'}
                 state['assets'][asset_id]['work_result'] = {
                     'status': 'series_identified' if case == 'adult-series' else 'identified',
@@ -2034,7 +2040,7 @@ class IntegralReadingTests(unittest.TestCase):
         self.assertEqual((reading / 'bd/Old series/Old series v05 - Numbered.cbz').read_bytes(), contents)
 
         self.assertEqual(publisher.target(replace(book, title='Corrected title')), target)
-        self.assertEqual(publisher.target(replace(book, asset='e' * 64, issue='6')), target)
+        self.assertEqual(publisher.target(replace(book, asset='e' * 64)), target)
 
         numbered_label = source.parent / 'Old series (2020) #05.cbz'
         state = catalog.working_set('admit', {'assets': [asset_id], 'origins': [origin_id]})

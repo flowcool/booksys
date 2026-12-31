@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 from typing import Any, Literal, TypedDict
+from urllib.parse import urlsplit
 
 import psycopg
 
@@ -174,7 +175,7 @@ class Candidate:
     @property
     def legacy_issue_key(self) -> str:
         name = self.naming()
-        if name.chapter and not (name.volume or name.issue):
+        if (self.integral and self.issue) or (name.chapter and not (name.volume or name.issue)):
             return self.issue_key
         return issue_key(self.family, self.series, self.issue, self.integral)
 
@@ -193,7 +194,7 @@ class Candidate:
         if name.kind == 'one-shot':
             return self.series_key + ':' + digest(['one-shot'])
         if self.integral:
-            return self.series_key + ':' + digest(['integral'])
+            return self.series_key + ':' + digest('i' + self.issue if self.issue else ['integral'])
         identifiers = [value for value in (name.volume, name.issue, name.chapter) if value]
         if not identifiers and name.kind in ('integral', 'special'):
             return self.series_key + ':' + digest(self.issue)
@@ -212,11 +213,13 @@ def issue_key(family: str, series: str, issue: str, integral: bool) -> str:
     return series_key(family, series) + ':' + digest(['integral'] if integral else issue)
 
 
-def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
+def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str, work: dict[str, Any]) -> str:
     from library.names import parse_name
 
-    markers: set[str] = set()
-    numbered = False
+    markers = {code for url in accepted_bedetheque_albums(work)
+               for code in re.findall(r'-INT([0-9]{0,3})(?=-)', urlsplit(url).path, re.I)}
+    catalogue = {str(int(value)) for value in markers if value}
+    contradiction = False
     for origin in origins.values():
         path = origin.get('path')
         if (origin.get('availability') != 'validated' or origin.get('sha256') != asset_id
@@ -224,10 +227,12 @@ def integral_ordinal(origins: dict[str, dict[str, Any]], asset_id: str) -> str:
             continue
         label = Path(path).stem
         markers.update(re.findall(r'(?<!\S)#INT([0-9]{0,3})(?=\s|$)', label, re.I))
-        numbered |= bool(parse_name(Path(path).name).get('number')
-                         or re.search(r'(?<!\S)#\s*[0-9]+(?=\s|$)', label))
+        numbers = re.findall(r'(?<!\S)#\s*([0-9]+)(?=\s|$)', label)
+        if number := parse_name(Path(path).name).get('number'):
+            numbers.append(number)
+        contradiction |= any(normalized(n, 'number') not in catalogue for n in numbers)
     ordinals = {str(int(value)) for value in markers if value}
-    if not markers or numbered or len(ordinals) > 1:
+    if not markers or contradiction or len(ordinals) > 1:
         raise WorkHeld('Reading publication requires a confirmed integral marker without a numbered contradiction', reason='identity_unknown')
     return next(iter(ordinals), '')
 
@@ -412,7 +417,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
                 or set(proof) - {'reference', 'year'}):
             raise WorkHeld('Reading publication requires a confirmed integral', reason='identity_unknown')
         origins = catalog.backend().get_many('origins', asset['origins'], media=False)
-        issue = integral_ordinal(origins, asset_id)
+        issue = integral_ordinal(origins, asset_id, work)
         name = ReadingName(family, series, title, year=proof.get('year'), issue=issue, kind='integral')
     else:
         if isinstance(raw_number, bool) or not re.fullmatch(r'[0-9]{1,6}(?:[.,][0-9]{1,4}|[a-zA-Z])?', str(raw_number).strip()):
