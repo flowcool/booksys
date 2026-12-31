@@ -8,11 +8,12 @@ import time
 from typing import Any, TYPE_CHECKING
 import unicodedata
 
+from library import series_blocks
+from library.names import folded
 from library.primitives import CatalogState, LibraryError, now
 from library.reading_adult import ADULT_GENRES, adult_metadata, adult_origin
 
 if TYPE_CHECKING:
-    from library.series_blocks import Rules
     from library.catalog import Catalog
 
 REASON = "minor_sexual_content"
@@ -37,14 +38,6 @@ class ScreenedContent(Exception):
 class ScreenedPublication(LibraryError):
     def __init__(self) -> None:
         super().__init__(REASON)
-
-
-def folded(text: str) -> str:
-    # Compatibility forms, such as mathematical letters, become ordinary capitals only here.
-    normalized = unicodedata.normalize("NFKD", text.casefold()).casefold()
-    return " ".join(re.sub(r"[\W_]+", " ", "".join(
-        char for char in normalized if not unicodedata.combining(char)
-    )).split())
 
 
 def strings(value: Any) -> Iterator[str]:
@@ -151,13 +144,11 @@ def cleared(before: dict[str, Any], after: dict[str, Any]) -> bool:
     return isinstance(clearance, dict) and bool(clearance) and clearance != before.get(CLEARANCE)
 
 
-def operator_rule(state: dict[str, Any], key: str, rules: Rules | None = None) -> str:
+def operator_rule(state: dict[str, Any], key: str, rules: series_blocks.Rules | None = None) -> str:
     """Return the operator series rule that applies now, or no text.
 
     A file that is or was in the classified collection can have a reading receipt, so a rule does not change it here.
     """
-    from library import series_blocks
-
     asset = state["assets"][key]
     if (asset.get("disposition") == "exclude"
             or (asset.get("admission") or {}).get("status", "holding") != "holding"):
@@ -176,8 +167,6 @@ def blocked(state: dict[str, Any], key: str) -> bool:
 
 def publication_blocked(state: dict[str, Any], key: str) -> bool:
     """Before a first publication, a series rule also applies to a classified file."""
-    from library import series_blocks
-
     return blocked(state, key) or bool(series_blocks.match(series_blocks.current(), linked_origins(state, key)))
 
 

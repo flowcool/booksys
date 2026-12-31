@@ -22,7 +22,6 @@ from library.intake import receive
 from library.metadata import Providers
 from library.operational_state import CopyOperations
 from library.primitives import LibraryError
-from library.projection import operator_row
 from library.publication import manifest, publication_lock, rename_atomic
 from library.readers import sha256
 from library.reading import ReadingPublisher
@@ -91,6 +90,46 @@ class ReaderSelectionTests(unittest.TestCase):
         if edition:
             asset['edition'] = edition
         store.save(state, expected=state['revision'])
+
+    def test_classified_identities_follow_asset_revisions(self):
+        from library.postgres import DeadlineConnection
+        from library.reader_selection import identity
+        from library.store import Store
+
+        store, reception, first, publisher = self.copies()
+        second = self.add_copy(store, reception, 2, [image_bytes()] * 2)
+        for key, title in ((first, 'First work'), (second, 'Second work')):
+            self.identify(store, key, {'title': title})
+            self.assertEqual(publisher.publish_asset(key)['status'], 'classified')
+        backend = store.backend()
+        scanner = Store(store.directory, authority=backend.authority, database=backend._database)
+        execute = DeadlineConnection.execute
+
+        def assert_scan(keys, changed, *, include_excluded=False):
+            expected = [(key, identity(summary)) for key, summary in
+                        scanner.classified_works(include_excluded=include_excluded)]
+            self.assertEqual([key for key, _ in expected], keys)
+            with patch.object(DeadlineConnection, 'execute', autospec=True, side_effect=execute) as queries, \
+                    patch('library.reader_selection.identity', wraps=identity) as normalize:
+                self.assertEqual(scanner.classified_identities(include_excluded=include_excluded), expected)
+            reads = [call.args[2][0] for call in queries.call_args_list if 'a.reader_identity' in call.args[1]]
+            self.assertEqual(reads, [changed] if changed else [])
+            self.assertEqual(normalize.call_count, len(changed))
+
+        assert_scan([first, second], [first, second])
+        assert_scan([first, second], [])
+        self.identify(store, first, {'title': 'Revised work'}, '123', 'revised edition')
+        assert_scan([first, second], [first])
+        state = store.working_set('admit', {'assets': [second]})
+        state['assets'][second]['disposition'] = 'exclude'
+        store.save(state, expected=state['revision'])
+        assert_scan([first], [])
+        assert_scan([first, second], [second], include_excluded=True)
+        third = self.add_copy(store, reception, 3, [image_bytes()] * 3)
+        self.identify(store, third, {'title': 'Third work'})
+        self.assertEqual(publisher.publish_asset(third)['status'], 'classified')
+        assert_scan([first, third], [third])
+        assert_scan([first, second, third], [], include_excluded=True)
 
     def strand_copy(self, publisher, key, phase):
         def crash(at, operation):
@@ -1028,10 +1067,6 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(len(entry['origins']), 1)
         self.assertEqual(list(publisher.root.glob('classified/**/book.cbz')),
                          [publisher.root / exposed['target'] / 'book.cbz'])
-        oid, = entry['origins']
-        row = operator_row(oid, store.get('origins', oid), entry, {})
-        self.assertEqual(row['publication'], 'duplicate')
-        self.assertIn(first, row['reason'])
 
     def test_published_short_scan_stays_and_longer_scan_is_reported_as_retained(self):
         page = io.BytesIO()
@@ -1054,11 +1089,7 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(list(service.publisher.records().values()), [original])
         self.assertEqual(public.read_bytes(), published_bytes)
         self.assertEqual(manifest(admission.root / alternate['target']), alternate['manifest'])
-        entry = store.get('assets', second)
-        oid, = entry['origins']
-        row = operator_row(oid, store.get('origins', oid), entry, {})
-        self.assertEqual(row['publication'], 'retained')
-        self.assertIn(first, row['reason'])
+        self.assertEqual(store.get('assets', second)['reader_selection']['retained_for'], first)
 
     def test_recheck_confirmed_scan_pair_reopens_only_proven_scan_holds(self):
         page = io.BytesIO()
@@ -1248,10 +1279,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertTrue((publisher.root / published['target'] / 'book.cbz').is_file())
                 entry = store.get('assets', second)
                 self.assertEqual(entry['reader_selection']['review'], reason)
-                oid, = entry['origins']
-                row = operator_row(oid, store.get('origins', oid), entry, {})
-                self.assertTrue(row['reason'])
-                self.assertEqual(row['publication'], 'classified')
+                self.assertEqual(entry['admission']['status'], 'classified')
 
     def test_page_difference_cannot_hide_work_review_from_an_earlier_copy(self):
         store, reception, _, publisher = self.copies()

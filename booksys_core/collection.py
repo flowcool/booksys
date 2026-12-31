@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, parse_qsl, urlencode
 from booksys_core.browser import Byparr
 from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV, Pyload, REQUEST_GUARD
 from booksys_core.errors import BrowserError, CollectionError, NativeRefusal
-from booksys_core.files import atomic_write, export_links, save, monitor_patch
+from booksys_core.files import atomic_write, export_links, save
 from booksys_core.parsing import DEFAULT_CATEGORY, catalogue, extract_page, resolve, site_url, source_plan, resolve_link
 from booksys_core.scheduler import ScheduledCalls, Deferred
 from booksys_core.network_admission import BudgetWait

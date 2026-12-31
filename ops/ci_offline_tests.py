@@ -5,16 +5,35 @@ from types import ModuleType
 import unittest
 
 
-# CI run 46824795056 measured about 55, 56, and 56 seconds in these
-# three groups. New modules go in group 3 until the next rebalance.
+# Balanced from the module times of CI run 52852597547 (about 159 seconds per group).
+# New modules go in group 3 until the next rebalance.
 MODULE_SHARDS = {
     "test_reader_selection": 1,
     "test_external_origin": 1,
-    "test_telegram_pull": 2,
+    "test_library_admission": 1,
+    "test_library_bundles": 1,
+    "test_retired_bundle_recovery": 1,
+    "test_work_actor": 1,
+    "test_library_copy_recovery": 1,
+    "test_library_funnel": 1,
+    "test_reading_publication": 2,
+    "test_library_file_evidence": 2,
+    "test_operator_names": 2,
     "test_byparr_session": 2,
-    "test_versioned": 2,
-    "test_library_author_title": 2,
+    "test_library_cover_guard": 2,
+    "test_identification_limit": 2,
+    "test_actionable_logging": 2,
+    "test_work_items": 2,
+    "test_retirement": 2,
 }
+
+# These tests need a pinned image. The byparr-image and bdnex-image jobs run them.
+# Any other skipped test fails the group: a missing setting must not hide a test.
+IMAGE_TESTS = (
+    "test_byparr_session.SessionApiTests.",
+    "test_actionable_logging.ByparrOutcomeTests.",
+    "test_bdnex_engine.EngineTests.",
+)
 
 
 class ShardLoader(unittest.TestLoader):
@@ -36,7 +55,10 @@ def main() -> None:
     if not suite.countTestCases():
         raise SystemExit(f"No tests found for shard {args.shard}")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    raise SystemExit(not result.wasSuccessful())
+    hidden = [(test.id(), reason) for test, reason in result.skipped if not test.id().startswith(IMAGE_TESTS)]
+    for name, reason in hidden:
+        print(f"Unexpected skip: {name}: {reason}")
+    raise SystemExit(bool(hidden) or not result.wasSuccessful())
 
 
 if __name__ == "__main__":

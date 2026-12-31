@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from copy import copy
-from pathlib import Path
 import shutil
 from typing import Any, BinaryIO
 from xml.etree import ElementTree
@@ -87,14 +86,6 @@ def adult_rating(archive: ZipFile) -> tuple[ZipInfo | None, bytes | None]:
     xml = ElementTree.tostring(root, encoding='utf-8', xml_declaration=True)
     validate_xml(xml)
     return member, xml
-
-
-def has_adult_rating(path: Path) -> bool:
-    try:
-        with ZipFile(path) as archive:
-            return adult_rating(archive)[1] is None
-    except (BadZipFile, RuntimeError) as exc:
-        raise LibraryError('Invalid adult reading CBZ') from exc
 
 
 def copy_adult(source: BinaryIO, destination: BinaryIO) -> None:

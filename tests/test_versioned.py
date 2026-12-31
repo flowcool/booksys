@@ -6,9 +6,8 @@ from pathlib import Path
 import unittest
 import uuid
 
-DSN = os.environ.get('BOOKSYS_SCRATCH_DSN', '')
-if not DSN and (path := os.environ.get('BOOKSYS_TEST_PG_DSN_FILE')):
-    DSN = Path(path).read_text().strip()
+DSN_FILE = os.environ.get('BOOKSYS_TEST_PG_DSN_FILE', '')
+DSN = Path(DSN_FILE).read_text().strip() if DSN_FILE else ''
 
 
 @unittest.skipUnless(DSN, 'isolated PostgreSQL required')

@@ -43,9 +43,3 @@ def save(path: Path, data: dict[str, Any]) -> None:
         from booksys_core.errors import CollectionError
         raise CollectionError('Operational source state requires PostgreSQL transitions')
     atomic_write(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
-
-
-def monitor_patch(directory: Path, **changes: Any) -> None:
-    """Merge the reserved collector fields through their canonical PostgreSQL rows."""
-    from library.operational_state import CollectorState
-    CollectorState(directory).patch_monitor(**changes)

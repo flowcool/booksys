@@ -56,16 +56,19 @@ def _trace_full_read(what: str) -> None:
 ORIGIN_COLUMNS = ('source_ref', 'pid', 'fid', 'asset_id', 'state')
 QUERY_COLUMNS = {'assets': {*asset_records.ASSET_COLUMNS, 'identity_status', 'work_result_status'}, 'origins': set(ORIGIN_COLUMNS)}
 ACTIONS = ('identify', 'admit', 'publish', 'retire')
-CLASSIFIED_WORKS_SQL = """
-    SELECT a.id, coalesce(nullif(a.edition,''), d.details::json #>> '{identity,edition}'), a.reader_identity
+CLASSIFIED_JOINS = """
     FROM assets a JOIN asset_admission p ON p.asset=a.id
     JOIN copy_operations o ON o.namespace='admission' AND o.id=p.operation
-    LEFT JOIN asset_decision d ON d.asset=a.id
+"""
+CLASSIFIED_FILTER = """
     WHERE a.technical_status='validated' AND a.identity_status='identified'
         AND (%s OR a.disposition IS NULL OR a.disposition NOT IN ('exclude','defer'))
         AND o.status='classified' AND o.phase='committed'
     ORDER BY o.created_at, a.id
 """
+CLASSIFIED_PROJECTION = "a.id, coalesce(nullif(a.edition,''), d.details::json #>> '{identity,edition}'), a.reader_identity"
+CLASSIFIED_DECISION_JOIN = " LEFT JOIN asset_decision d ON d.asset=a.id "
+CLASSIFIED_WORKS_SQL = f"SELECT {CLASSIFIED_PROJECTION} {CLASSIFIED_JOINS} {CLASSIFIED_DECISION_JOIN} {CLASSIFIED_FILTER}"
 
 
 def schema(db: DeadlineConnection) -> None:
@@ -119,6 +122,7 @@ class Store:
         from library.media_paths import media_root
         self.payloads = media_root('BOOKSYS_ATTACHMENT_ROOT', self.directory/'catalogue/payloads')
         self.authority = authority
+        self._classified_identities: dict[str, tuple[int, dict[str, Any]]] = {}
 
     @classmethod
     def create(cls, directory: Path, *, database: Database, authority: str,
@@ -388,23 +392,37 @@ class Store:
                 'after': items[-1]['id']}).encode()).decode() if len(rows) > limit else None
             return {'revision': revision, 'items': items, 'cursor': next_cursor}
 
-    def changed_ids(self, kind: str, since_revision: int) -> list[str]:
-        """Ids written after a catalogue revision: a commit at revision R stamps its rows R+1."""
-        self._kind(kind)
-        with self._database.connection() as db:
-            self.verify(db)
-            return [row[0] for row in db.execute(f'SELECT id FROM {kind} WHERE revision > %s ORDER BY id', (since_revision,))]
-
     def classified_works(self, *, include_excluded: bool = False) -> list[tuple[str, dict[str, Any]]]:
         """Read the stored identity projection in publication order."""
         with self._database.connection() as db:
-            from library.versioned import cached_in
-
-            revision, _ = self.verify(db)
-            rows = cached_in(self._database, db, 'classified-works', ('asset_admission', 'copy_operations'),
-                             lambda connection: connection.execute(CLASSIFIED_WORKS_SQL, (include_excluded,)).fetchall(),
-                             checkpoints=(str(revision), str(include_excluded)))
+            self.verify(db)
+            rows = db.execute(CLASSIFIED_WORKS_SQL, (include_excluded,)).fetchall()
         return [(key, {'edition': edition, 'work_result': result}) for key, edition, result in rows]
+
+    def classified_identities(self, *, include_excluded: bool = False) -> list[tuple[str, dict[str, Any]]]:
+        """Read identities in publication order; returned identities are shared and read-only."""
+        from library.reader_selection import identity
+
+        with self._database.connection() as db:
+            self.verify(db)
+            revisions = dict(db.execute(f'SELECT a.id, a.revision {CLASSIFIED_JOINS} {CLASSIFIED_FILTER}',
+                                        (include_excluded,)).fetchall())
+            identities = {}
+            missing = []
+            for key, revision in revisions.items():
+                entry = self._classified_identities.get(key)
+                if entry is not None and entry[0] == revision:
+                    identities[key] = entry[1]
+                else:
+                    missing.append(key)
+            if missing:
+                rows = db.execute(f'SELECT {CLASSIFIED_PROJECTION} FROM assets a {CLASSIFIED_DECISION_JOIN}'
+                                  'WHERE a.id = ANY(%s)', (missing,)).fetchall()
+                for key, edition, result in rows:
+                    value = identity({'edition': edition, 'work_result': result})
+                    self._classified_identities[key] = revisions[key], value
+                    identities[key] = value
+        return [(key, identities[key]) for key in revisions]
 
     def default_in_use(self, key: str) -> bool:
         with self._database.connection() as db:

@@ -9,10 +9,19 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 import re
 from typing import Any
+import unicodedata
 
 from library._vendor.comictagger_filenameparser import FileNameParser
 
 METHOD = 'comictagger-fa11a345-legacy-french-shapes-6'
+
+
+def folded(text: str) -> str:
+    # Compatibility forms, such as mathematical letters, become ordinary capitals only here.
+    normalized = unicodedata.normalize("NFKD", text.casefold()).casefold()
+    return " ".join(re.sub(r"[\W_]+", " ", "".join(
+        char for char in normalized if not unicodedata.combining(char)
+    )).split())
 
 
 def is_volume_title(value: str) -> bool:

@@ -10,8 +10,7 @@ from typing import Any
 
 import yaml
 
-from library.content_screen import excluded, folded, linked_origins, operator_blocked
-from library.names import parse_name
+from library.names import folded, parse_name
 from library.primitives import LibraryError
 from library.reading_adult import adult_origin
 from library.telegram_paths import SCOPES, without_signature
@@ -168,38 +167,3 @@ def match(rules: Rules, origins: dict[str, dict[str, Any]]) -> str:
                     form in rule.names or any(pattern.fullmatch(form) for pattern in rule.patterns) for form in forms):
                 return rule.ident
     return ''
-
-
-def preview(catalog: Any, path: Path) -> dict[str, Any]:
-    """Report what a rule file does to the recorded files. Change nothing."""
-    from library.content_screen import operator_rule
-    from library.operator_names import _publications
-    from library.reading import reservation
-
-    rules = load(path)
-    publications = _publications(catalog)
-    paths = {record['asset']: publications.locations.get(key, (record['target'], ''))[0]
-             for key, record in publications.records.items()}
-    found: dict[str, dict[str, list[dict[str, str]]]] = {rule.ident: {} for rule in rules.rules}
-    for key in catalog.backend().telegram_assets(sorted({source for rule in rules.rules for source in rule.sources})):
-        state = catalog.working_set('identify', {'assets': [key]}, media=False)
-        asset = state['assets'].get(key)
-        if asset is None or not (rule := match(rules, linked_origins(state, key))):
-            continue
-        blocks = bool(operator_rule(state, key, rules))
-        if reservation(publications.records, key) is not None:
-            outcome = 'published'
-        elif operator_blocked(asset):
-            outcome = 'already_blocked'
-        elif excluded(asset):
-            outcome = 'already_screened'
-        else:
-            outcome = 'would_block' if blocks else 'not_changed'
-        row = {'asset': key, 'names': ' | '.join(sorted({label for origin in linked_origins(state, key).values()
-                                                       for label in _labels({**origin, 'telegram': {
-                                                           **(origin.get('telegram') or {}), 'caption': ''}})}))}
-        if key in paths:
-            row['path'] = paths[key]
-        found[rule].setdefault(outcome, []).append(row)
-    return {'rules': {ident: {outcome: {'count': len(rows), 'files': rows} for outcome, rows in outcomes.items()}
-                      for ident, outcomes in found.items()}}

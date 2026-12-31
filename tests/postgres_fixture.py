@@ -34,12 +34,11 @@ def create_store(test, directory, state, *, authority='test'):
     return store
 
 
-def create_activity(test, directory, **kwargs):
-    from library.primitives import empty
-    from library.migration import create_activity as initialize
-    if not (directory/'postgresql.json').exists():
-        create_store(test,directory,empty())
-    initialize(directory,**kwargs)
+def private_selector(directory,database):
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    dsn_path=Path(os.environ['BOOKSYS_TEST_PG_DSN_FILE'])
+    config=directory/'postgresql.json'
+    config.write_text(json.dumps({'schema':database.schema,'dsn_file':str(dsn_path)}));config.chmod(0o600)
 
 
 def create_catalog(test, directory, state=None, *, authority='test'):

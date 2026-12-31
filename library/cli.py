@@ -182,9 +182,9 @@ def run(args: argparse.Namespace) -> Any:
 
         return export_names(store, args.source, args.output)
     if args.command == 'preview-series-blocks':
-        from library.series_blocks import preview
+        from library.operator_names import preview_series_blocks
 
-        return preview(store, args.rules)
+        return preview_series_blocks(store, args.rules)
     if args.command == 'restore-duplicate':
         from library.operator_names import restore_duplicate
 

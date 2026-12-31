@@ -488,10 +488,10 @@ class AdmissionPublisher(AdmissionRecovery):
             return None
         pages = output_pages(key, operation)
         review = ''
-        for peer, summary in self.store.backend().classified_works():
+        for peer, other_identity in self.store.backend().classified_identities():
             if peer == key:
                 continue
-            lead, _ = work_comparison(incoming, identity(summary))
+            lead, _ = work_comparison(incoming, other_identity)
             if not lead:
                 continue
             # The operator wants an approved copy read when reading never publishes its peer.
