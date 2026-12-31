@@ -10,7 +10,7 @@ for private reports. Public metadata is not automatically licensed for redistrib
 
 Describe the problem and expected behavior before changing functional rules.
 Keep patches small. Preserve current Python >=3.11 compatibility and runtime design.
-Byparr owns browser automation. Tests must not visit hosters, submit downloads,
+The shared solver supplies Bookys pages. Tests must not visit hosters, submit downloads,
 access the live lab or write to shared tracking state.
 
 Install the locked development environment with `uv sync --locked --extra dev`.

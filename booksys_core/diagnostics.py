@@ -15,7 +15,7 @@ from typing import Any
 import uuid
 
 SERVICES = ('collector', 'byparr', 'library', 'retirement', 'diagnostic-reader')
-STAGES = ('collection', 'byparr', 'downloads', 'local', 'identity', 'publication', 'retirement', 'diagnostics')
+STAGES = ('collection', 'solver', 'byparr', 'downloads', 'local', 'identity', 'publication', 'retirement', 'diagnostics')
 CODES = ('started', 'completed', 'waiting', 'attempt', 'failed', 'recovered', 'progress', 'degraded', 'blocked')
 REASONS = frozenset(('none', 'unknown', 'browser_busy', 'remote_rate_limited', 'remote_http_failure',
     'browser_timeout', 'invalid_content', 'cleanup_failed', 'unknown_browser_failure', 'processing_lock_busy',

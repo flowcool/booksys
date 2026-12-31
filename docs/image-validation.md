@@ -23,7 +23,7 @@ docker buildx build --builder validation --platform linux/amd64 \
   --label org.opencontainers.image.revision="$revision" \
   --output type=oci,dest=tmp/worker.oci.tar .
 bash ops/install_validation_tools.sh tmp/validation-tools
-PATH="$PWDEVIDENCE_DIR" bash ops/validate_image.sh \
+PATH="$PWD/tmp/validation-tools:$PATH" bash ops/validate_image.sh \
   worker tmp/worker.oci.tar "$revision" tmp/worker-proof
 ```
 
@@ -40,11 +40,13 @@ retained manifest digest before a probe can start. The original
 archive stays intact for promotion by digest. Docker loads a separate copy for
 the probes.
 
-The probe has no external network, host mounts, capabilities or writable root
-filesystem. It uses bounded memory, process count, CPU and a temporary filesystem.
-It checks the default CLI help, real collector CLI output, synthetic persisted
-links, restart behavior and solver-failure behavior through a loopback API.
-It does not submit a download.
+The probes run without external network access, host mounts, capabilities or a
+writable root filesystem. Each probe uses bounded memory and process count and
+a temporary filesystem. The worker probe checks CLI startup, the PostgreSQL
+client, provider spacing and synthetic RAR/PDF and cover processing. The
+library probe checks the native reader tools, barcode detection and synthetic
+CBZ conversion. The offline unit tests cover the shared solver with loopback
+HTTP fixtures.
 
 ## Security proof
 
@@ -79,38 +81,5 @@ References: [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-do
 
 Use the same build commands with `Dockerfile.library` and distinct archive paths.
 The image keeps its pinned Python 3.14 base.
-The five Dockerfiles use local source paths from this tree.
-Existing image probes have not been qualified for the snapshot of 13 November 2026.
-A successful source-path check does not establish image qualification.
-
-## Byparr adapter image
-
-Use the same build and validation commands with `Dockerfile.byparr`,
-`byparr` and distinct archive/report paths. Keep the pinned upstream base,
-Python 3.14 interpreter, uid 1000 and existing `tini` adapter entrypoint.
-The adapter uses the pinned base dependencies. The probe uses their actual
-FastAPI and upstream request code.
-
-The adapter is a server. It has no CLI help interface. The common helper starts
-its actual entrypoint under the same network-disabled, read-only restrictions.
-`tests/probes/byparr.py` checks `tini`, polls loopback `/health`, submits an
-invalid external-origin input and checks that session generation remains zero.
-It rejects browser processes. Health readiness means the adapter accepts requests;
-it does not prove a browser can navigate or solve a challenge.
-Logs and container inspection are saved before the owned server stops.
-The readiness container has no automatic removal on exit, so startup failures
-keep their logs. Cleanup checks each result and always attempts the owned stop.
-It removes the container only after evidence capture and stop succeed. Otherwise
-it retains the container for recovery and fails validation. The original probe
-failure remains the exit result. Command fixtures verify these failure paths.
-
-A second isolated container loads the delivered `/app/session_api.py` and streams
-`tests/test_byparr_session.py` into unittest. Missing upstream dependencies,
-empty suites, skipped cases or failures fail validation. Browser factories and
-page responses are synthetic. The tests exercise the real pinned upstream
-request path with mocked pages/challenge results. They cover reuse, timeouts,
-solver failure without retry, invalid HTML and origin refusal, busy responses,
-request/age/idle/memory recycling, startup recovery, shutdown cleanup and failed
-cleanup readiness. No browser process, real session or external navigation is
-required. Tests and probe code are inputs, not extra runtime image contents.
-Full image scans and exact-artifact identity checks use the shared mechanism.
+The release workflow qualifies the worker and library OCI archives. Treat a
+local Dockerfile source-path check as a prerequisite to the image probes.

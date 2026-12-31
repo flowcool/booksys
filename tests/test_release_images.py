@@ -110,12 +110,12 @@ class ReleasePublicationTests(unittest.TestCase):
             publish("worker", self.archive, self.proof, self.release["revision"], self.auth)
         seed.assert_not_called()
 
-    def test_release_notes_bind_authenticated_readback_to_all_three_digests(self):
+    def test_release_notes_bind_authenticated_readback_to_both_digests(self):
         digests = dict.fromkeys(IMAGES, digest(self.raw))
         body = notes("Original changelog", "0.1.0", digests)
         self.assertTrue(body.startswith("Original changelog"))
         self.assertEqual(notes(body, "0.1.0", digests), body)
-        with self.assertRaisesRegex(ValueError, "three verified"):
+        with self.assertRaisesRegex(ValueError, "two verified"):
             notes("", "0.1.0", {"worker": digest(self.raw)})
         config = {"config": {"Labels": {"org.opencontainers.image.version": "0.1.0",
                                        "org.opencontainers.image.revision": "a" * 40}}}
@@ -123,7 +123,7 @@ class ReleasePublicationTests(unittest.TestCase):
             "release_images.run", return_value=json.dumps(config)
         ), patch("release_images.require_anonymous_denial"), patch("builtins.print"):
             readback(body, "0.1.0", "a" * 40, self.auth)
-        self.assertEqual(read.call_count, 3)
+        self.assertEqual(read.call_count, 2)
         self.assertTrue(all(call.args[1] == self.auth for call in read.call_args_list))
 
 
@@ -147,31 +147,30 @@ class ReleaseTagTests(unittest.TestCase):
 
     def test_missing_digest_input_or_registry_manifest_blocks_every_tag(self):
         missing = dict(self.digests)
-        del missing["byparr"]
-        with self.assertRaisesRegex(ValueError, "three verified image digests"):
+        del missing["library"]
+        with self.assertRaisesRegex(ValueError, "two verified image digests"):
             tag(self.release, missing, self.auth)
         self.read.assert_not_called()
 
-        del self.registry[self.sources["byparr"]]
-        with self.assertRaisesRegex(ValueError, "byparr.*registry index differs"):
+        del self.registry[self.sources["library"]]
+        with self.assertRaisesRegex(ValueError, "library.*registry index differs"):
             tag(self.release, self.digests, self.auth)
         self.run.assert_not_called()
 
     def test_conflicting_last_tag_blocks_every_write(self):
-        self.registry[self.tags["byparr"]] = b"different index"
-        with self.assertRaisesRegex(ValueError, "byparr.*existing version differs"):
+        self.registry[self.tags["library"]] = b"different index"
+        with self.assertRaisesRegex(ValueError, "library.*existing version differs"):
             tag(self.release, self.digests, self.auth)
         self.run.assert_not_called()
 
     def test_last_revision_mismatch_blocks_every_tag(self):
-        self.labels.side_effect = [None, None, ValueError("byparr: revision label mismatch")]
-        with self.assertRaisesRegex(ValueError, "byparr.*revision label mismatch"):
+        self.labels.side_effect = [None, ValueError("library: revision label mismatch")]
+        with self.assertRaisesRegex(ValueError, "library.*revision label mismatch"):
             tag(self.release, self.digests, self.auth)
         self.run.assert_not_called()
 
     def test_rerun_accepts_matching_tags_and_only_copies_missing_tags(self):
-        for image in ("worker", "library"):
-            self.registry[self.tags[image]] = self.raw[image]
+        self.registry[self.tags["worker"]] = self.raw["worker"]
 
         def registry_command(*command):
             self.assertEqual(command[:6], ("skopeo", "copy", "--authfile", self.auth, "--all", "--preserve-digests"))
@@ -186,4 +185,4 @@ class ReleaseTagTests(unittest.TestCase):
             self.assertEqual({name: self.registry[self.tags[name]] for name in IMAGES}, self.raw)
 
         writes = [call.args[-2:] for call in self.run.call_args_list if call.args[:2] == ("skopeo", "copy")]
-        self.assertEqual(writes, [("docker://" + self.sources["byparr"], "docker://" + self.tags["byparr"])])
+        self.assertEqual(writes, [("docker://" + self.sources["library"], "docker://" + self.tags["library"])])

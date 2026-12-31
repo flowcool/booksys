@@ -1,32 +1,26 @@
 # Runtime configuration
 
-Set these variables in the stack file under each service's `environment`.
-Values must be positive integer seconds. Invalid values stop startup with an
-error that names the variable. Each process reads them once at import time.
-Recreate the affected services after a change. An image build is not required.
+Set the required values in the service environment. Time limits accept positive
+integer seconds. Recreate the affected service to apply a configuration change.
 
-| Variable | Default | Effect | When to raise |
-| --- | --- | --- | --- |
-| `BOOKSYS_BYPARR_BUDGET` | 120 | Default client solve budget and API default/maximum. Includes browser startup and navigation. The client sends `maxTimeout` in milliseconds and allows another 20 seconds for HTTP cleanup. | A slow host cannot finish a valid solve within the current budget. Set the same value on the collection client and Byparr service. |
-| `BOOKSYS_SOLVER_HOST` | empty | Names one host that `--byparr` may use besides loopback and `byparr`. That host must serve the standard FlareSolverr API. See [shared solver](#shared-solver). | Not a limit. Set it on the collection client only when a shared solver replaces Byparr. |
-| `BOOKSYS_BYPARR_HARD_DEADLINE` | budget + 25 (145) | Absolute limit for one Byparr request, cleanup included. Must be at least budget + 20. A watchdog thread exits the process with status 1 when it expires, so the restart policy brings a clean browser. | Keep it above the longest valid solve. Set it on the Byparr service only. |
-| `BOOKSYS_BYPARR_LOOP_SILENCE` | hard deadline (145) | Longest allowed gap between event-loop heartbeats, idle time included. A stalled loop makes the watchdog exit the process with status 1. | Only if a valid blocking step exceeds it. Set it on the Byparr service only. |
-| `BOOKSYS_DB_DEADLINE` | 30 | Default total database transaction deadline. Connection, lock, query and commit share it. Explicit `seconds=` values and earlier enclosing deadlines still apply. | Valid transactions reach `storage_busy` on slow storage. Check contention before raising it. Set it on the application services that use PostgreSQL. |
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `BOOKSYS_SOLVER_ENDPOINT` | `http://127.0.0.1:8191/v1` | URL of the shared solver. The `--solver` CLI option overrides it. |
+| `BOOKSYS_SOLVER_HOST` | empty | Authorizes one solver host in addition to loopback. |
+| `BOOKSYS_SOLVER_BUDGET` | 120 | Solve budget in seconds. The client sends milliseconds in `maxTimeout` and allows another 20 seconds for HTTP cleanup. |
+| `BOOKSYS_DB_DEADLINE` | 30 | Total database transaction deadline. Connection, lock, query and commit share it. Shorter caller deadlines still apply. |
 
-The budget does not change the two-second Bookys pacing or browser cleanup limit.
-Rollback: restore the previous values and recreate the affected services.
+The collector keeps its two-second pacing. A failed cleanup recovery probe
+emits a `collector` event at stage `solver` with the next attempt time.
+The worker keeps solver cookies and the user agent in memory for same-site
+reads. Restarting the process clears that session.
 
-The Byparr health check is observational: Docker does not restart a container that is only
-`unhealthy`. The watchdog is the restart trigger. A native call that holds the Python GIL
-can still stop the watchdog thread; an external guard would be needed for that case.
-Use `curl --connect-timeout 2 --max-time 5` in the health check, inside Docker's 10 s timeout.
-A failed cleanup recovery probe emits one `collector` / `byparr` / `degraded` event with the next attempt time.
+For a rolling upgrade, the old `--byparr` spelling and
+`BOOKSYS_BYPARR_BUDGET` remain aliases for the shared solver client.
+Use the new names in new configurations. Solver events now use `stage=solver`.
+Update collector log filters that match `stage=byparr`.
 
-Solved cookies and the user agent remain in `Byparr.session` in process memory.
-Direct HTML and cover requests reuse them. A process restart loses them.
-The session API closes its browser after each solve. It does not persist cookies.
-
-See the [limit audit](audit-limits.md) for the relevant resource guards.
+See the [limit audit](audit-limits.md) for the resource guards.
 
 ## BDneX adapter upgrade
 
@@ -804,22 +798,22 @@ Use tools that match the retained database schema for recovery.
 
 ## Shared solver
 
-The collection client can use a shared solver with the FlareSolverr API in place of the Byparr image.
-The contract is qualified against GoAndBypassCloudflare v3.0.12. Byparr stays the default.
+Collection uses an existing solver with the FlareSolverr API. The client contract was
+qualified against GoAndBypassCloudflare v3.0.12.
 
-Set `BOOKSYS_SOLVER_HOST` to the host name and pass the same host in `--byparr`, for example
-`BOOKSYS_SOLVER_HOST=solver` with `--byparr http://solver:8191/v1`. Clear HTTP is accepted only for
-loopback and for a container name without a dot. Other hosts need HTTPS.
-To go back to Byparr, restore `--byparr http://byparr:8191/v1`.
+Set `BOOKSYS_SOLVER_HOST=solver` and `BOOKSYS_SOLVER_ENDPOINT=http://solver:8191/v1`
+on the collection worker. The worker must be able to reach that host. Clear HTTP
+is accepted for loopback and single-label container hosts. Use HTTPS for a
+configured DNS name with dots.
 
 Use a route that exposes `/v1`, `/health` and `/browsers`:
 
 - `/browsers` shows a busy pool. The solver itself queues a request without a signal until the budget
   ends. Without this route, a busy solver is reported as `browser_timeout`.
 - `/health` is necessary for recovery after `cleanup_failed`.
-- A reverse proxy must wait longer than `BOOKSYS_BYPARR_BUDGET` plus 20 seconds.
+- A reverse proxy must wait longer than `BOOKSYS_SOLVER_BUDGET` plus 20 seconds.
 
-Differences from Byparr:
+Client behavior
 
 - Each request sends `waitInSeconds: 1`. The solver then skips its response cache, so an old category
   page cannot advance the cursor.

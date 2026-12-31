@@ -1,7 +1,7 @@
 [project]
 name = "booksys"
 version = "0.1.0"
-description = "Local Bookys category link collector using Byparr"
+description = "Local Bookys category link collector using a shared solver"
 requires-python = ">=3.11.5"
 dependencies = [
     "beautifulsoup4==4.15.0",

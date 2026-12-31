@@ -13,7 +13,7 @@ import re
 import time
 from typing import Any
 from urllib.parse import urlsplit, parse_qsl, urlencode
-from booksys_core.browser import Byparr
+from booksys_core.browser import Solver
 from booksys_core.downloader import NATIVE_DOWNLOAD_HOSTS_ENV, Pyload, REQUEST_GUARD
 from booksys_core.errors import BrowserError, CollectionError, NativeRefusal
 from booksys_core.files import atomic_write, export_links, save
@@ -34,7 +34,7 @@ class PassBudgetReached(Exception):
 @lru_cache(maxsize=None)
 def _browser_pass_timeout(configured: int, delay: float, max_seconds: float) -> int:
     # Keep 35 s for native work, 30 s for a cached HTTP attempt,
-    # 20 s for the Byparr transport margin and both browser spacing delays.
+    # 20 s for the Solver transport margin and both browser spacing delays.
     limit = int(max_seconds - 35 - 30 - 20 - 2 * delay)
     if limit < 1:
         raise CollectionError('Collection pass budget cannot fit one browser request')
@@ -149,9 +149,9 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
         raise CollectionError('Invalid collection pass limits')
     # 300 s solve + 20 s transport + 30 s cached HTTP + two 2 s delays + 35 s native reserve = 389 s.
     started = monotonic()
-    configured_timeout = fetch.timeout if isinstance(fetch, Byparr) else None
-    browser_timeout = _browser_pass_timeout(fetch.timeout, fetch.delay, max_seconds) if isinstance(fetch, Byparr) else None
-    browser_seconds = browser_timeout + 2 * fetch.delay + 50 if isinstance(fetch, Byparr) and browser_timeout is not None else 142
+    configured_timeout = fetch.timeout if isinstance(fetch, Solver) else None
+    browser_timeout = _browser_pass_timeout(fetch.timeout, fetch.delay, max_seconds) if isinstance(fetch, Solver) else None
+    browser_seconds = browser_timeout + 2 * fetch.delay + 50 if isinstance(fetch, Solver) and browser_timeout is not None else 142
     if browser_seconds + 35 > max_seconds:
         raise CollectionError('Browser request timeout exceeds the collection pass budget')
     def reserve(seconds: float) -> None:
@@ -251,7 +251,7 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
 
         token = REQUEST_GUARD.set(lambda: reserve(35))
         try:
-            if isinstance(fetch, Byparr) and browser_timeout is not None:
+            if isinstance(fetch, Solver) and browser_timeout is not None:
                 fetch.timeout = browser_timeout
             reserve(35)
             status = downloader.call('status_server')
@@ -384,7 +384,7 @@ def run_once(directory: Path, fetch: Callable[[str], str], downloader: Pyload,
                 store.category(category, value)
         finally:
             REQUEST_GUARD.reset(token)
-            if isinstance(fetch, Byparr) and configured_timeout is not None:
+            if isinstance(fetch, Solver) and configured_timeout is not None:
                 fetch.timeout = configured_timeout
     if completions is None and not counts.get("continued"):
         export_completed_pass(directory, downloader)

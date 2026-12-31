@@ -3,19 +3,16 @@
 import hashlib
 import json
 import os
-import runpy
 import tempfile
-import threading
 import unittest
 from unittest.mock import Mock, patch
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from postgres_fixture import create_store
 from library.primitives import empty
 from library.operational_state import CollectorState
 
-from booksys import Byparr, CollectionError, DEFAULT_CATEGORY, catalogue, collect
+from booksys import Solver, CollectionError, DEFAULT_CATEGORY, catalogue, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FIRST = "https://www7.bookys-ebooks.com/bandes-dessinees/358548-star-wars-histoires-de-lhyperespace-tome-06-la-decrypteuse-2026"
@@ -40,9 +37,9 @@ class CollectorTests(unittest.TestCase):
         from booksys_core.collection import run_once
         for warm_session in (False, True):
             with self.subTest(warm_session=warm_session), \
-                    patch.dict(os.environ, BOOKSYS_BYPARR_BUDGET='300'), \
+                    patch.dict(os.environ, BOOKSYS_SOLVER_BUDGET='300'), \
                     tempfile.TemporaryDirectory() as directory:
-                browser = Byparr('http://byparr/v1', timeout=int(os.environ['BOOKSYS_BYPARR_BUDGET']))
+                browser = Solver('http://127.0.0.1/v1', timeout=int(os.environ['BOOKSYS_SOLVER_BUDGET']))
                 if warm_session:
                     browser.session = {'cookies': [{'name': 'session', 'value': 'synthetic'}],
                                        'userAgent': 'synthetic'}
@@ -66,10 +63,15 @@ class CollectorTests(unittest.TestCase):
                     journal['submissions'][source] = {'status': 'queued', 'package_id': len(submitted)}
                 def transport(request, *, timeout):
                     elapsed[0] += timeout
+                    if isinstance(request, str):
+                        self.assertEqual(request, 'http://127.0.0.1/browsers')
+                        from io import BytesIO
+                        return BytesIO(b'{"available":1}')
                     if request.full_url != browser.endpoint:
                         raise TimeoutError('Synthetic cached session failure')
                     requests.append(json.loads(request.data))
                     response = Mock()
+                    response.geturl.return_value = browser.endpoint
                     response.read.return_value = json.dumps({'status': 'ok', 'solution': {
                         'status': 200, 'url': DEFAULT_CATEGORY,
                         'response': '<h1>Catalogue</h1><div class="bys-items-container">'
@@ -643,83 +645,6 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue((directory / "newhost.txt").exists())
 
 
-
-
-class ByparrTests(unittest.TestCase):
-    def test_owned_local_busy_is_distinct_from_remote_or_unknown_refusal(self):
-        from booksys_core.browser_outcomes import BrowserOutcome
-        outcomes = [('browser_busy', 'local'), ('remote_rate_limited', 'remote'), ('unknown_browser_failure', 'unknown')]
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                code, origin = outcomes.pop(0)
-                body = json.dumps({'detail': {'schema': 1, 'code': code, 'origin': origin,
-                    'request_id': self.headers.get('X-Booksys-Request-ID'),
-                    'retry_after_state': 'valid', 'retry_after_seconds': 1200}}).encode()
-                self.send_response(429)
-                self.end_headers()
-                self.wfile.write(body)
-            def log_message(self, *_args):
-                pass
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            client = Byparr(f'http://127.0.0.1:{server.server_port}/v1', delay=0)
-            for expected in ('browser_busy', 'remote_rate_limited', 'unknown_browser_failure'):
-                with self.assertRaises(BrowserOutcome) as result:
-                    client(DEFAULT_CATEGORY)
-                self.assertEqual(result.exception.outcome.code, expected)
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-
-    def test_real_api_contract_and_error_handling(self):
-        responses = [
-            {"status": "ok", "solution": {"status": 200, "url": DEFAULT_CATEGORY,
-                                           "response": captured(DEFAULT_CATEGORY)}},
-            {"status": "error", "message": "Challenge timeout"},
-            {"status": "ok", "solution": {"status": 200, "url": DEFAULT_CATEGORY,
-                                           "response": "<title>Just a moment...</title>"}},
-        ]
-        received = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                body = json.dumps(responses.pop(0)).encode()
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with patch.dict(os.environ, {'BOOKSYS_BYPARR_BUDGET': '180'}):
-                browser = runpy.run_path(str(Path(__file__).parents[1] / 'booksys_core/browser.py'))['Byparr']
-            client = browser(f"http://127.0.0.1:{server.server_port}/v1", delay=0)
-            transport = client._fetch_byparr.__globals__
-            opener = Mock(wraps=transport['urlopen'])
-            with patch.dict(transport, {'urlopen': opener}):
-                self.assertIn("bys-items-container", client(DEFAULT_CATEGORY))
-            self.assertEqual(opener.call_args.kwargs['timeout'], 200)
-            for _ in range(2):
-                with self.assertRaises(CollectionError):
-                    client(DEFAULT_CATEGORY)
-            self.assertEqual(received[0], {"cmd": "request.get", "url": DEFAULT_CATEGORY,
-                                            "maxTimeout": 180000, "blockMedia": False})
-            for invalid in ('0', '-1', 'invalid', '1.5'):
-                with patch.dict(os.environ, {'BOOKSYS_BYPARR_BUDGET': invalid}):
-                    with self.assertRaisesRegex(ValueError, 'BOOKSYS_BYPARR_BUDGET must be a positive integer'):
-                        runpy.run_path(str(Path(__file__).parents[1] / 'booksys_core/browser.py'))
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
 
 
 if __name__ == "__main__":

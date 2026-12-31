@@ -39,7 +39,7 @@ jobs:
                    | split("<!-- /booksys-private-images -->")) as $notes
                   | ($notes | length) == 2
                   and any(("booksys-lab-", "booksys-private-"); . as $namespace
-                    | all("worker", "library", "byparr";
+                    | all("worker", "library";
                         ("ghcr.io/flowcool/" + $namespace + . + ":" + ($tag | ltrimstr("v")) + "@") as $prefix
                         | $notes[0] | split("\n")
                         | any(startswith($prefix) and (ltrimstr($prefix) | test("^sha256:[0-9a-f]{64}$")))))

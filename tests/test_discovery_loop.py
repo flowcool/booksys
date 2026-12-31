@@ -59,7 +59,7 @@ class DiscoveryLoopTests(unittest.TestCase):
                                    verify_startup=Mock(), verify_budgets=Mock(), notify=Mock(),
                                    snapshot=step('snapshot'), snapshot_failure_code=Mock(return_value='degraded'),
                                    StageRuntime=Mock(return_value=runtime), Providers=Mock(), Pyload=Mock(),
-                                   Byparr=Mock(), signal=Mock(), time=Mock(monotonic=lambda: now, time=lambda: now),
+                                   Solver=Mock(), signal=Mock(), time=Mock(monotonic=lambda: now, time=lambda: now),
                                    threading=Mock(Event=Mock(return_value=Mock(is_set=stop.is_set, wait=wait)))),
                     patch('booksys_core.diagnostics.install_logging'),
                     patch('booksys_core.diagnostics.emit', emit),

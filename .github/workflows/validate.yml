@@ -116,11 +116,6 @@ jobs:
     with:
       image: library
       dockerfile: Dockerfile.library
-  byparr-image:
-    uses: ./.github/workflows/image-validation.yml # zizmor: ignore[self-repository]
-    with:
-      image: byparr
-      dockerfile: Dockerfile.byparr
   bdnex-image:
     permissions:
       contents: read
@@ -159,7 +154,7 @@ jobs:
   required:
     name: required
     if: ${{ always() }}
-    needs: [policy, offline-tests, worker-image, library-image, byparr-image, bdnex-image]
+    needs: [policy, offline-tests, worker-image, library-image, bdnex-image]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

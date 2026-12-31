@@ -26,8 +26,7 @@
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "ignoreDeps": [
     "ghcr.io/flowcool/booksys-worker",
-    "ghcr.io/flowcool/booksys-library",
-    "ghcr.io/flowcool/booksys-byparr"
+    "ghcr.io/flowcool/booksys-library"
   ],
   "packageRules": [
     {

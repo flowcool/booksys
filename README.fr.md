@@ -10,8 +10,7 @@ Ce projet personnel ne garantit ni assistance ni délai de réponse.
 ## Architecture actuelle
 
 PostgreSQL 18.6 ou ultérieur porte l'état opérationnel.
-Une seule table `work_items` contient les travaux des cinq étapes.
-Chaque étape dispose de son propre processus de traitement.
+La table `work_items` contient les tâches. Chaque étape dispose de son propre processus de traitement.
 
 | Service | Rôle |
 | --- | --- |
@@ -24,7 +23,7 @@ Chaque étape dispose de son propre processus de traitement.
 | `retirement` | Réconcilie les paquets terminés avant leur retrait de pyLoad. |
 | `postgres` | Conserve l'état, les politiques et les travaux. |
 | `pyload` | Gère les comptes, la file de téléchargement et les fichiers reçus. |
-| `byparr` | Fournit le navigateur utilisé pour les requêtes Bookys. |
+| Solveur partagé | Fournit les pages Bookys via une API compatible FlareSolverr. |
 
 La validation et la conversion lancent un sous-processus de décodage.
 Ce processus possède des limites de mémoire, de temps CPU et de taille de fichier.
@@ -47,8 +46,8 @@ Ces deux constructions ne créent pas de paquet Booksys publié supplémentaire.
 Préparer les éléments suivants avant le démarrage :
 
 1. Choisir les images exactes et conserver leurs références précédentes.
-   Fournir `BOOKSYS_APP_IMAGE`, `BOOKSYS_BYPARR_IMAGE`,
-   `BOOKSYS_PYLOAD_IMAGE` et `BOOKSYS_POSTGRES_IMAGE`.
+   Fournir `BOOKSYS_APP_IMAGE`, `BOOKSYS_PYLOAD_IMAGE` et
+   `BOOKSYS_POSTGRES_IMAGE`.
 2. Préparer PostgreSQL, son schéma applicatif et sa configuration d'autorité.
    Fournir les fichiers DSN privés et le répertoire du socket.
    Les fichiers DSN doivent avoir le mode `0600`.
@@ -57,7 +56,8 @@ Préparer les éléments suivants avant le démarrage :
    Préserver la configuration pyLoad, ses comptes et les téléchargements originaux.
 4. Sélectionner le réseau externe existant avec `BOOKSYS_NETWORK`.
    Fournir le groupe de contrôle avec `BOOKSYS_CGROUP_PARENT`.
-5. Activer les cinq étapes avec
+5. Fournir `BOOKSYS_SOLVER_HOST` et `BOOKSYS_SOLVER_ENDPOINT` pour la collecte.
+   Activer les étapes avec
    `BOOKSYS_WORK_STAGES=collection,intake,metadata,copies,routing`.
    Fournir les autres variables obligatoires indiquées dans le fichier Compose.
 
@@ -66,7 +66,7 @@ Deux délais acceptent des secondes entières strictement positives :
 
 | Variable | Défaut | Usage |
 | --- | --- | --- |
-| `BOOKSYS_BYPARR_BUDGET` | 120 s | Budget de résolution, démarrage du navigateur inclus. Augmenter si une résolution valide dépasse le délai sur un hôte lent. Définir la même valeur sur le client de collecte et Byparr. Le timeout HTTP ajoute 20 s pour le nettoyage. |
+| `BOOKSYS_SOLVER_BUDGET` | 120 s | Budget de résolution, démarrage du navigateur inclus. Augmenter si une résolution valide dépasse le délai sur un hôte lent. Vérifier que le solveur accepte ce délai. Le timeout HTTP ajoute 20 s pour le nettoyage. |
 | `BOOKSYS_DB_DEADLINE` | 30 s | Délai total par transaction PostgreSQL. Augmenter si des transactions valides atteignent `storage_busy`, après contrôle de la contention. Les délais explicites des appelants et les délais englobants plus courts restent prioritaires. |
 
 Définir ces variables dans `environment` des services concernés du fichier stack.
@@ -89,7 +89,7 @@ Après validation de la cible, démarrer les services applicatifs :
 docker compose --env-file .env -f compose.stack.yaml up -d
 ```
 
-Cette commande suppose que PostgreSQL, pyLoad et Byparr sont déjà disponibles
+Cette commande suppose que PostgreSQL, pyLoad et le solveur partagé sont déjà disponibles
 sur le réseau choisi. Pour les gérer avec ce même fichier Compose,
 activer explicitement le profil `retained-dependencies` :
 
@@ -142,12 +142,8 @@ Construire le collecteur et la bibliothèque depuis le dépôt.
 docker compose -f compose.ghcr.example.yaml build worker library
 ```
 
-L’exemple utilise les images amont de Byparr, pyLoad et PostgreSQL.
-Pour utiliser l’API de session Booksys, construire l’adaptateur local.
-
-```sh
-docker build --platform linux/amd64 -f Dockerfile.byparr -t booksys-byparr:local .
-```
+L’exemple utilise les images amont de pyLoad et PostgreSQL. Pour la collecte,
+utiliser le [solveur partagé](docs/operations.md#shared-solver).
 
 La publication privée construit chaque image une fois. Elle exécute les sondes
 et les scans sur cette image, signe son digest et le relit avec authentification.

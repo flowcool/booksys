@@ -16,9 +16,9 @@ This user-owned repository has no merge queue. Agents merge pull requests with
 update-branch are enabled. `.github/rulesets/main.json` records the active ruleset.
 
 The offline suite runs across three parallel module groups. New test modules
-go in group 3 until the next rebalance. Each image uses the same probe and scan
-workflow for its exact archive. The suite installs native
-archive/PDF tools and uses Node from the runner image. The existing
+go in group 3 until the next rebalance. Worker and library use the same probe
+and scan workflow for their exact OCI archives. BDneX has a separate image job.
+The suite installs native archive/PDF tools and uses Node from the runner image. The existing
 core and library type checks run on Python 3.14, the current runtime interpreter.
 The declared source compatibility remains >=3.11. The suite uses a pinned,
 temporary PostgreSQL 18.6 service and a private synthetic DSN file. It cannot
@@ -44,10 +44,10 @@ for SARIF. GitHub permits CodeQL analysis of fork PRs with the restricted fork t
 this does not grant repository write or secrets to their code. JavaScript embedded in
 Python strings is outside the standalone JavaScript extractor's source inventory.
 
-This publication scope uses no external automated reviewer. The maintainer reviews
-the patch and validation proof. Branch rules require PRs, current green checks,
-an up-to-date base and resolved threads. No second human approval is required.
-There is no review-agent workflow, provider secret or review-app grant.
+The maintainer reviews the patch and validation proof. Automated review is
+requested separately from the required CI jobs. Branch rules require PRs,
+current green checks, an up-to-date base and resolved threads. No second
+human approval is required.
 
 ## Update ownership
 

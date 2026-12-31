@@ -199,19 +199,19 @@ class ScheduledCalls:
                 schedule.record['wait_reason'] = 'cleanup_failed'
                 schedule.record['cleanup_recovery']['status'] = 'failed'
                 self._save(value, schedule)
-                emit(service='collector', stage='byparr', code='degraded', reason=exc.outcome.code,
+                emit(service='collector', stage='solver', code='degraded', reason=exc.outcome.code,
                      next_attempt=schedule.record['not_before'])
                 return False
             except (BrowserError, CollectionError, OSError, ValueError):
                 schedule.record['cleanup_recovery']['status'] = 'failed'
                 self._save(value, schedule)
-                emit(service='collector', stage='byparr', code='degraded', reason='cleanup_failed',
+                emit(service='collector', stage='solver', code='degraded', reason='cleanup_failed',
                      next_attempt=schedule.record['not_before'])
                 return False
             schedule.record['not_before'] = previous_due
             schedule.release_remote_block(timestamp=self.clock(), cleanup_proof=proof)
             self._save(value, schedule)
-            emit(service='collector', stage='byparr', code='recovered')
+            emit(service='collector', stage='solver', code='recovered')
             return True
 
     def call(self, ref: str, operation: Callable[[], Any]) -> Any:
@@ -229,14 +229,14 @@ class ScheduledCalls:
         self._save(value, schedule)  # Consumed allowance is durable before the call.
         from booksys_core.values import digest
         refs = [{'kind': 'source', 'id': digest(ref)}]
-        emit(service='collector', stage='byparr', code='attempt', refs=refs,
+        emit(service='collector', stage='solver', code='attempt', refs=refs,
              cycle_id=schedule.record['cycle_id'], attempt=schedule.record['busy_used'])
         try:
             result = operation()
         except BrowserOutcome as exc:
             schedule.record_outcome(ref, exc.outcome, timestamp=self.clock())
             self._save(value, schedule)
-            emit(service='collector', stage='byparr', code='blocked' if schedule.record['review_block'] else 'waiting',
+            emit(service='collector', stage='solver', code='blocked' if schedule.record['review_block'] else 'waiting',
                  reason=exc.outcome.code, refs=refs, cycle_id=schedule.record['cycle_id'],
                  next_attempt=schedule.record['not_before'], repeat_count=schedule.record['repeat_count'])
             if exc.outcome.code in ('browser_busy', 'remote_rate_limited', 'cleanup_failed'):

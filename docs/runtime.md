@@ -8,11 +8,11 @@ Preserve original downloads and uncertain-effect journals.
 | --- | --- |
 | `booksys-worker` | Collector pipeline |
 | `booksys-library` | Library CLI and queue workers |
-| `booksys-byparr` | Retained browser-session adapter |
 
 `Dockerfile.stack` supplies the application image used by `compose.stack.yaml`.
 Collection, intake, metadata, copies and routing use work_items.
-PostgreSQL and the single retained pyLoad remain separate dependencies.
+PostgreSQL, the single retained pyLoad and the [shared solver](operations.md#shared-solver)
+run as separate dependencies.
 `Dockerfile.pyload` adds the NAS guard to the downloader image. `Dockerfile.bdnex` adds the
 BDneX service to a separately built upstream image. Neither is a published Booksys package.
 The operator builds both from the release commit and tags each build with its own version,
@@ -70,8 +70,9 @@ Set these variables on `copies`:
 Use `python -m library.reading --state <state> --library <admission-root> <asset> ...`
 for a read-only preview. With no reading configuration it proposes fresh paths.
 With the qualified reading bind configured it includes retained paths.
-Use `--include-integrals` to preview an integral. Keep `.booksys/` with the
-reading root as part of storage recovery. It holds the publication receipts.
+Use `--include-integrals` to preview an integral. Keep the reading root and its
+`.booksys/` recovery artifacts. The [publication receipt table](operations.md#reading-publication-table)
+is in PostgreSQL.
 
 For an approved historical standalone or integral outside the continuous
 source scope, use one exact manifest with at most 50 entries. Each entry
