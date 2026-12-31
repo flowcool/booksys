@@ -80,8 +80,8 @@ def parser() -> argparse.ArgumentParser:
     reset.add_argument('assets', nargs='+', metavar='ASSET')
     reset.add_argument('--apply', action='store_true', help='Commit; the default only previews')
     recheck = commands.add_parser('recheck-reviews', help='Recheck retained reader-copy holds')
-    recheck.add_argument('--scan-pair', nargs=2, metavar=('ASSET', 'PEER'),
-                         help='Check one exact pair for the existing scan-choice rule')
+    recheck.add_argument('assets', nargs='*', metavar='ASSET')
+    recheck.add_argument('--library', type=Path, help='Private library for preview')
     recheck.add_argument('--apply', action='store_true', help='Commit the review update and let discovery schedule it')
     for name in ('admit', 'reconcile', 'preflight', 'reader-selection'):
         command = commands.add_parser(name)
@@ -204,11 +204,9 @@ def run(args: argparse.Namespace) -> Any:
 
         return reset_identification(store, args.assets, apply_changes=args.apply)
     if args.command == 'recheck-reviews':
-        from library.reader_selection import recheck_reviews, recheck_scan_pair
+        from library.reader_selection import recheck_reviews
 
-        if args.scan_pair:
-            return recheck_scan_pair(store, args.scan_pair, apply_changes=args.apply)
-        return recheck_reviews(store, apply_changes=args.apply)
+        return recheck_reviews(store, args.assets, args.library, apply_changes=args.apply)
     if args.lab:
         qualification = lab_preflight(args.reception, args.library, args.state)
     elif args.isolated:

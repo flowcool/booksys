@@ -355,7 +355,8 @@ Keep the source `Genre` if the accepted work supplies no genre. A qualified
 genre replaces it. An explicit override or unresolved genre conflict still takes
 priority.
 
-Publish each reading copy once. Use the accepted family, series and issue at first
+Publish each asset once. Allow [scan replacement](../reader-selection.md).
+Use the accepted family, series and issue at first
 publication. Keep the asset and issue in the durable reading journal. A later
 identification or admission can improve Booksys metadata and its private copy.
 It leaves the reader-facing CBZ and its path alone. Komga owns subsequent

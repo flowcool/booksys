@@ -15,26 +15,37 @@ A shared title alone does not hold a copy when the series or number differs
 and Bedetheque identifies two different albums. Many volumes use the series
 name as their title.
 
-## Recheck older holds
+## Choose a reading scan
 
-The continuous reading worker revisits older holds for different page bytes.
-If the issue already has a published copy, the worker keeps that file. The
-catalogue report identifies it alongside the retained alternate. Both originals
-stay in place. If neither copy is published, differing or unverified page counts
-keep the hold. For equal page counts, the worker compares the median pixel area
-of the verified CBZ pages. The original file size breaks a tie in pixel area.
-When both values match, the asset ID gives a stable choice. Only one scan goes
-to the reading library. The other scan keeps its private admission.
+1. Compare possible copies of the same work. Periodicals, chapters and
+   integrals bypass image comparison (`publish, not compared`).
+2. Require at least four usable pages per copy. At least 80% of the longer
+   usable sequence must match in order. Page counts can differ.
+3. Without a match, publish separately if the issue and path are free.
+4. Before publication, prefer the higher median page area in pixels.
+   Break ties by larger source size, then higher asset ID.
+5. Replace a matching public copy only if the new median area is at least
+   20% higher. Otherwise keep the public copy. Booksys keeps the previous
+   file in `.booksys/*.retained.cbz` and never deletes it.
 
-For unconfirmed-work holds, list the copies that no longer have a review
-lead. Stop discovery and copies before you add `--apply`. Discovery then
-publishes the released copies. The command moves no file. It skips an asset
-with an unfinished copy; run it again after that copy completes.
+## Recheck held copies
+
+Set `BOOKSYS_READING_PUBLICATION_PAUSE=1` on the copies worker.
+Use its reading configuration. Preview all holds or append full asset IDs.
 
 ```sh
-python -m library.cli --state "$STATE" recheck-reviews
-python -m library.cli --state "$STATE" recheck-reviews --apply
+python -m library.cli --state "$STATE" recheck-reviews --library "$LIBRARY"
 ```
+
+Read each decision and its peer. Resolve errors before you reopen a copy.
+Apply to the selected IDs. Omit the IDs to reopen all eligible reviews.
+
+```sh
+python -m library.cli --state "$STATE" recheck-reviews "$ASSET" --apply
+```
+
+This changes `work_unconfirmed` to `pages_differ` without reading images.
+Remove the pause. Discovery resumes scan-choice holds even without `--apply`.
 
 ## Preview
 

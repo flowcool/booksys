@@ -1124,28 +1124,30 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(manifest(admission.root / alternate['target']), alternate['manifest'])
         self.assertEqual(store.get('assets', second)['reader_selection']['retained_for'], first)
 
-    def test_recheck_confirmed_scan_pair_reopens_only_proven_scan_holds(self):
+    def test_preview_sees_the_better_copy_behind_a_review_during_pause(self):
         store, admission, service, first, second = self.scan_pair(
             self.scan_images(), self.scan_images(width=180, height=160))
-        pair = [first, second]
-        work = store.get('assets', second)['work_result']['work']
-        self.identify(store, second, work, '108')
-        copies = [admission.publish_asset(key) for key in pair]
-        self.assertNotIn('reader_selection', store.get('assets', first))
+        copies = [admission.publish_asset(key) for key in (first, second)]
         state = store.working_set('admit', {'assets': [second]})
         state['assets'][second]['reader_selection']['review'] = 'work_unconfirmed'
         store.save(state, expected=state['revision'])
         service.work.add('reading', second, input_rev=copies[1]['id'], method=service.method,
                          blocked='reading_alternate_copy_selection')
-
-        command = ['--state', str(store.directory), 'recheck-reviews', '--scan-pair', *pair]
-        with patch('library.reading_continuous.read_page_images', side_effect=AssertionError('recheck uses retained proof')):
-            with self.assertRaisesRegex(LibraryError, 'does not prove the same work and edition'):
-                run(parser().parse_args([*command, '--apply']))
-            self.identify(store, second, work, '107')
-            self.assertEqual(run(parser().parse_args(command)), {'scan_choice_assets': [second]})
-            self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'work_unconfirmed')
-            self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'scan_choice_assets': [second]})
+        service.work.add('reading', first, input_rev=copies[0]['id'], method=service.method,
+                         blocked='reading_scan_choice')
+        command = ['--state', str(store.directory), 'recheck-reviews', '--library', str(admission.root)]
+        with patch('library.reading.require_reading_mount'), patch.dict(
+                os.environ, BOOKSYS_READING_PUBLICATION_PAUSE='1', BOOKSYS_READING_ROOT=str(service.publisher.root),
+                BOOKSYS_NAS_WRITER_UID=str(os.getuid()), BOOKSYS_READING_NFS_SOURCE='fixture'):
+            rows = run(parser().parse_args(command))['reviews']
+        waiting, publishing = sorted(rows, key=lambda row: row['asset'] == second)
+        label = 'Synthetic series - 7 - Synthetic album'
+        self.assertEqual((waiting['asset'], waiting['title'], waiting['action'], waiting['peer'], waiting['peer_title']),
+                         (first, label, 'wait', second, label))
+        self.assertEqual((publishing['asset'], publishing['action'], publishing['peer']), (second, 'publish', ''))
+        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'work_unconfirmed')
+        with patch('library.reading_continuous.read_page_images', side_effect=AssertionError):
+            run(parser().parse_args([*command, '--apply']))
         self.assertFalse(service.publisher.records())
         self.assertNotIn('reader_selection', store.get('assets', first))
         self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'pages_differ')
@@ -1153,6 +1155,7 @@ class ReaderSelectionTests(unittest.TestCase):
         for _ in range(3):
             service.step()
         (published,) = service.publisher.records().values()
+        self.assertEqual(publishing['target'], published['target'])
         self.assertEqual(published['asset'], second)
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
@@ -1401,7 +1404,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 publisher.publish_asset(key)
                 self.assertEqual(store.get('assets', key).get('reader_selection', {}).get('review'), review)
 
-    def test_recheck_releases_only_the_holds_without_a_current_lead(self):
+    def test_recheck_applies_only_to_requested_holds_with_settled_admissions(self):
         store, reception, first, publisher = self.copies()
         second = self.add_copy(store, reception, 2, [image_bytes()] * 2)
         third = self.add_copy(store, reception, 3, [image_bytes()] * 3)
@@ -1418,14 +1421,16 @@ class ReaderSelectionTests(unittest.TestCase):
         self.identify(store, unrelated, {'title': 'Unrelated work'})
         self.strand_copy(publisher, unrelated, 'prepared')
         command = ['--state', str(store.directory), 'recheck-reviews']
-        self.assertEqual(run(parser().parse_args(command)), {'held': 2, 'releasable_assets': [second]})
+        with self.assertRaises(LibraryError):
+            run(parser().parse_args([*command, second, first, '--apply']))
+        command.append(second)
         self.assertIn('reader_selection', store.get('assets', second))
         with patch.object(CopyOperations, 'has_nonterminal', return_value=True):
             self.assertEqual(run(parser().parse_args([*command, '--apply'])), {'held': 2, 'released_assets': []})
         with patch('sys.argv', ['booksys', *command, '--apply']), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(), 0)
         self.assertEqual(json.loads(output.getvalue()), {'held': 2, 'released_assets': [second]})
-        self.assertNotIn('reader_selection', store.get('assets', second))
+        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'pages_differ')
         self.assertEqual(store.get('assets', second)['admission'], admission)
         self.assertEqual(store.get('assets', third)['reader_selection']['review'], 'work_unconfirmed')
 

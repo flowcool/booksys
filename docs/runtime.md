@@ -171,16 +171,15 @@ reading writes and preserve its journal.
 
 Booksys stages and verifies the first reading CBZ in `.booksys/` on the same
 filesystem, syncs its bytes and publishes it through an exclusive hard link.
-Komga owns the published file and its catalogue. Booksys skips every later
-publication for the recorded asset or issue. A move, edit or deletion in Komga
+Komga owns the published file and its catalogue. Booksys can [replace a matching scan](reader-selection.md)
+and keeps the old file. A move, edit or deletion in Komga
 requires no Booksys step. Keep the publication record even when the file is gone.
 
 If the worker stops after recording an initial link attempt, keep that record
 and any staged file for recovery. The journal cannot tell whether the link
 never appeared or Komga has already removed it. Booksys continues with other
-files and does not retry the ambiguous link. An old pending replacement also
-keeps its existing publication record. A downgrade to a release that can replace
-reading files requires disabling reading publication on that release.
+files and does not retry the ambiguous link. Check the publication journal and retained
+file before recovery of an interrupted replacement.
 
 ## Reading names and retained relocation maps
 

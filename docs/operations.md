@@ -265,7 +265,7 @@ contents at that URL.
 
 Check the accepted record and `ComicInfo.xml` in a newly published CBZ. An empty
 accepted genre keeps the source `Genre`. Booksys does not schedule a backfill for
-accepted records. The reading receipt still reserves the first published file.
+accepted records. Only a [better matching scan](reader-selection.md) can replace the public file.
 
 Rollback uses the v0.4.12 worker images with the existing PostgreSQL state and
 reading receipts. The older workers read the same record fields and keep stored

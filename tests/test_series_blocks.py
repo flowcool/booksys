@@ -308,6 +308,7 @@ class SeriesBlockTests(unittest.TestCase):
             def activate(*_):
                 path.write_text(RULES)
                 series_blocks.refresh()
+                return ('publish', '')
 
             with patch.object(fresh, 'check_scan_choice', side_effect=activate):
                 self.assertEqual(fresh.step(), 'done')

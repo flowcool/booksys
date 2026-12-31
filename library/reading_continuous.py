@@ -557,7 +557,7 @@ class ReadingContinuous:
                 del self.scan_cache[next(iter(self.scan_cache))]
         return self.scan_cache[key]
 
-    def check_scan_choice(self, book: Candidate, operation: str, journal: Journal
+    def check_scan_choice(self, book: Candidate, operation: str, journal: Journal, *, preview: bool = False
                           ) -> tuple[Literal['publish', 'replace', 'retain', 'wait'], str]:
         if not book.scan_comparable:
             return 'publish', ''
@@ -597,9 +597,10 @@ class ReadingContinuous:
             unavailable = {row[0] for row in db.execute("""
                 SELECT item FROM work_items WHERE item=ANY(%s) AND (
                     (stage='reading' AND (state IN ('done','failed','superseded')
-                        OR (state='blocked' AND wait_reason<>%s)))
+                        OR (state='blocked' AND wait_reason<>%s
+                            AND NOT (%s AND wait_reason=%s))))
                     OR (stage='metadata' AND state IN ('ready','claimed','waiting')))
-                """, (list(private), SCAN_WAIT))}
+                """, (list(private), SCAN_WAIT, preview, SELECTION_WAIT))}
         for peer in sorted(private - unavailable):
             other = self.store.get('assets', peer, media=False) or {}
             peer_operation = other.get('admission', {}).get('operation')
@@ -608,8 +609,9 @@ class ReadingContinuous:
                     or self.reading_scope(peer, peer_operation) != (True, True)):
                 continue
             try:
+                held = preview and (other.get('reader_selection') or {}).get('review') == 'work_unconfirmed'
                 scan = select_candidate(self.catalog, self.library, peer, records, operation=peer_operation,
-                                        require_selection=True, allow_scan_review=True, allow_catalogue_one_shots=True,
+                                        require_selection=not held, allow_scan_review=True, allow_catalogue_one_shots=True,
                                         locations=locations, legacy_keys=legacy_keys)
                 if (not isinstance(scan, Candidate) or not scan.scan_comparable
                         or named_reservation(records, scan, locations, legacy_keys)):
