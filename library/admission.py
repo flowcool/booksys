@@ -506,7 +506,8 @@ class AdmissionPublisher(AdmissionRecovery):
             default = identity(other)
             _, same_work = work_comparison(incoming, default)
             if not same_work:
-                review = 'work_unconfirmed'
+                if not review:
+                    review = 'pages_differ'
                 continue
             if not keeps_edition(incoming, default):
                 review = 'distinct_edition'

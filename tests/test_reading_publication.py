@@ -1310,7 +1310,7 @@ class ContinuousReadingTests(unittest.TestCase):
         from test_library_publish import setup_library
 
         cases = (('pages_differ', False, True), ('work_unconfirmed', False, True),
-                 ('pages_differ', True, True), ('work_unconfirmed', False, False))
+                 ('work_unconfirmed', True, True), ('work_unconfirmed', False, False))
         for reason, retained, failed in cases:
             with self.subTest(reason=reason, retained=retained, failed=failed), TemporaryDirectory() as folder:
                 base = Path(folder)
@@ -1339,8 +1339,10 @@ class ContinuousReadingTests(unittest.TestCase):
                     assert old is not None
                     work.fail(old, 'LibraryError: Reading issue has an unresolved alternate copy', now=now)
                     if reason == 'pages_differ':
-                        # The scan policy checks old holds once, including those with no qualified peer.
-                        self.assertEqual(service.step(), 'blocked')
+                        # A scan review with no current peer can publish immediately.
+                        self.assertEqual(service.step(), 'done')
+                        self.assertEqual({row['asset'] for row in publisher.records().values()}, {asset_id})
+                        continue
                 else:
                     self.assertEqual(service.step(), 'blocked')
 
@@ -1348,8 +1350,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(service.step(), 'idle')
                 with catalog.backend()._database.connection() as db:
                     row = db.execute("SELECT state, attempts, wait_reason FROM work_items WHERE stage='reading'").fetchone()
-                wait_reason = 'reading_scan_choice' if reason == 'pages_differ' else 'reading_alternate_copy_selection'
-                self.assertEqual(row, ('blocked', 0, wait_reason))
+                self.assertEqual(row, ('blocked', 0, 'reading_alternate_copy_selection'))
                 self.assertFalse(publisher.records())
 
                 state = catalog.working_set('admit', {'assets': [asset_id]})
@@ -1416,23 +1417,11 @@ class ContinuousReadingTests(unittest.TestCase):
 
         # Discovery already passed the first asset when the copy choice became pending.
         service.after = first
-        self.assertEqual(service.step(), 'blocked')
-        self.assertEqual(work.counts('reading'), {'reading': {'blocked': 1, 'ready': 1}})
-        event = work.events('reading', first)[0]
-        self.assertEqual(event[2], 'blocked')
-        self.assertIn('Reading issue has an unresolved alternate copy', event[3])
         self.assertEqual(service.step(), 'done')
-        self.assertEqual({record['asset'] for record in publisher.records().values()}, {second})
+        self.assertEqual(service.step(), 'done')
         self.assertEqual(service.step(), 'idle')
-
-        state = catalog.working_set('admit', {'assets': [first]})
-        del state['assets'][first]['reader_selection']
-        catalog.save(state, expected=state['revision'])
-        self.assertEqual(service.step(), 'done')
         self.assertEqual({record['asset'] for record in publisher.records().values()}, {first, second})
         self.assertEqual(work.counts('reading'), {'reading': {'done': 2}})
-        self.assertEqual([event[2] for event in reversed(work.events('reading', first))],
-                         ['ready', 'ready', 'claimed', 'blocked', 'ready', 'claimed', 'done'])
 
     def test_scan_choice_uses_the_current_issue_and_eligible_peers(self) -> None:
         from datetime import datetime, timezone
@@ -1502,7 +1491,7 @@ class ContinuousReadingTests(unittest.TestCase):
                         self.assertEqual(service.step(), 'done')
                         admission.publish_asset(second)
                         self.assertEqual(service.step(), 'done')
-                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first})
+                    self.assertEqual({row['asset'] for row in publisher.records().values()}, {first, second})
                     continue
 
                 if case.startswith('separate'):
@@ -1525,9 +1514,6 @@ class ContinuousReadingTests(unittest.TestCase):
 
                 for key in (first, second):
                     admission.publish_asset(key)
-                self.assertEqual(service.step(), 'blocked')
-                self.assertEqual(service.step(), 'blocked')
-                self.assertFalse(publisher.records())
                 changed, expected = (first, second) if index == 0 else (second, first)
                 state = catalog.working_set('admit', {'assets': [changed]})
                 peer = state['assets'][changed]

@@ -166,6 +166,12 @@ class Candidate:
                            volume=self.issue if self.family != 'Comics' else '')
 
     @property
+    def scan_comparable(self) -> bool:
+        name = self.naming()
+        return (self.family != 'Periodical' and not self.integral
+                and name.kind not in ('periodical', 'integral') and not name.chapter)
+
+    @property
     def legacy_issue_key(self) -> str:
         name = self.naming()
         if name.chapter and not (name.volume or name.issue):
@@ -253,7 +259,7 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
-    if prior is not None:
+    if prior is not None and not (allow_scan_review and book.scan_comparable):
         return prior
     if not eligible_asset(asset):
         raise WorkRefused('Asset is not eligible for reading publication')

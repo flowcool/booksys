@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import random
 import shutil
 import tempfile
 import unittest
@@ -44,6 +45,17 @@ class ReaderSelectionTests(unittest.TestCase):
         root = Path(folder.name).resolve()
         store, reception, _, key = setup_library(root, self)
         return store, reception, key, AdmissionPublisher(store, reception, root / 'library', isolated=True)
+
+    @staticmethod
+    def scan_images(seeds=range(5), *, width=90, height=80, compression=6):
+        pages = []
+        for seed in seeds:
+            rng = random.Random(seed)
+            with Image.frombytes('L', (9, 8), bytes(rng.randrange(256) for _ in range(72))) as base:
+                with base.resize((width, height), Image.Resampling.NEAREST) as image, io.BytesIO() as data:
+                    image.save(data, 'PNG', compress_level=compression)
+                    pages.append(data.getvalue())
+        return pages
 
     def add_copy(self, store, reception, index, pages, extension='png'):
         data = io.BytesIO()
@@ -1091,43 +1103,43 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertEqual(manifest(admission.root / kept['target']), kept['manifest'])
 
     def test_published_short_scan_stays_and_longer_scan_is_reported_as_retained(self):
-        page = io.BytesIO()
-        Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
-        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2,
-                                                                second_family='Comics')
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(range(6)), second_family='Comics')
         admission.publish_asset(first)
         self.assertEqual(service.step(), 'done')
         original, = service.publisher.records().values()
         public = service.publisher.root / original['target']
+        with zipfile.ZipFile(public, 'a') as archive:
+            archive.comment = b'Updated reading metadata'
+        self.assertNotEqual(sha256(public), original['sha256'])
         published_bytes = public.read_bytes()
 
         alternate = admission.publish_asset(second)
-        # A previous worker already held this alternate when both scans were private.
         now = datetime.now(timezone.utc)
         service.work.add('reading', second, input_rev=alternate['id'], method=service.method + ':backfill',
                          blocked='reading_alternate_copy_selection', now=now)
-        with patch('library.reader_selection.ZipFile', side_effect=AssertionError('published work needs no image comparison')):
-            self.assertEqual(service.step(), 'done')
+        self.assertEqual(service.step(), 'done')
         self.assertEqual(list(service.publisher.records().values()), [original])
         self.assertEqual(public.read_bytes(), published_bytes)
         self.assertEqual(manifest(admission.root / alternate['target']), alternate['manifest'])
         self.assertEqual(store.get('assets', second)['reader_selection']['retained_for'], first)
 
     def test_recheck_confirmed_scan_pair_reopens_only_proven_scan_holds(self):
-        page = io.BytesIO()
-        Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
-        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()])
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(width=180, height=160))
         pair = [first, second]
         work = store.get('assets', second)['work_result']['work']
         self.identify(store, second, work, '108')
         copies = [admission.publish_asset(key) for key in pair]
         self.assertNotIn('reader_selection', store.get('assets', first))
-        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'work_unconfirmed')
+        state = store.working_set('admit', {'assets': [second]})
+        state['assets'][second]['reader_selection']['review'] = 'work_unconfirmed'
+        store.save(state, expected=state['revision'])
         service.work.add('reading', second, input_rev=copies[1]['id'], method=service.method,
                          blocked='reading_alternate_copy_selection')
 
         command = ['--state', str(store.directory), 'recheck-reviews', '--scan-pair', *pair]
-        with patch('library.reader_selection.ZipFile', side_effect=AssertionError('recheck uses retained proof')):
+        with patch('library.reading_continuous.read_page_images', side_effect=AssertionError('recheck uses retained proof')):
             with self.assertRaisesRegex(LibraryError, 'does not prove the same work and edition'):
                 run(parser().parse_args([*command, '--apply']))
             self.identify(store, second, work, '107')
@@ -1138,80 +1150,136 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertNotIn('reader_selection', store.get('assets', first))
         self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'pages_differ')
         service.discover(datetime.now(timezone.utc))
-        service.step()
-        service.step()
+        for _ in range(3):
+            service.step()
         (published,) = service.publisher.records().values()
         self.assertEqual(published['asset'], second)
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
 
     def test_equal_page_counts_choose_resolution_then_source_file_size(self):
-        noisy = Image.frombytes('RGB', (12, 12), bytes((i * i + i // 7) % 256 for i in range(432)))
-        for width, winner_index in ((24, 1), (12, 0)):
+        for width, winner_index in ((180, 1), (90, 0)):
             with self.subTest(width=width):
-                first_page, second_page = io.BytesIO(), io.BytesIO()
-                noisy.save(first_page, format='PNG')
-                Image.new('RGB', (width, width), 'green').save(second_page, format='PNG')
                 store, admission, service, first, second = self.scan_pair(
-                    [first_page.getvalue()], [second_page.getvalue()], second_family='Comics' if width == 24 else 'BD')
+                    self.scan_images(compression=0), self.scan_images(width=width, compression=9),
+                    second_family='Comics' if width == 180 else 'BD')
                 self.assertGreater(store.get('assets', first)['size'], store.get('assets', second)['size'])
                 copies = [admission.publish_asset(key) for key in (first, second)]
-                for key, copy in zip((first, second), copies):
-                    state = store.working_set('admit', {'assets': [key]})
-                    state['assets'][key]['reader_selection'] = {'review': 'pages_differ', 'signature': copy['signature']}
-                    store.save(state, expected=state['revision'])
-                    service.work.add('reading', key, input_rev=copy['id'], method=service.method,
-                                     blocked='reading_alternate_copy_selection')
-                self.assertFalse(service.publisher.records())
-                if width == 24:
-                    # The reviewed scan must get another turn after its peer is admitted again.
-                    self.identify(store, first, {'family': 'BD', 'series': 'Synthetic series', 'number': 7,
-                                                 'title': 'Synthetic album', 'author': 'An author'}, '107')
-                    self.assertEqual(service.step(), 'blocked')
-                    self.assertEqual(service.step(), 'blocked')
-                    copies[0] = admission.publish_asset(first)
-                service.step()
-                service.step()
+                for _ in range(4):
+                    service.step()
                 (published,) = service.publisher.records().values()
                 self.assertEqual(published['asset'], (first, second)[winner_index])
                 self.assertEqual(published['sha256'], copies[winner_index]['manifest']['book.cbz'])
-                service.discover(datetime.now(timezone.utc))
-                service.step()
-                self.assertEqual(list(service.publisher.records().values()), [published])
                 retained = store.get('assets', (second, first)[winner_index])
                 self.assertEqual(retained['reader_selection']['retained_for'], published['asset'])
                 for copy in copies:
                     self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
 
-    def test_unpublished_scans_with_different_page_counts_both_stay_held(self):
-        page = io.BytesIO()
-        Image.new('RGB', (40, 40), 'green').save(page, format='PNG')
-        store, admission, service, first, second = self.scan_pair([image_bytes()], [page.getvalue()] * 2)
+    def test_unpublished_scans_with_different_page_counts_choose_resolution(self):
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(range(6), width=180, height=160))
         copies = [admission.publish_asset(key) for key in (first, second)]
-        with patch('library.reader_selection.ZipFile', side_effect=AssertionError('page counts need no image comparison')):
-            self.assertEqual(service.step(), 'blocked')
-            self.assertEqual(service.step(), 'blocked')
-            self.assertEqual(service.step(), 'idle')
-        self.assertFalse(service.publisher.records())
-        self.assertEqual(service.work.counts('reading'), {'reading': {'blocked': 2}})
+        now = datetime.now(timezone.utc)
+        for index, key in enumerate((first, second)):
+            service.work.add('reading', key, input_rev=copies[index]['id'], method=service.method,
+                             now=now + timedelta(microseconds=index))
+        self.assertEqual(service.step(), 'blocked')
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual(service.step(), 'idle')
+        (published,) = service.publisher.records().values()
+        self.assertEqual(published['asset'], second)
+        self.assertEqual(store.get('assets', first)['reader_selection']['retained_for'], second)
         for copy in copies:
             self.assertEqual(manifest(admission.root / copy['target']), copy['manifest'])
 
-        # Re-admission can remove the original pages_differ marker. Both scans still differ.
-        self.identify(store, second, {'family': 'BD', 'series': 'Synthetic series', 'number': 7,
-                                      'title': 'Synthetic album', 'author': 'An author'}, '107')
-        admission.publish_asset(second)
-        self.assertEqual(service.step(), 'blocked')
-        self.assertEqual(service.step(), 'blocked')
-        self.assertFalse(service.publisher.records())
+    def test_same_issue_replacement_at_twenty_percent_survives_expired_claim(self):
+        from library.page_images import read_page_images
+        from library.work_actor import task_view
 
-        # A new admission changes the issue of the second scan. The first can now publish.
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(width=108))
+        original = admission.publish_asset(first)
+        self.assertEqual(service.step(), 'done')
+        issue, = service.publisher.records()
+        old = service.publisher.records()[issue]
+        public = service.publisher.root / old['target']
+        old_bytes = public.read_bytes()
+        alternate = admission.publish_asset(second)
+        (admission.root / original['target'] / 'book.cbz').unlink()
+        (admission.reception / 'package' / 'album-2.cbz').unlink()
+        now = datetime.now(timezone.utc)
+        service.discover(now)
+        expired = service.claim(now)
+        assert expired is not None
+        later = now + timedelta(seconds=service.work.lease_seconds + 1)
+        retry = None
+        replace_file = service.publisher.replace
+
+        def reclaim(*args, **kwargs):
+            nonlocal retry
+            retry = service.claim(later)
+            assert retry is not None
+            return replace_file(*args, **kwargs)
+
+        with patch('library.reading_continuous.read_page_images', wraps=read_page_images) as reads:
+            with patch.object(service.publisher, 'replace', side_effect=reclaim):
+                with service.actor._acting(expired):
+                    with self.assertRaisesRegex(LibraryError, 'Stale acting attempt'):
+                        service.publish(task_view(expired), now)
+            self.assertEqual(public.read_bytes(), old_bytes)
+            self.assertEqual(reads.call_count, 2)
+            assert retry is not None
+            def lost_receipt(*args, **kwargs):
+                replace_file(*args, **kwargs)
+                raise LibraryError('Client lost replacement receipt')
+
+            with patch.object(service.publisher, 'replace', side_effect=lost_receipt):
+                self.assertEqual(service.actor._run(retry, task_view(retry), now=later), 'done')
+            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(service.publish(task_view(retry), later).outcome, 'done')
+            self.assertEqual(reads.call_count, 2)
+        self.assertEqual(service.publisher.records()[issue]['asset'], second)
+        self.assertEqual(service.publisher.records()[issue]['target'], old['target'])
+        self.assertEqual(public.read_bytes(), (admission.root / alternate['target'] / 'book.cbz').read_bytes())
+        self.assertEqual(service.publisher.retained(first, old['sha256']).read_bytes(), old_bytes)
+        self.assertEqual(store.get('assets', first)['reader_selection']['retained_for'], second)
+        self.assertEqual(service.step(), 'idle')
+        self.assertEqual(service.work.counts('reading'), {'reading': {'done': 2}})
+
+    def test_weak_lead_with_different_images_publishes_both_books(self):
+        store, admission, service, first, second = self.scan_pair(self.scan_images(), self.scan_images(range(5, 10)))
         self.identify(store, second, {'family': 'BD', 'series': 'Synthetic series', 'number': 8,
-                                      'title': 'Another synthetic album'}, '108')
+                                      'title': 'Synthetic album', 'author': 'An author'}, '107')
+        admission.publish_asset(first)
         admission.publish_asset(second)
+        self.assertEqual(store.get('assets', second)['reader_selection']['review'], 'pages_differ')
         self.assertEqual(service.step(), 'done')
         self.assertEqual(service.step(), 'done')
         self.assertEqual({row['asset'] for row in service.publisher.records().values()}, {first, second})
+
+    def test_scan_does_not_wait_for_peer_with_path_conflict(self):
+        from library.reading import candidate
+
+        store, admission, service, first, second = self.scan_pair(
+            self.scan_images(), self.scan_images(width=180, height=160), second_family='Comics')
+        self.identify(store, second, {'family': 'Comics', 'series': 'Synthetic series', 'number': 8,
+                                      'title': 'Synthetic album', 'author': 'An author'}, '107')
+        copies = [admission.publish_asset(key) for key in (first, second)]
+        target = service.publisher.root / candidate(store, admission.root, second).naming().target()
+        target.parent.parent.mkdir(mode=0o755)
+        target.parent.mkdir(mode=0o755)
+        target.write_bytes(b'unmanaged')
+        now = datetime.now(timezone.utc)
+        for index, key in enumerate((first, second)):
+            service.work.add('reading', key, input_rev=copies[index]['id'], method=service.method,
+                             now=now + timedelta(microseconds=index))
+        self.assertEqual(service.step(), 'blocked')
+        self.assertEqual(service.step(), 'blocked')
+        service.discover(datetime.now(timezone.utc))
+        self.assertEqual(service.step(), 'done')
+        self.assertEqual({row['asset'] for row in service.publisher.records().values()}, {first})
+        self.assertEqual(target.read_bytes(), b'unmanaged')
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('unrar', 'pdfimages', 'pdftoppm')),
                          'Native comic and PDF tools required')
@@ -1268,9 +1336,9 @@ class ReaderSelectionTests(unittest.TestCase):
             ('Druuna Creatura', 'Druuna', 3, 'Creatura', '300', '300',
              [blank, different], [different, blank], 'pages_differ'),
             ('Emmanuelle', 'Emmanuelle', 1, 'Emmanuelle', '301', '302',
-             [blank], [different], 'work_unconfirmed'),
+             [blank], [different], 'pages_differ'),
             ('Emmanuelle equal pages with disjoint references', 'Emmanuelle', 1, 'Emmanuelle', '301', '302',
-             [blank], [blank], 'work_unconfirmed'),
+             [blank], [blank], 'pages_differ'),
             ('Proven distinct editions', 'Double édition', 1, 'Le même ouvrage', '303', '303',
              [blank], [blank], 'distinct_edition'),
         )
@@ -1303,7 +1371,7 @@ class ReaderSelectionTests(unittest.TestCase):
                 self.assertEqual(entry['reader_selection']['review'], reason)
                 self.assertEqual(entry['admission']['status'], 'classified')
 
-    def test_page_difference_cannot_hide_work_review_from_an_earlier_copy(self):
+    def test_weak_and_strong_leads_reach_scan_choice(self):
         store, reception, _, publisher = self.copies()
         work = {'family': 'BD', 'series': 'Example trilogy', 'number': 2, 'title': 'Second volume'}
         first = self.add_copy(store, reception, 2, [image_bytes()])
@@ -1315,7 +1383,7 @@ class ReaderSelectionTests(unittest.TestCase):
         publisher.publish_asset(second)
         publisher.publish_asset(incoming)
 
-        self.assertEqual(store.get('assets', incoming)['reader_selection']['review'], 'work_unconfirmed')
+        self.assertEqual(store.get('assets', incoming)['reader_selection']['review'], 'pages_differ')
 
     def test_a_volume_titled_like_its_series_is_not_an_alternate_copy(self):
         store, reception, first, publisher = self.copies()
@@ -1325,8 +1393,8 @@ class ReaderSelectionTests(unittest.TestCase):
         publisher.publish_asset(first)
         cases = (({**work, 'number': 2}, '102', None),
                  ({**work, 'series': 'Another quartet', 'number': 9}, '103', None),
-                 ({**work, 'number': 4}, None, 'work_unconfirmed'),
-                 ({**work, 'number': 1}, '105', 'work_unconfirmed'))
+                 ({**work, 'number': 4}, None, 'pages_differ'),
+                 ({**work, 'number': 1}, '105', 'pages_differ'))
         for key, (fields, reference, review) in zip(others, cases):
             with self.subTest(fields=fields, reference=reference):
                 self.identify(store, key, fields, reference)
@@ -1340,9 +1408,11 @@ class ReaderSelectionTests(unittest.TestCase):
         for key, number, reference in ((first, 1, '101'), (second, 2, '102'), (third, 1, '103')):
             self.identify(store, key, {'series': 'Quartet', 'title': 'Quartet', 'number': number}, reference)
             publisher.publish_asset(key)
-        state = store.working_set('admit', {'assets': [second]})
+        state = store.working_set('admit', {'assets': [second, third]})
         admission = state['assets'][second]['admission']
-        state['assets'][second]['reader_selection'] = {'review': 'work_unconfirmed', 'signature': admission['signature']}
+        for key in (second, third):
+            asset = state['assets'][key]
+            asset['reader_selection'] = {'review': 'work_unconfirmed', 'signature': asset['admission']['signature']}
         store.save(state, expected=state['revision'])
         unrelated = self.add_copy(store, reception, 4, [image_bytes()] * 4)
         self.identify(store, unrelated, {'title': 'Unrelated work'})
