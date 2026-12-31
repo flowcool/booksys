@@ -88,6 +88,9 @@ seals and restoration intents in their existing locations.
 
 ## Offline conversion handoff
 
+The conversion is finished. Its script, `ops/convert_schema_3.py`, is no longer
+on `main`. Use tag `v0.3.0` to convert an old schema 2 copy.
+
 The conversion loads the same schema and uses `copy_records.insert` and
 the catalogue writer. Load operations before assets, and load earlier
 operations before any operation that references them. Load attachment
