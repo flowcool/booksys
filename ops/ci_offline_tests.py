@@ -19,7 +19,6 @@ MODULE_SHARDS = {
     "test_reading_publication": 2,
     "test_library_file_evidence": 2,
     "test_operator_names": 2,
-    "test_byparr_session": 2,
     "test_library_cover_guard": 2,
     "test_identification_limit": 2,
     "test_actionable_logging": 2,
@@ -27,11 +26,9 @@ MODULE_SHARDS = {
     "test_retirement": 2,
 }
 
-# These tests need a pinned image. The byparr-image and bdnex-image jobs run them.
+# These tests need a pinned image. The bdnex-image job runs them.
 # Any other skipped test fails the group: a missing setting must not hide a test.
 IMAGE_TESTS = (
-    "test_byparr_session.SessionApiTests.",
-    "test_actionable_logging.ByparrOutcomeTests.",
     "test_bdnex_engine.EngineTests.",
 )
 

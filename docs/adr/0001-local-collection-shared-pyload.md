@@ -1,5 +1,8 @@
 # Architecture Booksys — ADR léger pour revue
 
+> Historical decision. For the current Booksys page-fetching setup, see
+> [shared solver configuration](../operations.md#shared-solver).
+
 Document personnel de revue, en français. État vérifié le 8 novembre 2026.
 Il décrit les choix déjà appliqués. Les compteurs de téléchargement restent dans
 pyLoad et dans les fichiers d’état ; ils évoluent pendant la lecture.

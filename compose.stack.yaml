@@ -262,8 +262,6 @@ services:
     - /secrets/pyload.json
     - --endpoint
     - http://pyload:8000
-    - --byparr
-    - http://byparr:8191/v1
     - --queue
     - discovery
     healthcheck:
@@ -288,6 +286,8 @@ services:
     <<: *business
     environment:
       <<: *business_env
+      BOOKSYS_SOLVER_HOST: ${BOOKSYS_SOLVER_HOST:?Select the shared solver host}
+      BOOKSYS_SOLVER_ENDPOINT: ${BOOKSYS_SOLVER_ENDPOINT:?Select the shared solver endpoint}
     mem_limit: 512m
     memswap_limit: 512m
     cpus: '1'
@@ -305,8 +305,6 @@ services:
     - /secrets/pyload.json
     - --endpoint
     - http://pyload:8000
-    - --byparr
-    - http://byparr:8191/v1
     - --queue
     - collection
     healthcheck:
@@ -342,8 +340,6 @@ services:
     - /secrets/pyload.json
     - --endpoint
     - http://pyload:8000
-    - --byparr
-    - http://byparr:8191/v1
     - --queue
     - intake
     healthcheck:
@@ -363,7 +359,7 @@ services:
     memswap_limit: 1024m
     cpus: '1'
     container_name: ${COMPOSE_PROJECT_NAME:?missing}-metadata
-    command: -m library.stage_worker --root /data/booksys/library-lab --collector /data/booksys/state --reception /data/booksys/downloads --credentials /secrets/pyload.json --endpoint http://pyload:8000 --byparr http://byparr:8191/v1 --queue metadata
+    command: -m library.stage_worker --root /data/booksys/library-lab --collector /data/booksys/state --reception /data/booksys/downloads --credentials /secrets/pyload.json --endpoint http://pyload:8000 --queue metadata
     healthcheck:
       test: [CMD, /app/.venv/bin/python, -c, *actor_readiness, metadata]
       interval: 120s
@@ -392,8 +388,6 @@ services:
     - /secrets/pyload.json
     - --endpoint
     - http://pyload:8000
-    - --byparr
-    - http://byparr:8191/v1
     - --queue
     - copies
     healthcheck:
@@ -428,8 +422,6 @@ services:
     - /secrets/pyload.json
     - --endpoint
     - http://pyload:8000
-    - --byparr
-    - http://byparr:8191/v1
     - --queue
     - routing
     healthcheck:
@@ -443,36 +435,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-  byparr:
-    profiles: [retained-dependencies]
-    restart: unless-stopped
-    stop_grace_period: 30s
-    logging: *json_logging
-    security_opt: *no_new_privileges
-    container_name: ${BOOKSYS_PROJECT:-booksys}-byparr
-    image: ${BOOKSYS_BYPARR_IMAGE:?Select retained Byparr extension}
-    shm_size: 512m
-    mem_limit: 1536m
-    memswap_limit: 1536m
-    cpus: '2'
-    pids_limit: 1024
-    healthcheck:
-      test:
-      - CMD
-      - curl
-      - --connect-timeout
-      - "2"
-      - --max-time
-      - "5"
-      - --fail
-      - --silent
-      - --output
-      - /dev/null
-      - http://127.0.0.1:8191/health
-      interval: 30s
-      timeout: 10s
-      retries: 6
-      start_period: 20s
   pyload:
     profiles: [retained-dependencies]
     restart: unless-stopped

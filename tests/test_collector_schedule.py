@@ -165,7 +165,7 @@ class CleanupRecoveryEventTests(unittest.TestCase):
                     emitted.assert_called_once()
                     fields = emitted.call_args.kwargs
                     self.assertEqual((fields['service'], fields['stage'], fields['code'], fields['reason']),
-                                     ('collector', 'byparr', 'degraded', reason))
+                                     ('collector', 'solver', 'degraded', reason))
                     self.assertEqual(fields['next_attempt'], saved['schedule']['not_before'])
                     self.assertEqual(Schedule(saved['schedule'], timestamp=1900).next_due, deadline)
                     self.assertEqual(saved['schedule']['cleanup_recovery']['status'], 'failed')

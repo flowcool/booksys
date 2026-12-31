@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from booksys_core import browser as transport
-from booksys_core.browser import Byparr
+from booksys_core.browser import Solver
 from booksys_core.browser_outcomes import BrowserOutcome
 from booksys_core.errors import CollectionError
 from booksys_core.parsing import DEFAULT_CATEGORY
@@ -31,7 +31,7 @@ def failure(message):
     return 500, {'status': 'error', 'message': 'Error: ' + message, 'version': '3.0.12'}
 
 
-class Solver:
+class FakeSolver:
     """Fake solver with the response cache rule of the pinned version."""
 
     def __init__(self):
@@ -78,12 +78,12 @@ class Solver:
 
 class CommonSolverTests(unittest.TestCase):
     def setUp(self):
-        self.solver = Solver()
+        self.solver = FakeSolver()
         self.addCleanup(self.solver.close)
         environment = patch.dict(os.environ, {'BOOKSYS_SOLVER_HOST': '127.0.0.1'})
         environment.start()
         self.addCleanup(environment.stop)
-        self.client = Byparr(f'http://127.0.0.1:{self.solver.server.server_port}/v1', delay=0)
+        self.client = Solver(f'http://127.0.0.1:{self.solver.server.server_port}/v1', delay=0)
 
     def outcome(self, url=DEFAULT_CATEGORY):
         with self.assertRaises(BrowserOutcome) as caught:
@@ -168,7 +168,7 @@ class CommonSolverTests(unittest.TestCase):
         self.assertEqual(self.solver.received, [])
 
     def test_recovery_needs_health_and_one_valid_catalogue(self):
-        self.assertTrue(self.client.check_session().startswith('byparr-session:'))
+        self.assertTrue(self.client.check_session().startswith('solver-session:'))
         self.solver.solution = {'response': '<h1>Empty</h1>'}
         with self.assertRaises(BrowserOutcome):
             self.client.check_session()
@@ -182,21 +182,25 @@ class CommonSolverTests(unittest.TestCase):
 
 class EndpointTests(unittest.TestCase):
     def test_only_the_named_host_joins_the_local_ones(self):
-        cases = (('', 'http://byparr:8191/v1', False), ('', 'http://solver:8191/v1', None),
-                 ('solver', 'http://solver:8191/v1', True), ('solver', 'http://other:8191/v1', None),
-                 ('solver', 'http://byparr:8191/v1', False),
-                 ('solver.example.org', 'https://solver.example.org/v1', True),
-                 ('solver.example.org', 'http://solver.example.org/v1', None),
-                 ('solver.example.org', 'https://user:secret@solver.example.org/v1', None),
-                 ('', 'https://byparr/v1', None))
-        for host, endpoint, common in cases:
+        cases = (
+            ('', 'http://127.0.0.1:8191/v1', True),
+            ('', 'http://byparr:8191/v1', False),
+            ('', 'http://solver:8191/v1', False),
+            ('solver', 'http://solver:8191/v1', True),
+            ('solver', 'http://other:8191/v1', False),
+            ('solver', 'http://byparr:8191/v1', False),
+            ('solver.example.org', 'https://solver.example.org/v1', True),
+            ('solver.example.org', 'http://solver.example.org/v1', False),
+            ('solver.example.org', 'https://user:secret@solver.example.org/v1', False),
+        )
+        for host, endpoint, allowed in cases:
             with self.subTest(host=host, endpoint=endpoint), \
                     patch.dict(os.environ, {'BOOKSYS_SOLVER_HOST': host}):
-                if common is None:
-                    with self.assertRaises(CollectionError):
-                        Byparr(endpoint)
+                if allowed:
+                    self.assertEqual(Solver(endpoint).endpoint, endpoint)
                 else:
-                    self.assertEqual(Byparr(endpoint).common, common)
+                    with self.assertRaises(CollectionError):
+                        Solver(endpoint)
 
 
 if __name__ == '__main__':

@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 
-from booksys_core.browser import Byparr
+from booksys_core.browser import Solver
 from booksys_core.downloader import Pyload
 from booksys_core.errors import CollectionError
 from booksys_core.network_admission import RollingBudget
@@ -77,7 +77,8 @@ def main() -> None:
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--queue', choices=(*QUEUES, 'discovery', 'serial'), required=True)
     parser.add_argument('--endpoint', default='http://127.0.0.1:8000')
-    parser.add_argument('--byparr', default='http://127.0.0.1:8191/v1')
+    parser.add_argument("--solver", default=os.environ.get("BOOKSYS_SOLVER_ENDPOINT", "http://127.0.0.1:8191/v1"))
+    parser.add_argument("--byparr", dest="solver", help=argparse.SUPPRESS)
     args = parser.parse_args()
     split = os.environ.get('BOOKSYS_COPIES_SPLIT', '0')
     if args.queue == 'copies' and split not in ('0', '1'):
@@ -116,7 +117,8 @@ def run(args: argparse.Namespace, lane: str = '', channel: Connection | None = N
     verify_budgets(args.root/'state')
     runtime = StageRuntime(args.root, args.reception, args.collector,
         providers=Providers(args.root/'state/library-provider-cache'),
-        client=Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key']), browser=Byparr(args.byparr))
+        client=Pyload(args.endpoint, json.loads(args.credentials.read_text())['api_key']),
+        browser=Solver(args.solver) if args.queue in ('collection', 'serial') else None)
     stop = threading.Event()
     def request_stop(*_: object) -> None:
         stop.set()  # Finish the current synchronous effect before releasing ownership.

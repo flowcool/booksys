@@ -228,50 +228,12 @@ class DiagnosticBoundaryTests(unittest.TestCase):
             credentials.write_text('{"api_key":"fixture"}')
             with patch.dict(os.environ, {'BOOKSYS_COLLECTION_DIR': str(root)}), \
                  patch('sys.argv', ['pipeline', '--directory', str(root), '--credentials', str(credentials), '--once']), \
-                 patch('pipeline.install_logging'), patch('pipeline.Pyload'), patch('pipeline.Byparr'), \
+                 patch('pipeline.install_logging'), patch('pipeline.Pyload'), patch('pipeline.Solver'), \
                  patch('pipeline.run_once', side_effect=BrowserOutcome(Outcome('browser_timeout', 'local'))), \
                  patch('pipeline.emit') as emitted:
                 self.assertEqual(pipeline.main(), 1)
                 self.assertEqual(emitted.call_args.kwargs['reason'], 'browser_timeout')
                 self.assertEqual(emitted.call_args.kwargs['exception_type'], 'BrowserOutcome')
-
-class ByparrOutcomeTests(unittest.TestCase):
-    def test_request_failure_is_not_reported_as_success(self):
-        import importlib.util
-        if importlib.util.find_spec('src') is None:
-            self.skipTest('Run this case in the pinned Byparr image')
-        from fastapi import HTTPException
-        from fastapi.testclient import TestClient
-        from ops.byparr.session_api import create_app
-        from test_byparr_session import Page, Context, ORIGIN
-        from booksys_core.diagnostics import event
-        async def browser():
-            yield SimpleNamespace(page=Page(), context=Context())
-        events = []
-        async def navigate(browser, request, timer):
-            if request.url.endswith('/timeout'):
-                raise TimeoutError('synthetic timeout')
-            if request.url.endswith('/rate'):
-                raise HTTPException(429, {'code': 'remote_rate_limited'})
-            return await browser.page.goto(request.url)
-        with patch('ops.byparr.session_api._navigate_and_solve', side_effect=navigate), \
-             patch('ops.byparr.session_api.emit') as emitted:
-            emitted.side_effect = lambda **fields: events.append(event(**{'reason': 'none', **fields})) or True
-            with TestClient(create_app(browser)) as client:
-                response = client.post('/v1', json={'url': ORIGIN+'/timeout'})
-                self.assertEqual(response.status_code, 408, str(events))
-                self.assertEqual(client.post('/v1', json={'url': ORIGIN+'/rate'}).status_code, 429)
-                self.assertEqual(client.post('/v1', json={'url': ORIGIN+'/ok'}).status_code, 200)
-        terminal = [row for row in events if row.get('outcome')]
-        self.assertEqual(len(terminal), 3)
-        self.assertEqual((terminal[0]['code'], terminal[0]['outcome'], terminal[0]['reason']),
-                         ('failed', 'retry', 'browser_timeout'))
-
-        self.assertEqual((terminal[1]['code'], terminal[1]['outcome'], terminal[1]['reason']),
-                         ('failed', 'retry', 'remote_rate_limited'))
-        self.assertEqual(terminal[1]['http_status'], 429)
-        self.assertEqual((terminal[2]['code'], terminal[2]['outcome'], terminal[2]['reason']),
-                         ('completed', 'done', 'none'))
 
 if __name__ == '__main__':
     unittest.main()

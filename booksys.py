@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 import yaml
-from booksys_core.browser import Byparr as Byparr
+from booksys_core.browser import Solver as Solver
 from booksys_core.errors import BrowserError as BrowserError, CollectionError as CollectionError
 from booksys_core.parsing import (DEFAULT_CATEGORY as DEFAULT_CATEGORY, hosted_url as hosted_url,
     site_url as site_url, document as document, catalogue as catalogue,
@@ -19,7 +19,8 @@ from booksys_core.collection import collect as collect
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--category", action="append", help="Repeat for multiple categories")
-    parser.add_argument("--byparr", default="http://127.0.0.1:8191/v1")
+    parser.add_argument("--solver", default=os.environ.get("BOOKSYS_SOLVER_ENDPOINT", "http://127.0.0.1:8191/v1"))
+    parser.add_argument("--byparr", dest="solver", help=argparse.SUPPRESS)
     parser.add_argument("--directory", type=Path, default=Path("data"))
     parser.add_argument("--hoster", action="append", help="Optional exact hoster label; default: all")
     parser.add_argument("--pages", type=int, default=1, help="Pages per category; 0 follows all pages")
@@ -36,7 +37,7 @@ def main() -> int:
         if args.directory.resolve() != canonical.resolve():
             raise CollectionError('Standalone Bookys reads require the canonical collection directory')
         with lock(args.directory / 'pipeline.lock', blocking=False):
-            browser = ScheduledCalls(args.directory, Byparr(args.byparr, args.delay))
+            browser = ScheduledCalls(args.directory, Solver(args.solver, args.delay))
             counts = collect(args.category or [DEFAULT_CATEGORY], browser,
                              args.directory, set(args.hoster) if args.hoster else None,
                              args.pages, args.max_items, args.refresh)

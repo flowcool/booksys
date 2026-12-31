@@ -1,10 +1,6 @@
 # Local CLI examples and optional upstream services.
 # For the complete Booksys topology, see compose.stack.yaml.
 services:
-  byparr:
-    image: ghcr.io/thephaseless/byparr@sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b
-    ports: ["127.0.0.1:8191:8191"]
-    profiles: [upstream]
   pyload:
     image: lscr.io/linuxserver/pyload-ng@sha256:c8b5e908760d0b596049cfa426fd3e161e6b8a4248d9bc6b7bb6109cda06f896
     ports: ["127.0.0.1:8000:8000"]

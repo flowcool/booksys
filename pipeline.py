@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from booksys_core.browser import Byparr as Byparr
+from booksys_core.browser import Solver as Solver
 from booksys_core.errors import BrowserError as BrowserError, CollectionError as CollectionError
 from booksys_core.parsing import DEFAULT_CATEGORY
 from booksys_core.files import save as save
@@ -20,7 +20,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=Path("data"))
     parser.add_argument("--category", default=DEFAULT_CATEGORY)
-    parser.add_argument("--byparr", default="http://127.0.0.1:8191/v1")
+    parser.add_argument("--solver", default=os.environ.get("BOOKSYS_SOLVER_ENDPOINT", "http://127.0.0.1:8191/v1"))
+    parser.add_argument("--byparr", dest="solver", help=argparse.SUPPRESS)
     parser.add_argument("--pyload", default="http://127.0.0.1:8000")
     parser.add_argument("--credentials", type=Path, required=True)
     parser.add_argument("--interval", type=int, default=900)
@@ -39,7 +40,7 @@ def main() -> int:
     if args.export:
         export_collection(args.directory, downloader)
         return 0
-    browser = Byparr(args.byparr)
+    browser = Solver(args.solver)
     while True:
         retry_wait = args.interval
         try:

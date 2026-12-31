@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Any
 
-IMAGES = ("worker", "library", "byparr")
+IMAGES = ("worker", "library")
 REPOSITORY = "flowcool/booksys"
 VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 DIGEST = r"sha256:[0-9a-f]{64}"
@@ -106,7 +106,7 @@ def publish(image: str, archive: Path, proof: Path, revision: str, authfile: str
 
 def require_image_digests(digests: dict[str, str]) -> None:
     if set(digests) != set(IMAGES) or not all(re.fullmatch(DIGEST, value) for value in digests.values()):
-        raise ValueError("Expected three verified image digests")
+        raise ValueError("Expected two verified image digests")
 
 
 def require_labels(reference: str, authfile: str, version: str, revision: str) -> None:

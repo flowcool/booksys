@@ -14,7 +14,7 @@ This uses numeric IDs and descending catalogue order. It does not filter by a pu
 An older entry that is edited or promoted without a new ID is not a new entry for this pipeline.
 
 Use local software for collection and downloading. Keep provider credentials private.
-Byparr still visits the external site. Its upstream startup also retrieves egress and GeoIP information.
+The shared solver supplies HTML for the exact configured Bookys origin.
 The collector and downloader interfaces are summarized in [README](../README.md).
 
 ## Components
@@ -29,7 +29,7 @@ Compose defines the application, database, downloader and browser boundaries.
 | collection, intake, metadata, copies, routing | Process work_items | Stage ownership and recoverable file operations |
 | evidence | Read printed text | Separate reader container with bounded reads and one job at a time |
 | retirement | Reconcile completed packages | Retained terminal history before downloader removal |
-| byparr | One browser session | Pinned session extension; no hoster downloads |
+| shared solver | Bookys HTML | Independently operated FlareSolverr-compatible API |
 | pyload | Downloader queue and accounts | Sole writer of downloads |
 | tools (opt-in) | Explicit operator CLI and recovery commands | Starts only on request |
 
@@ -72,44 +72,19 @@ continues. Copies use the family, series and volume directories. When
 metadata accepts the album, copies use the existing journal to replace the
 series copy and retain it for recovery.
 
-## Bookys browser session
+## Bookys page reads
 
-`Dockerfile.byparr` adds `ops/byparr/session_api.py` to the pinned Byparr image.
-The upstream revision checked on 8 November 2026 was
-[`d28db93`](https://github.com/ThePhaseless/Byparr/tree/d28db932dd99bb0d56d1ddaff5ee0da1ac39ba14).
-Its `/v1` handler still creates a new browser context for each request and has no
-session parameter. Booksys keeps its browser factory and Cloudflare handler. A
-small local entrypoint owns their lifetime. No second browser solver is added.
+The collection worker uses the shared solver for Bookys HTML. The client
+checks the requested site, final URL and page content. Direct reuse of a
+session stays within the regular collection schedule. Cookies and the user
+agent remain in process memory.
 
-The runtime API retains one browser, context and page for the exact Bookys origin
-`https://www7.bookys-ebooks.com`. Only `request.get` HTML requests are accepted.
-Main-frame navigation to another origin is blocked. Covers keep their existing
-same-site HTTP path. Cookies and browser storage stay in the transient browser
-context. No persistent profile volume or exported cookie file is added. The response contract stays
-compatible with `booksys.Byparr`, including the retained browser session.
+The collection actor reads pages sequentially. The durable schedule records
+allowances, retries and recovery checks. A solver failure ends the pass.
+The downloader uses its own submission journal.
 
-One caller can use the page at a time. Another caller receives HTTP 429 rather
-than navigating the shared page. The collector retains its two-second pause.
-Upstream media routes are replaced per request, so handlers cannot accumulate.
-The browser is renewed after 256 successful requests, one hour of age, 30 minutes
-without a request, or cgroup memory reaching 80% of its limit. These bounds are
-local resource controls; they do not represent Cloudflare cookie expiry. A real
-expired clearance can trigger the normal solver inside the retained context.
-
-A timeout, solver failure or invalid HTML discards the context and fails the
-request. There is no immediate retry or downloader resend. The next ordinary
-collector cycle starts a fresh context and uses its existing journals. The total
-request budget includes browser launch and is at most 60 seconds. Cleanup has a
-five-second limit. Failed cleanup makes the service unavailable until restart.
-`/health` reports local session-manager state without browsing an external site.
-Logs contain generation, request count, duration and reset reasons, never cookie
-values. Docker's 1536 MiB memory cap remains the hard limit.
-
-The standalone manual `compose.yaml` keeps upstream Byparr. Only
-`compose.stack.yaml` selects the Booksys session image. Tests for `/v1` run in
-the pinned image without network or live mounts. The ordinary host suite skips
-those image-specific tests. The bounded comparison script parses real catalogue,
-item and link pages, but never follows an outgoing hoster URL or calls pyLoad.
+See [shared solver configuration](operations.md#shared-solver) for the
+endpoint, health and pool routes, and request time limits.
 
 ## Collection and watermark
 
