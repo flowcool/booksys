@@ -704,6 +704,7 @@ class ReadingContinuous:
         try:
             closed, records = self.publication_view(now)
             if not closed:
+                records = self.publisher.recover_replacements(records)
                 self.discover_changed(now, records)
             # The indexed claim checks due times and expired leases even without input changes.
             return self.actor.step(now=now, gate_result=closed)

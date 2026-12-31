@@ -680,6 +680,209 @@ class ReadingPublicationTests(unittest.TestCase):
         self.assertEqual(restarted.publish(another, 'bd/Old series/Old series v02 - The first.cbz'), 'published')
         self.assertEqual(restarted.records()[book.issue_key], records[book.issue_key])
 
+    def test_replaces_a_relocated_adult_copy_and_retains_the_original(self) -> None:
+        from contextlib import contextmanager
+        from dataclasses import replace
+        from io import BytesIO
+        from unittest.mock import patch
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        from library.content_screen import ScreenedPublication
+        from library.reader_inputs import sha256
+        from library.reading import PublicationWithdrawn
+        from library.reading_hash_repair import repair_hash
+        from library.reading_relocation import ReadingRelocation
+        from reading_relocation_fixture import record_move, tag_move
+
+        def archive(page: bytes, rating: str = 'Teen') -> bytes:
+            data = BytesIO()
+            with ZipFile(data, 'w') as cbz:
+                cbz.writestr('001.png', page)
+                cbz.writestr('ComicInfo.xml', f'<ComicInfo><AgeRating>{rating}</AgeRating></ComicInfo>')
+            return data.getvalue()
+
+        first = self.candidate(archive(b'first'))
+        self.publisher.publish(first, None)
+        original = self.publisher.records()[first.issue_key]['target']
+        renamed = 'bd/Old series/Old series v01 - Renamed.cbz'
+        (self.root / original).rename(self.root / renamed)
+        alias = self.candidate(issue='9').issue_key
+        record_move(self.publisher, first.issue_key, original, renamed, alias=alias)
+        adult = 'adult/Old series/Old series v01 - Renamed.cbz'
+        tagged = archive(b'first', 'Adults Only 18+')
+        tag_move(self.publisher, first.issue_key, renamed, adult, tagged, alias=alias)
+        repair_hash(self.publisher, first.asset, apply=True)
+        before = snapshot(self.publisher)
+        set_publications(self.publisher, before.records, legacy_keys={first.issue_key: alias})
+        before = snapshot(self.publisher)
+        revised = self.candidate(archive(b'better'), asset='b', family='BD_X18')
+        target = self.root / adult
+        old_sha = sha256(target)
+        retained = self.publisher.retained(first.asset, old_sha)
+        with self.assertRaises(PublicationWithdrawn):
+            self.publisher.replace(first.issue_key, before, revised, eligible=lambda: False)
+
+        @contextmanager
+        def screened():
+            raise ScreenedPublication()
+            yield
+
+        with self.assertRaises(ScreenedPublication):
+            self.publisher.replace(first.issue_key, before, replace(revised, exposure=screened))
+        self.assertEqual(snapshot(self.publisher), before)
+        self.assertEqual(sha256(target), old_sha)
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertFalse(self.publisher.temporary(revised).exists())
+        @contextmanager
+        def exposed():
+            with (patch('library.reading.sha256', side_effect=AssertionError('Hash under exposure lock')),
+                  patch('library.reader_inputs.sha256', side_effect=AssertionError('Hash under exposure lock'))):
+                yield
+
+        self.assertEqual(self.publisher.replace(first.issue_key, before, replace(revised, exposure=exposed)),
+                         len(tagged))
+        after = snapshot(self.publisher)
+        self.assertEqual(after.records[first.issue_key], {**before.records[first.issue_key],
+                         'asset': revised.asset, 'sha256': sha256(target)})
+        self.assertEqual((after.locations, after.legacy_keys), (before.locations, before.legacy_keys))
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertNotEqual(sha256(target), revised.sha256)
+        with ZipFile(target) as cbz:
+            self.assertEqual(cbz.read('001.png'), b'better')
+            self.assertEqual(ElementTree.fromstring(cbz.read('ComicInfo.xml')).findtext('AgeRating'),
+                             'Adults Only 18+')
+        self.assertEqual(ReadingRelocation(self.publisher, adult=True).locations(after.records),
+                         before.locations)
+        for asset in (first.asset, revised.asset):
+            with self.assertRaises(LibraryError):
+                repair_hash(self.publisher, asset, apply=True)
+        with self.assertRaises(LibraryError):
+            self.publisher.replace(first.issue_key, before, revised)
+        self.assertEqual(sha256(retained), old_sha)
+        self.assertEqual(snapshot(self.publisher), after)
+
+    def test_replacement_refuses_a_public_file_changed_before_rename(self) -> None:
+        from unittest.mock import patch
+        from library import reading_journal
+        from library.reader_inputs import sha256
+
+        for number, late in enumerate((False, True), 1):
+            with self.subTest(late=late):
+                first = self.candidate(asset=str(number), issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=str(number + 2), issue=str(number))
+                update = reading_journal.replace
+
+                def change(db, issue, old, new):
+                    update(db, issue, old, new)
+                    if new['pending']:
+                        path.write_bytes(b'Komga edit')
+
+                if not late:
+                    path.write_bytes(b'Komga edit')
+                with patch('library.reading_journal.replace', side_effect=change), self.assertRaises(LibraryError):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(snapshot(self.publisher), before)
+                self.assertFalse(self.publisher.temporary(revised).exists())
+                self.assertEqual(sha256(path), hashlib.sha256(b'Komga edit').hexdigest())
+                retained = self.publisher.retained(first.asset, first.sha256)
+                if late:
+                    self.assertEqual(sha256(retained), sha256(path))
+                else:
+                    self.assertFalse(retained.exists())
+
+    def test_replacement_repeats_after_a_crash_before_the_pending_row(self) -> None:
+        from unittest.mock import patch
+        from library.reader_inputs import sha256
+
+        for number, boundary in enumerate(('before_link', 'after_link', 'before_row'), 1):
+            with self.subTest(boundary=boundary):
+                first = self.candidate(asset=str(number), issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=str(number + 3), issue=str(number))
+                retained = self.publisher.retained(first.asset, first.sha256)
+                link = os.link
+
+                def interrupted(source, dest):
+                    if boundary == 'before_link':
+                        raise KeyboardInterrupt
+                    link(source, dest)
+                    if boundary == 'after_link':
+                        raise KeyboardInterrupt
+
+                with (patch('library.reading.os.link', side_effect=interrupted),
+                      patch('library.reading_journal.replace', side_effect=KeyboardInterrupt),
+                      self.assertRaises(KeyboardInterrupt)):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(snapshot(self.publisher), before)
+                self.assertEqual(sha256(path), first.sha256)
+                if retained.exists():
+                    self.assertEqual(sha256(retained), first.sha256)
+                restarted = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None)
+                self.assertEqual(restarted.replace(first.issue_key, before, revised), len(b'first'))
+                self.assertEqual(sha256(path), revised.sha256)
+                self.assertEqual(sha256(retained), first.sha256)
+
+    def test_replacement_recovers_after_the_pending_row(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from library import reading_journal
+        from library.catalog import Catalog
+        from library.reader_inputs import sha256
+        from library.reading_continuous import ReadingContinuous
+
+        for number, boundary in enumerate(('after_row', 'before_rename', 'after_rename', 'before_final',
+                                           'after_final', 'ordinary_error'), 1):
+            with self.subTest(boundary=boundary):
+                first = self.candidate(asset=hex(number)[2:], issue=str(number))
+                self.publisher.publish(first, None)
+                before = snapshot(self.publisher)
+                path = self.root / before.records[first.issue_key]['target']
+                revised = self.candidate(b'better', asset=hex(number + 6)[2:], issue=str(number))
+                retained = self.publisher.retained(first.asset, first.sha256)
+                update, rename = reading_journal.replace, os.replace
+
+                def row_changed(db, issue, old, new):
+                    if boundary == 'before_final' and not new['pending']:
+                        raise KeyboardInterrupt
+                    update(db, issue, old, new)
+                    if boundary == 'after_row' and new['pending'] or boundary == 'after_final' and not new['pending']:
+                        raise KeyboardInterrupt
+
+                def renamed(source, dest):
+                    if boundary == 'before_rename':
+                        raise KeyboardInterrupt
+                    rename(source, dest)
+                    if boundary == 'after_rename':
+                        raise KeyboardInterrupt
+                    if boundary == 'ordinary_error' and source == self.publisher.temporary(revised):
+                        raise OSError('Interrupted after rename')
+
+                with (patch('library.reading_journal.replace', side_effect=row_changed),
+                      patch('library.reading.os.replace', side_effect=renamed),
+                      self.assertRaises(OSError if boundary == 'ordinary_error' else KeyboardInterrupt)):
+                    self.publisher.replace(first.issue_key, before, revised)
+                self.assertEqual(sha256(retained), first.sha256)
+                self.assertIn(sha256(path), (first.sha256, revised.sha256))
+                restarted = ReadingPublisher(self.root, self.publisher.state, check_mount=lambda: None)
+                service = ReadingContinuous(Catalog(restarted.state), self.root.parent, restarted,
+                                            datetime.now(timezone.utc))
+                try:
+                    service.step()
+                finally:
+                    service.close()
+                final = snapshot(restarted).records[first.issue_key]
+                self.assertFalse(final['pending'])
+                expected = revised.asset if boundary == 'after_final' else first.asset
+                self.assertEqual(final['asset'], expected)
+                self.assertEqual(sha256(path), final['sha256'])
+                self.assertEqual(sha256(retained), first.sha256)
+
     def test_mount_guard_pins_the_exact_writable_nfs_bind(self) -> None:
         from unittest.mock import patch
 

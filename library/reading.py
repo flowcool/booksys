@@ -7,12 +7,15 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 from typing import Any, Literal, TypedDict
+
+import psycopg
 
 from library.work_items import WorkHeld, WorkRefused, WorkWait
 from library.admission import admission_path, eligible_asset, projection, verify_admission
@@ -22,7 +25,7 @@ from library.french_metadata import parse_album_special, special_album_url
 from library.locking import check_effect
 from library.operational_state import CopyOperations, ProviderCache
 from library.postgres import Database
-from library.primitives import LibraryError, digest, lock, sync_dir
+from library.primitives import LibraryError, LibraryLockBusy, digest, lock, sync_dir
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_journal import Journal
@@ -483,8 +486,6 @@ class ReadingPublisher:
         self.directory(self.root)
 
     def publication_guard(self) -> None:
-        from library.primitives import LibraryLockBusy
-
         if self.paused:
             raise LibraryLockBusy('Reading publication is paused for relocation')
         self.guard()
@@ -574,7 +575,7 @@ class ReadingPublisher:
             # An operator exclusion takes the same lock, so this answer holds until the receipt.
             if eligible is not None and not eligible():
                 raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
-            records, locations, legacy_keys = self.journal()
+            records, locations, legacy_keys = self.recover_pending(self.journal())
             prior = named_reservation(records, book, locations, legacy_keys)
             if prior is not None:
                 return reservation_status(prior)
@@ -594,32 +595,9 @@ class ReadingPublisher:
                 if parent.exists() or parent.is_symlink():
                     self.directory(parent)
 
-            self.directory(self.private, create=True, mode=0o700)
             temporary = self.temporary(book)
-            self.clear_temporary(book)
-            check_effect()
-            mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             try:
-                adult = book.naming().is_adult
-                if any(path.is_symlink() for path in book.source.parents):
-                    raise LibraryError('Symlink in reading source path')
-                try:
-                    before = (verify_source_identity(book.source, book.sha256, book.source_identity)
-                              if adult else fingerprint(book.source))
-                except LibraryError as exc:
-                    raise LibraryError('Committed admission CBZ digest changed') from exc
-                with (os.fdopen(os.open(book.source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source,
-                      os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied):
-                    if adult:
-                        copy_adult(source, copied)
-                    else:
-                        shutil.copyfileobj(source, copied)
-                    copied.flush()
-                    os.fsync(copied.fileno())
-                installed_identity = fingerprint(temporary)
-                artifact = sha256(temporary)
-                if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
-                    raise LibraryError('Committed admission CBZ digest changed')
+                installed_identity, artifact = self.prepare(book)
                 final: Record = {'asset': book.asset, 'sha256': artifact, 'target': relative,
                                  'previous': '', 'pending': False}
                 pending: Record = {**final, 'pending': True}
@@ -655,6 +633,166 @@ class ReadingPublisher:
             finally:
                 self.clear_temporary(book)
             return 'published'
+
+    def prepare(self, book: Candidate) -> tuple[FileIdentity, str]:
+        self.directory(self.private, create=True, mode=0o700)
+        temporary = self.temporary(book)
+        self.clear_temporary(book)
+        check_effect()
+        mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        adult = book.naming().is_adult
+        if any(path.is_symlink() for path in book.source.parents):
+            raise LibraryError('Symlink in reading source path')
+        try:
+            before = (verify_source_identity(book.source, book.sha256, book.source_identity)
+                      if adult else fingerprint(book.source))
+        except LibraryError as exc:
+            raise LibraryError('Committed admission CBZ digest changed') from exc
+        with (os.fdopen(os.open(book.source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source,
+              os.fdopen(os.open(temporary, mode, 0o644), 'wb') as copied):
+            if adult:
+                copy_adult(source, copied)
+            else:
+                shutil.copyfileobj(source, copied)
+            copied.flush()
+            os.fsync(copied.fileno())
+        installed_identity = fingerprint(temporary)
+        artifact = sha256(temporary)
+        if fingerprint(book.source) != before or (not adult and artifact != book.sha256):
+            raise LibraryError('Committed admission CBZ digest changed')
+        return installed_identity, artifact
+
+    def retained(self, asset: str, checksum: str) -> Path:
+        return self.private / f'{asset}-{checksum}.retained.cbz'
+
+    def verified_file(self, path: Path, checksum: str) -> FileIdentity:
+        self.check_file(path)
+        return verify_source_identity(path, checksum)
+
+    def retain_link(self, source: Path, retained: Path, checksum: str) -> FileIdentity:
+        check_effect()
+        try:
+            os.link(source, retained)
+        except FileExistsError:
+            pass
+        sync_dir(self.private)
+        return self.verified_file(retained, checksum)
+
+    def recover_pending(self, journal: Journal) -> Journal:
+        """Roll back interrupted replacements under the reading lock."""
+        changed = False
+        for issue, row in journal.records.items():
+            if not (row['pending'] and row['previous']):
+                continue
+            try:
+                self.publication_guard()
+                target = self.root / target_path(journal.locations.get(issue, (row['target'], ''))[0])
+                self.directory(target.parent.parent)
+                self.directory(target.parent)
+                self.directory(self.private)
+                retained = self.retained(row['asset'], row['previous'])
+                if present(target):
+                    self.check_file(target)
+                    before = fingerprint(target)
+                    current = sha256(target)
+                    if fingerprint(target) != before or current not in (row['previous'], row['sha256']):
+                        raise LibraryError('Public file changed during replacement recovery')
+                else:
+                    current = ''
+                if current != row['previous']:
+                    self.verified_file(retained, row['previous'])
+                    restore = retained.with_suffix('.restore')
+                    self.retain_link(retained, restore, row['previous'])
+                    check_effect()
+                    if (fingerprint(target) != before if current else present(target)):
+                        raise LibraryError('Public file changed during replacement recovery')
+                    os.replace(restore, target)
+                sync_dir(self.private)
+                sync_dir(target.parent)
+                self.verified_file(target, row['previous'])
+                check_effect()
+                reading_journal.replace(self.database, issue, row,
+                                        {**row, 'sha256': row['previous'], 'previous': '', 'pending': False})
+                changed = True
+            except (LibraryError, OSError, psycopg.Error) as exc:
+                logging.getLogger(__name__).warning('Reading replacement %s recovery held: %s', issue, exc)
+        return self.journal() if changed else journal
+
+    def recover_replacements(self, records: dict[str, Record]) -> dict[str, Record]:
+        if not any(row['pending'] and row['previous'] for row in records.values()):
+            return records
+        try:
+            with lock(self.state / 'reading-copy.lock', blocking=False):
+                return self.recover_pending(self.journal()).records
+        except LibraryLockBusy:
+            return records
+
+    def replace(self, issue: str, expected: Journal, book: Candidate, *,
+                eligible: Callable[[], bool] | None = None) -> int:
+        """Replace a selected issue, returning the bytes retained under .booksys."""
+        with lock(self.state / 'reading-copy.lock', blocking=False):
+            self.publication_guard()
+            journal = self.journal()
+            old = journal.records.get(issue)
+            if (old is None or old != expected.records.get(issue) or old['pending']
+                    or journal.locations.get(issue) != expected.locations.get(issue)
+                    or journal.legacy_keys.get(issue) != expected.legacy_keys.get(issue)):
+                raise WorkHeld('Reading publication changed before replacement', reason='conflict_wait')
+            if reservation(journal.records, book.asset) is not None:
+                raise WorkHeld('Replacement asset already has a reading reservation', reason='conflict_wait')
+            if eligible is not None and not eligible():
+                raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
+            target = self.root / target_path(journal.locations.get(issue, (old['target'], ''))[0])
+            if target.parent.parent.name != Path(book.naming().target()).parts[0]:
+                raise WorkHeld('Replacement changes the reading family root', reason='conflict_wait')
+            collision(target)
+            self.directory(target.parent.parent)
+            self.directory(target.parent)
+            try:
+                before = self.verified_file(target, old['sha256'])
+            except (LibraryError, FileNotFoundError) as exc:
+                raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait') from exc
+            temporary = self.temporary(book)
+            retained = self.retained(old['asset'], old['sha256'])
+            try:
+                identity, artifact = self.prepare(book)
+                self.guard()
+                retained_identity = self.retain_link(target, retained, old['sha256'])
+                verified = fingerprint(target)
+                # A new link changes ctime. An existing identical retained file may have another inode.
+                if verified not in (before, retained_identity):
+                    raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait')
+                pending: Record = {**old, 'sha256': artifact, 'previous': old['sha256'], 'pending': True}
+                with book.exposure():
+                    check_effect()
+                    reading_journal.replace(self.database, issue, old, pending)
+                    self.guard()
+                    self.directory(target.parent.parent)
+                    self.directory(target.parent)
+                    self.directory(self.private)
+                    check_effect()
+                    if fingerprint(temporary) != identity:
+                        raise LibraryError('Reading CBZ changed before installation')
+                    try:
+                        if fingerprint(target) != verified:
+                            raise LibraryError('Public reading file changed before replacement')
+                    except (LibraryError, FileNotFoundError) as exc:
+                        reading_journal.replace(self.database, issue, pending, old)
+                        raise WorkHeld('Public reading file changed before replacement', reason='conflict_wait') from exc
+                    os.replace(temporary, target)
+                    sync_dir(target.parent)
+                    sync_dir(self.private)
+                    if fingerprint(target)[:4] != identity[:4]:
+                        raise LibraryError('Installed reading CBZ changed')
+                    check_effect()
+                    reading_journal.replace(self.database, issue, pending,
+                                            {**pending, 'asset': book.asset, 'previous': '', 'pending': False})
+            except Exception:
+                self.recover_pending(self.journal())
+                raise
+            finally:
+                self.clear_temporary(book)
+            return retained_identity[2]
 
     def temporary(self, book: Candidate) -> Path:
         return self.private / f'{book.asset}-{book.sha256}.part'
