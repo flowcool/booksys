@@ -93,7 +93,7 @@ python -m library.reading --state <state> --library <admission-root> \
 
 After approval of the exact manifest and live operation, add `--apply-exact`
 to the same command. It uses the existing copy and reading locks and the
-publish-once journal. It does not schedule another worker or change the
+publication journal. It does not schedule another worker or change the
 continuous source scope. A pending metadata task, conflicting copy, changed
 admission, changed target or uncertain receipt stops the command. Completed
 receipts for the same asset and approved target do not cause another copy.
@@ -113,7 +113,7 @@ Set `BOOKSYS_READING_BACKFILL=1` to also publish committed admissions from
 before the cutoff, including journals without `committed_at` (historical
 backfill, Florent 2026-12-05). All other rules stay the same: source scope,
 family, reading naming rules, duplicate and review holds, issue identity, the
-publish-once journal and the pause. The normal sweep finds these admissions.
+publication journal and the pause. The normal sweep finds these admissions.
 Reading v4 rechecks unfinished work. It reopens earlier failures when the
 admission or policy changes, when family was unconfirmed, or when an identified
 work has no number and failed the earlier number or series check. The external
