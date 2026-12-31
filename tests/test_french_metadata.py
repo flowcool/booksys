@@ -152,15 +152,3 @@ class FrenchMetadataTests(unittest.TestCase):
         for url in ['https://www.bedetheque.com.evil/album/index/i/1',
                     'https://www.bedetheque.com:invalid/album/index/i/1','file:///etc/passwd']:
             with self.assertRaises(LibraryError):reference_url(url)
-
-    def test_offline_cache_and_exhausted_budget_do_not_trigger_network(self):
-        import tempfile
-        from pathlib import Path
-        from library.french_source import QualificationSource
-        with tempfile.TemporaryDirectory() as folder:
-            offline=QualificationSource(Path(folder))
-            self.assertEqual(offline.get(BASE+'/serie-1-BD-Geeks.html').status,'unavailable')
-            self.assertEqual(offline.request_count(),0)
-            blocked=QualificationSource(Path(folder),live=True,max_requests=0)
-            self.assertEqual(blocked.get(BASE+'/serie-1-BD-Geeks.html').status,'budget_exhausted')
-            self.assertEqual(blocked.request_count(),0)

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from library.store import Store, Change, PreparedResult, SourceProgress
 
 from library.primitives import LibraryError
-from library.stage_model import (Obligation as Obligation, Task as Task, Selection as Selection,
+from library.stage_model import (Obligation as Obligation, Task as Task,
                                  instant, QUEUES)
 
 
@@ -85,12 +85,6 @@ class StageTasks:
     def _source_binding(db: DeadlineConnection, task: Task) -> dict[str,Any] | None:
         from library.operational_state import source_binding
         return source_binding(db,task)
-
-    @staticmethod
-    def _source_guards(db: DeadlineConnection, task: Task) -> set[str]:
-        from library.operational_state import native_input_guards
-        binding=StageTasks._source_binding(db,task)
-        return native_input_guards(binding) if binding is not None else set()
 
     @staticmethod
     def _verify_source(db: DeadlineConnection, task: Task) -> None:

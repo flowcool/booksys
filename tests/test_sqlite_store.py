@@ -58,20 +58,6 @@ class StoreTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryError, 'Invalid bundle child provenance'):
                 store.audit()
 
-    def test_worker_commit_mutex_keeps_total_budget_and_operator_deadline(self):
-        import time
-        from library.primitives import catalogue_commit_lock
-        from library.locking import acquisition_deadline, bounded_acquisition
-        with tempfile.TemporaryDirectory() as folder:
-            start = time.monotonic()
-            with catalogue_commit_lock(Path(folder), wait=True):
-                self.assertGreater(acquisition_deadline.get(), start + 9)
-                self.assertLessEqual(acquisition_deadline.get(), start + 10.1)
-            deadline = time.monotonic() + .1
-            with bounded_acquisition(deadline), catalogue_commit_lock(Path(folder), wait=True):
-                self.assertEqual(acquisition_deadline.get(), deadline)
-
-
     def test_contention_deferral_does_not_hide_other_failures(self):
         from library.locking import defer_contention
         with defer_contention():

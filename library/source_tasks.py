@@ -72,18 +72,6 @@ class SourcePolicy:
             self.store.verify(db)
             return {key: record for key,record in records(db,'source_registry')}
 
-    def validation_snapshot(self,tasks: list[Task], *, db: DeadlineConnection | None=None) -> tuple[str,set[str]]:
-        """Prepare compact native validation outside a queue mutation transaction."""
-        if db is None:
-            with self.store._database.connection() as snapshot:
-                return self._validation(tasks=tasks,db=snapshot)
-        return self._validation(tasks=tasks,db=db)
-
-    @staticmethod
-    def _validation(*,tasks: list[Task],db: DeadlineConnection) -> tuple[str,set[str]]:
-        from library.operational_state import native_validation
-        return native_validation(tasks=tasks,db=db)
-
     def register(self, queue: str, journal: Path, *, kind: str = 'monitor') -> tuple[str, str]:
         from library.codec import encode, decode
         from library.postgres import guards
@@ -182,13 +170,6 @@ class SourcePolicy:
                              (source,entity)).fetchone()
             return decode(row[0]) if row and row[0] is not None else None
 
-    def source_reason(self, task: Task) -> str:
-        try:
-            self.verify_task(task)
-        except LibraryError as exc:
-            return str(exc)
-        return ''
-
     @staticmethod
     def fingerprint(paths: tuple[Path, ...]) -> tuple[tuple[int, int, int, int], ...]:
         result = []
@@ -202,11 +183,6 @@ class SourcePolicy:
                 raise LibraryError('source_journal_not_regular')
             result.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
         return tuple(result)
-
-    def verify_task(self, task: Task) -> None:
-        from library.stage_tasks import StageTasks
-        with self.store._database.connection() as db:
-            StageTasks._verify_source(db,task)
 
     @staticmethod
     def _project(source: str, kind: str, view: dict[str, Any]) -> _SourceProjection:

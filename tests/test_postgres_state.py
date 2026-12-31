@@ -79,7 +79,7 @@ for options, budget in (({}, 37), ({'seconds': 2}, 2)):
         self.schema = 'test_' + uuid4().hex
         self.database = Database(self.dsn, self.schema)
         self.store = Store.create(self.root, database=self.database, authority='test', state=empty())
-        from import_fixture import private_selector
+        from postgres_fixture import private_selector
         private_selector(self.root,self.database)
         self.addCleanup(self.drop_schema)
         self.now = datetime(2026, 11, 10, tzinfo=timezone.utc)

@@ -90,17 +90,6 @@ class Task:
                 raise LibraryError('Noncanonical task time')
 
 
-@dataclass
-class Selection:
-    task: Task | None = None
-    waits: dict[str, str] = field(default_factory=dict)
-    eligible: int = 0
-    continued: bool = False
-    # Set only when a bounded window held no selectable task and more candidates
-    # remain: the caller resumes after the last examined candidate, never from the head.
-    after: list[str] | None = None
-
-
 @dataclass(frozen=True)
 class StepResult:
     outcome: str = 'done'

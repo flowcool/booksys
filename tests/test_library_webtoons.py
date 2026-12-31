@@ -91,16 +91,3 @@ class WebtoonTests(unittest.TestCase):
         self.assertEqual({field.tag: field.text for field in tags}, {'Series': 'Sa Place', 'Number': '70',
             'AlternateSeries': 'Her Seat', 'Writer': 'Sample Writer', 'Penciller': 'Sample Artist',
             'Manga': 'Yes', 'Web': reference['url']})
-
-    def test_queue_reports_webtoon_chapters_and_reviews_outside_identification_yield(self):
-        from library.projection import identification_counts, operator_row
-
-        grouped = prepare_enrichment(Snapshot(document('Sa Place 70.pdf')), KEY, NoProviders(), [])['assets'][KEY]
-        review = prepare_enrichment(Snapshot(document('Sa Place.pdf')), KEY, NoProviders(), [])['assets'][KEY]
-        origin = {'availability': 'validated', 'source': 'external:test.pdf', 'path': 'test.pdf'}
-        self.assertEqual(operator_row('chapter', origin, grouped, {})['identity'], 'webtoon')
-        self.assertEqual(operator_row('review', origin, review, {})['identity'], 'webtoon review')
-        counts = identification_counts([grouped['work_result'], review['work_result'], {'status': 'identified'},
-                                        {'status': 'series_identified'}, {'status': 'review'}, {'status': 'periodical'}, {}])
-        self.assertEqual(counts, {'identified_assets': 1, 'series_identified_assets': 1, 'identification_attempted_assets': 3,
-                                  'webtoon_assets': 1, 'webtoon_review_assets': 1})

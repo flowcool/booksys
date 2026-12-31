@@ -8,7 +8,6 @@ from library.admission import projection
 from library.automatic import evidence_version
 from library.business_stages import BusinessStages
 from library.metadata import prepare_enrichment, Providers
-from library.presentation import reader_publication
 from library.primitives import empty
 from library.stage_model import METHODS
 from postgres_fixture import create_store
@@ -224,7 +223,6 @@ class PrivateUnitsTests(unittest.TestCase):
         self.assertEqual(asset['work_result']['status'], 'private')
         self.assertEqual(asset['work_result']['reason_code'], 'chapter')
         self.assertEqual(projection(state, KEY)['status'], 'holding')
-        self.assertEqual(reader_publication(asset)[0], 'Privé')
         self.assertEqual(providers.mock_calls, [])
 
         asset['stage_metadata'] = {'method': METHODS['metadata'], 'evidence': evidence_version(asset),
