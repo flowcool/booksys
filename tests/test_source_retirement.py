@@ -99,10 +99,11 @@ class SourceRetirementTests(unittest.TestCase):
     def admit(self, asset):
         return AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).publish_asset(asset)
 
-    def publish(self, index=0):
+    def publish(self, index=0, *, volume=False):
         """Take one asset through its ordinary publication, without the retirement queue."""
         asset = self.assets[index]
-        self.approve(row(asset, chapter=str(index + 1)))
+        number = str(index + 1)
+        self.approve(row(asset, volume=number) if volume else row(asset, chapter=number))
         self.admit(asset)
         service = self.service(sources=False)
         self.assertEqual(service.step(), 'done')
@@ -281,7 +282,7 @@ class SourceRetirementTests(unittest.TestCase):
         from library.reader_inputs import sha256
         from reading_relocation_fixture import tag_move
 
-        asset, duplicate, private = self.duplicate_with_private_copy()
+        asset, duplicate, private = self.duplicate_with_private_copy(volume=True)
         records = self.reading.records()
         issue, = records
         target = records[issue]['target']
@@ -326,7 +327,7 @@ class SourceRetirementTests(unittest.TestCase):
         from library.reading_hash_repair import repair_hash
         from reading_relocation_fixture import tag_move
 
-        asset = self.publish()
+        asset = self.publish(volume=True)
         records = self.reading.records()
         issue, = records
         target = records[issue]['target']
@@ -526,8 +527,8 @@ class SourceRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'is complete'):
             restore_duplicate(self.catalog, other, apply_changes=True)
 
-    def duplicate_with_private_copy(self):
-        kept = self.publish()
+    def duplicate_with_private_copy(self, *, volume=False):
+        kept = self.publish(volume=volume)
         other = self.assets[1]
         admission = self.admit(other)
         self.assertEqual(self.approve(double(other, kept)), {'excluded': [other]})

@@ -359,7 +359,7 @@ See spec 0003 for this exception. The list is a UTF-8 CSV with `;` separators
 and the columns `decision`, `nom_final`, `auteur`, `serie`, `tome`,
 `chapitre`, `titre` and `asset`. Extra columns are ignored. Only `decision`
 `OUI` and `DOUBLON` rows apply. `nom_final` is the reading path, such as
-`adult/Series/Series c007.cbz`. A one-shot has a title and no series.
+`hentai/Series/Series c007.cbz`. A one-shot has a title and no series.
 
 The optional column `famille` gives the kind of each row. `BD`, `Manga`,
 `Comics` and `Periodical` give a standard name. An empty value or `BD_X18`
