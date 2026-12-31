@@ -12,12 +12,12 @@ from typing import Any
 from library.content_screen import excluded, matches
 from library.primitives import LibraryError
 from library.reading import HASH
-from library.reading_names import ADULT_ROOT
+from library.reading_names import ADULT_ROOT, HENTAI_ROOT
 from library.telegram_paths import ARCHIVE_PREFIX, SCOPES
 
 QUERY = Path(__file__).with_suffix(".sql")
 # The same rows as reservation_status(...) == "already_published".
-PUBLISHED = """SELECT coalesce(jsonb_object_agg(asset, target), '{}')::text
+PUBLISHED = """SELECT coalesce(jsonb_object_agg(asset, coalesce(nullif(location, ''), target)), '{}')::text
 FROM reading_publications WHERE NOT pending OR previous <> '';
 """
 
@@ -55,7 +55,7 @@ def measure(rows: Iterable[str], published: dict[str, str]) -> tuple[set[str], d
         retained_name = published.get(key, "")
         if retained_name:
             origins = {**origins, "journal": {"path": retained_name}}
-            if retained_name.startswith(ADULT_ROOT + "/"):
+            if retained_name.startswith((ADULT_ROOT + "/", HENTAI_ROOT + "/")):
                 asset = {**asset, "adult": True}
         if not (excluded(asset) or matches(asset, origins)):
             continue
@@ -69,7 +69,7 @@ def measure(rows: Iterable[str], published: dict[str, str]) -> tuple[set[str], d
     missing = sorted(published.keys() - seen)
     for key in missing:
         target = published[key]
-        if matches({"adult": target.startswith(ADULT_ROOT + "/"), "filename": target}, {}):
+        if matches({"adult": target.startswith((ADULT_ROOT + "/", HENTAI_ROOT + "/")), "filename": target}, {}):
             published_matches.add(key)
             cohorts.setdefault("unknown", {"held": [], "queued": [], "published": []})["published"].append(key)
     report = {label: {"counts": {name: len(ids) for name, ids in groups.items()}, "ids": groups}

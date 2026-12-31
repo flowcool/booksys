@@ -138,6 +138,18 @@ class SourceRetirementTests(unittest.TestCase):
             content_screen.exclude(state['assets'][asset], 'rule-1')
         self.save(change)
 
+    def test_hentai_target_is_not_a_public_copy_for_reconstruction(self):
+        asset = self.assets[0]
+        issue = f'{asset}:{asset}'
+        target = 'hentai/S/S c001.cbz'
+        public = self.reading.root / target
+        public.parent.mkdir(parents=True)
+        public.write_bytes(b'copy')
+        set_publications(self.reading, {issue: {
+            'asset': asset, 'sha256': asset, 'target': target, 'previous': '', 'pending': False}})
+        retirement = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+        self.assertIsNone(retirement._public_copy(issue, self.reading.journal()))
+
     def test_retirement_rechecks_the_current_channel_flag(self):
         from library.telegram_channels import SETTING, load_channels
 
@@ -175,7 +187,7 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertEqual({name: receipt[name] for name in ('origin', 'size', 'sha256', 'reason')},
                          {'origin': record['origins'][0], 'size': size, 'sha256': asset, 'reason': 'published'})
         self.assertEqual(receipt['reading'], {
-            'asset': asset, 'target': 'adult/Sample Saga/Sample Saga c001.cbz',
+            'asset': asset, 'target': 'hentai/Sample Saga/Sample Saga c001.cbz',
             'sha256': hashlib.sha256(before).hexdigest()})
         self.assertIsNotNone(datetime.fromisoformat(receipt['at']).tzinfo)
         self.assertNotIn('pending', record['source_retirement'])

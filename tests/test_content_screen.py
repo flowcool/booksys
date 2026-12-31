@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from library.metadata import prepare_enrichment
 from library.primitives import LibraryError, empty, telegram_origin_folder, telegram_origin_id
 from library.stage_model import Task
 from library.reading import select_candidate
-from ops.library_screen import QUERY, measure
+from ops.library_screen import PUBLISHED, QUERY, measure
 from tests.postgres_fixture import create_catalog
 
 
@@ -72,11 +73,14 @@ class ContentScreenTests(unittest.TestCase):
                 with catalog.backend()._database.connection(write=True) as db:
                     db.execute("""INSERT INTO reading_publications(issue,asset,sha256,target,pending)
                                VALUES (%s,%s,%s,'adult/Sample/Issue.cbz',false)""", (key + ':' + key, key, key))
+                    db.execute("UPDATE reading_publications SET location='hentai/Sample/Issue.cbz'")
                 with catalog.backend()._database.connection() as db:
+                    published = json.loads(db.execute(PUBLISHED).fetchone()[0])
+                    self.assertEqual(published, {key: 'hentai/Sample/Issue.cbz'})
                     db.execute("SET LOCAL booksys.screen_first = 'a'")
                     db.execute("SET LOCAL booksys.screen_last = 'b'")
                     ids, output = measure((row[0] for row in db.execute(QUERY.read_text())),
-                                          {key: "adult/Sample/Issue.cbz", "f" * 64: "adult/Series/Sample marker.cbz"})
+                                          {**published, "f" * 64: "hentai/Series/Sample marker.cbz"})
                 report = output["sources"]
                 self.assertEqual(ids, {key, 'f' * 64})
                 self.assertEqual(output['published_without_catalogue']['count'], 1)

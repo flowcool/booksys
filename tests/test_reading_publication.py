@@ -473,6 +473,30 @@ class ReadingPublicationTests(unittest.TestCase):
         second = self.candidate(b'second', title='', asset='b', family='BD_X18', series='Sample saga', issue='2')
         self.assertEqual(self.publisher.target(second), 'adult/Sample Saga/Sample Saga v02.cbz')
 
+    def test_relocated_chapter_reserves_asset_and_issue(self) -> None:
+        from dataclasses import replace
+        from library.reading_names import ReadingName
+        from library.work_items import WorkHeld
+
+        first = replace(self.candidate(family='BD_X18', series='S', title=''),
+                        name=ReadingName('BD_X18', 'S', chapter='1'))
+        old, current = 'adult/S/S c001.cbz', 'hentai/S/S c001.cbz'
+        set_publications(self.publisher, {first.issue_key: {
+            'asset': first.asset, 'sha256': first.sha256, 'target': old,
+            'previous': '', 'pending': False}}, {first.issue_key: (current, '')})
+        self.assertEqual(self.publisher.target(first), current)
+        self.assertEqual(self.publisher.target(replace(first, name=ReadingName('BD_X18', 'S', chapter='9'))),
+                         current)
+        with self.assertRaises(WorkHeld):
+            self.publisher.target(replace(first, asset='b' * 64))
+        next_chapter = replace(first, asset='b' * 64, name=ReadingName('BD_X18', 'S', chapter='2'))
+        self.assertEqual(self.publisher.target(next_chapter), 'hentai/S/S c002.cbz')
+        chapter = replace(first, family='Manga', asset='b' * 64,
+                          name=ReadingName('Manga', 'S', chapter='2', adult=True))
+        self.assertEqual(self.publisher.target(chapter), 'hentai/S/S c002.cbz')
+        volume = replace(first, asset='c' * 64, name=ReadingName('BD_X18', 'S', volume='1'))
+        self.assertEqual(self.publisher.target(volume), 'adult/S/S v01.cbz')
+
     def test_finalized_asset_does_not_read_edited_or_deleted_public_file(self) -> None:
         from unittest.mock import patch
 

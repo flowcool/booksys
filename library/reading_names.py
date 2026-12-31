@@ -13,6 +13,7 @@ from library.primitives import LibraryError
 from library.work_identity import normalized
 
 ADULT_ROOT = 'adult'
+HENTAI_ROOT = 'hentai'
 FAMILY_ROOTS = {'BD': 'bd', 'Manga': 'manga', 'Comics': 'comics', 'Periodical': 'periodicals',
                 'BD_X18': ADULT_ROOT}
 ONE_SHOTS = '_oneshots'
@@ -69,7 +70,7 @@ class ReadingName:
         if root is None:
             raise LibraryError('Reading family is unconfirmed')
         if self.is_adult and self.family != 'Periodical':
-            root = ADULT_ROOT
+            root = HENTAI_ROOT if self.chapter else ADULT_ROOT
         if self.kind == 'one-shot':
             if self.family == 'Periodical' or self.series or self.year or self.volume or self.issue or self.chapter or self.month:
                 raise LibraryError('One-shot has contradictory series or numbering')

@@ -30,7 +30,7 @@ from library.primitives import LibraryError, LibraryLockBusy, digest, lock, sync
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.reading_adult import adult_metadata, adult_origin, copy_adult
 from library.reading_journal import Journal
-from library.reading_names import FAMILY_ROOTS, ONE_SHOTS, ReadingName, path_key, qualified_names
+from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, HENTAI_ROOT, ONE_SHOTS, ReadingName, path_key, qualified_names
 from library.reading_relocation import collision
 from library.work_enrichment import accepted_bedetheque_albums, rejected_album_page
 from library.work_identity import normalized
@@ -129,7 +129,7 @@ def reservation_status(record: Record) -> Literal['already_published', 'uncertai
 def target_path(relative: str) -> Path:
     path = Path(relative)
     if (path.is_absolute() or len(path.parts) != 3 or '..' in path.parts
-            or path.parts[0] not in FAMILIES.values() or path.suffix != '.cbz'
+            or path.parts[0] not in (*FAMILIES.values(), HENTAI_ROOT) or path.suffix != '.cbz'
             or str(path) != relative or any(part.startswith('.') for part in path.parts)):
         raise LibraryError('Invalid reading target path')
     return path
@@ -575,7 +575,7 @@ class ReadingPublisher:
         folder = next(iter(folders), target.parent)
         folder_key = path_key(str(folder))
         allowed: tuple[str, ...] = (prefix,)
-        if folder.parts[0] == 'adult':
+        if folder.parts[0] in (ADULT_ROOT, HENTAI_ROOT):
             allowed += tuple(replace(book, family=family).series_key + ':' for family in COMIC_FAMILIES)
         same = [(Path(path).parent, alias or key) for key, (path, alias) in effective.items()
                 if path_key(path.rpartition('/')[0]) == folder_key]
