@@ -27,11 +27,6 @@ def effect_scopes(directory: Path, scopes: list[str]) -> Iterator[None]:
 held_scopes: ContextVar[set[str]] = ContextVar('held_scopes', default=set())
 
 
-def record_scopes(state: dict[str, Any]) -> list[str]:
-    return [kind.removesuffix('s') + ':' + ident for kind in ('assets', 'origins')
-            for ident in state.get(kind, {})]
-
-
 def change_scopes(change: Any) -> list[str]:
     scopes = [kind.removesuffix('s') + ':' + ident for kind in set(change.upserts) | set(change.deletes)
               for ident in set(change.upserts.get(kind, {})) | set(change.deletes.get(kind, []))]

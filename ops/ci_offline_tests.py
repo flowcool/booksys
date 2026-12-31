@@ -16,7 +16,6 @@ MODULE_SHARDS = {
     "test_work_actor": 1,
     "test_library_copy_recovery": 1,
     "test_library_funnel": 1,
-    "test_convert_schema_3": 1,
     "test_reading_publication": 2,
     "test_library_file_evidence": 2,
     "test_operator_names": 2,
