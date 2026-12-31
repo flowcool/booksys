@@ -558,6 +558,10 @@ before a worker starts.
 An older release reads only the files. Without them it sees no publication.
 Export before it starts.
 
+The older release refuses the export if a scan replacement changed the asset of a
+relocated publication: its relocation plan still names the first asset. The current
+export does not detect this case. A release that uses the table is not affected.
+
 1. Stop the copies worker and the discovery worker. Wait 60 seconds.
 2. Export.
 

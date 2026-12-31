@@ -22,6 +22,7 @@ never holds, replaces or removes another copy.
 
 1. Compare possible copies of the same work. Periodicals, chapters and
    integrals bypass image comparison (`publish, not compared`).
+   A published integral stays a possible copy of a normal volume: the pages decide.
 2. Require at least four usable pages per copy. At least 80% of the longer
    usable sequence must match in order. Page counts can differ.
 3. Without a match, publish separately if the issue and path are free.
