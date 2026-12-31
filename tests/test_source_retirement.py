@@ -698,6 +698,75 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertNotIn('operator_block', self.record(published))
         self.assertEqual(self.public(published).read_bytes(), before)
 
+    def exclude_title(self, asset):
+        from library import operator_names, series_blocks
+        from library.stage_model import Task
+        from tests.test_series_blocks import configure
+
+        path = configure(self, self.base, 'schema: 1\nrules: [{id: title, titles: [file]}]')
+        before = self.catalog.revision
+        report = operator_names.preview_series_blocks(self.catalog, path)
+        item, = report['rules']['title']['would_delete']['files']
+        self.assertEqual(self.catalog.revision, before)
+        self.assertEqual(item['asset'], asset)
+        series_blocks.refresh()
+        now = datetime.now(timezone.utc)
+        state = self.catalog.backend().discovery_set(asset)
+        task, = BusinessStages.obligations(state, asset, now=now)
+        business = BusinessStages(self.catalog, self.reception, self.library, MagicMock())
+        result = business.execute(Task(task.key, 'metadata', asset, task.input_revision, task.method, None,
+                                       now.isoformat()), now=now).prepared
+        self.catalog.backend().commit(result.change, expected_revision=result.revision, conflict=result.conflict)
+        self.assertTrue(self.record(asset)['operator_block']['published'])
+        return self.reading.root / item['path']
+
+    @patch.dict(os.environ, {source_retirement.SETTING: 'adult'})
+    def test_title_resumes_after_public_deletion(self):
+        asset = self.publish()
+        records = self.reading.records()
+        private = self.library / self.record(asset)['admission']['target'] / 'book.cbz'
+        public = self.exclude_title(asset)
+        with patch.dict(os.environ, {source_retirement.SETTING: 'off'}):
+            self.assertEqual(self.refusal(asset), source_retirement.SETTING_OFF)
+        public.write_bytes(b'edited')
+        unlink = os.unlink
+
+        def interrupt(name, **kwargs):
+            if name == 'book.cbz':
+                raise RuntimeError('stop')
+            unlink(name, **kwargs)
+
+        with patch('library.source_retirement.os.unlink', interrupt), self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.retirement.retire(asset)
+        self.assertFalse(public.exists())
+        self.assertTrue(private.exists() and self.files[0].exists())
+        worker = self.service()
+        self.assertEqual(worker.retire_step(), 'done')
+        self.assertFalse(private.exists() or self.files[0].exists())
+        self.assertEqual(self.reading.records(), records)
+        self.assertEqual(worker.retire_step(), 'idle')
+
+    @patch.dict(os.environ, {source_retirement.SETTING: 'adult'})
+    def test_title_after_source_retirement_and_relocation(self):
+        from reading_relocation_fixture import tag_move
+
+        asset = self.publish(volume=True)
+        self.assertEqual(self.service().retire_step(), 'done')
+        self.assertEqual(self.availability(asset), ['retired'])
+        records = self.reading.records()
+        issue, = records
+        target = records[issue]['target']
+        original = 'bd/' + target.partition('/')[2]
+        public = self.reading.root / original
+        public.parent.mkdir(parents=True, mode=0o755)
+        public.parent.parent.chmod(0o755)
+        (self.reading.root / target).rename(public)
+        set_publications(self.reading, {issue: {**records[issue], 'target': original}})
+        tag_move(self.reading, issue, original, target, public.read_bytes() + b'tagged')
+        self.assertEqual(self.exclude_title(asset), self.reading.root / target)
+        self.assertEqual(self.service().retire_step(), 'done')
+        self.assertFalse((self.reading.root / target).exists())
+
     def test_a_blocked_asset_with_a_reading_receipt_keeps_every_file(self):
         asset = self.assets[0]
         self.admit(asset)

@@ -405,7 +405,19 @@ class SourceRetirement:
         if plan.reason == PUBLISHED:
             self._private_retired(key, asset)
         else:
-            self._unpublished(key, plan.reason)
+            if plan.reason == BLOCKED and (asset.get('operator_block') or {}).get('published') is True:
+                if not automatic():
+                    raise SourceHeld(SETTING_OFF)
+                try:
+                    plan.reading, (path, identity) = self._published(key, hashes=False)
+                    plan.files[path] = identity
+                except SourceHeld as exc:
+                    if exc.hold not in ('reading_not_published', 'reading_missing'):
+                        raise
+                    if exc.hold == 'reading_missing':
+                        plan.reading = pending.get('reading') or {'asset': key}
+            else:
+                self._unpublished(key, plan.reason)
             private_tree(self.root)
             self._private(plan, key, pending, hashes=hashes)  # Before the sources, so that they go last.
         self._sources(plan, key, pending, hashes=hashes)
@@ -441,7 +453,10 @@ class SourceRetirement:
                 raise SourceHeld('inputs_changed')
             if self.operations.has_nonterminal(key):
                 raise SourceHeld('copy_recovery_pending')
-            if plan.reason != PUBLISHED:
+            if plan.reason == BLOCKED and plan.reading:
+                if (state['assets'][key].get('operator_block') or {}).get('published') is not True:
+                    raise SourceHeld('inputs_changed')
+            elif plan.reason != PUBLISHED:
                 self._unpublished(key, plan.reason)
             if plan.reason == DUPLICATE and self._kept(state['assets'][key], db) != plan.reading['asset']:
                 raise SourceHeld('inputs_changed')
@@ -515,6 +530,8 @@ class SourceRetirement:
             try:
                 plan = self.plan(key)
                 if not plan.files:
+                    if settled := self._settle(key):
+                        return settled
                     return {'status': 'retired', 'reason': plan.reason, 'kept': 0, 'bytes': 0,
                             'source_bytes': 0, 'private_bytes': 0}
                 self._remove(key, plan, self._intend(key, plan))

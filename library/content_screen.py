@@ -145,16 +145,15 @@ def cleared(before: dict[str, Any], after: dict[str, Any]) -> bool:
 
 
 def operator_rule(state: dict[str, Any], key: str, rules: series_blocks.Rules | None = None) -> str:
-    """Return the operator series rule that applies now, or no text.
-
-    A file that is or was in the classified collection can have a reading receipt, so a rule does not change it here.
-    """
+    """Only a title can exclude a file after classification."""
     asset = state["assets"][key]
-    if (asset.get("disposition") == "exclude"
-            or (asset.get("admission") or {}).get("status", "holding") != "holding"):
+    if asset.get("disposition") == "exclude":
         return ""
     rule = series_blocks.match(rules or series_blocks.current(), linked_origins(state, key))
-    if rule and asset.get("admission") and isinstance(state, CatalogState) and state.was_classified(key):
+    if isinstance(rule, series_blocks.TitleMatch):
+        return rule
+    if ((asset.get("admission") or {}).get("status", "holding") != "holding"
+            or (rule and asset.get("admission") and isinstance(state, CatalogState) and state.was_classified(key))):
         return ""
     return rule
 
@@ -177,7 +176,9 @@ def exclude(asset: dict[str, Any], rule: str = "") -> None:
         asset["work_result"] = without_telegram_family(asset["work_result"])
     asset.update(disposition="exclude", disposition_reason=REASON)
     if rule:
-        asset["operator_block"] = {"rule": rule, "at": now()}
+        asset["operator_block"] = {"rule": str(rule), "at": now()}
+        if isinstance(rule, series_blocks.TitleMatch):
+            asset["operator_block"]["published"] = True
 
 
 def apply(state: dict[str, Any], key: str) -> bool:

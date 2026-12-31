@@ -149,9 +149,10 @@ class BusinessStages:
         if content_screen.matches(asset, origins):
             revision = content_screen.METHOD + ':' + digest({'asset': asset, 'origins': origins})
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
-        if operator_names.duplicate(asset) or source_retired(asset):
+        rule = content_screen.operator_rule(state, key)
+        if (operator_names.duplicate(asset) or source_retired(asset)) and not isinstance(rule, series_blocks.TitleMatch):
             return result
-        if rule := content_screen.operator_rule(state, key):
+        if rule:
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
         if operator_names.name_required(state, key):
