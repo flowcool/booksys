@@ -456,10 +456,10 @@ class ApprovalTests(unittest.TestCase):
                          hashlib.sha256((self.folder / 'list.csv').read_bytes()).hexdigest())
         self.assertEqual([self.describe(catalog, asset).naming().target() for asset in keys], [
             'adult/Sample Saga/Sample Saga v03 - Night.cbz',
-            'adult/Sample Saga/Sample Saga c003 - Night.cbz',
-            'adult/Sample Saga/Sample Saga c003.5.cbz',
+            'hentai/Sample Saga/Sample Saga c003 - Night.cbz',
+            'hentai/Sample Saga/Sample Saga c003.5.cbz',
             'adult/_oneshots/Alone.cbz',
-            'adult/Sample Saga/Sample Saga v03 c005.cbz'])
+            'hentai/Sample Saga/Sample Saga v03 c005.cbz'])
 
         books = [self.describe(catalog, asset) for asset in keys]
         self.assertEqual(len({book.issue_key for book in books}), 5)
@@ -472,7 +472,7 @@ class ApprovalTests(unittest.TestCase):
         state = empty()
         first, second = add(state, 1), add(state, 2)
         catalog = self.catalog(state)
-        final = 'adult/Synthetic Series/Synthetic Series v07 c033.1 - Book 3 - Title.cbz'
+        final = 'hentai/Synthetic Series/Synthetic Series v07 c033.1 - Book 3 - Title.cbz'
         self.approve(catalog, row(first, series='Synthetic Series', volume='07', chapter='33,1',
                                   title='Book 3 - Title', final=final),
                      row(second, series='Synthetic Series', volume='7', chapter='33.2', title='Book 3 - Title'))
@@ -705,7 +705,7 @@ class ApprovalTests(unittest.TestCase):
         report = self.approve(catalog, *(row(asset, chapter=str(number)) for number, asset in enumerate(keys, 1)))
         self.assertEqual(report['assets'], {'approved': keys})
         for asset in keys:
-            self.assertTrue(self.describe(catalog, asset).name.target().startswith('adult/Sample Saga/'))
+            self.assertTrue(self.describe(catalog, asset).name.target().startswith('hentai/Sample Saga/'))
 
     def test_a_publication_during_the_run_stops_the_exclusion(self):
         from library import operator_names
@@ -973,7 +973,7 @@ class ApprovalPublicationTests(unittest.TestCase):
             self.assertEqual(record['disposition_reason'], 'operator_duplicate')
             self.assertEqual([item for item in successors if item.entity == assets[2]], [])
 
-        expected = {'adult/Sample Saga/Sample Saga c007 - Night.cbz': ('Sample Saga', 'Night'),
+        expected = {'hentai/Sample Saga/Sample Saga c007 - Night.cbz': ('Sample Saga', 'Night'),
                     'adult/_oneshots/Alone.cbz': (None, 'Alone')}
         self.assertEqual(sorted(record['target'] for record in publisher.records().values()), sorted(expected))
         for target, (series, title) in expected.items():

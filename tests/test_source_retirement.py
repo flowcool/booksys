@@ -99,10 +99,11 @@ class SourceRetirementTests(unittest.TestCase):
     def admit(self, asset):
         return AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True).publish_asset(asset)
 
-    def publish(self, index=0):
+    def publish(self, index=0, *, volume=False):
         """Take one asset through its ordinary publication, without the retirement queue."""
         asset = self.assets[index]
-        self.approve(row(asset, chapter=str(index + 1)))
+        number = str(index + 1)
+        self.approve(row(asset, volume=number) if volume else row(asset, chapter=number))
         self.admit(asset)
         service = self.service(sources=False)
         self.assertEqual(service.step(), 'done')
@@ -137,6 +138,18 @@ class SourceRetirementTests(unittest.TestCase):
         def change(state):
             content_screen.exclude(state['assets'][asset], 'rule-1')
         self.save(change)
+
+    def test_hentai_target_is_not_a_public_copy_for_reconstruction(self):
+        asset = self.assets[0]
+        issue = f'{asset}:{asset}'
+        target = 'hentai/S/S c001.cbz'
+        public = self.reading.root / target
+        public.parent.mkdir(parents=True)
+        public.write_bytes(b'copy')
+        set_publications(self.reading, {issue: {
+            'asset': asset, 'sha256': asset, 'target': target, 'previous': '', 'pending': False}})
+        retirement = ReadingRetirement(self.catalog, self.reception, self.library, self.reading)
+        self.assertIsNone(retirement._public_copy(issue, self.reading.journal()))
 
     def test_retirement_rechecks_the_current_channel_flag(self):
         from library.telegram_channels import SETTING, load_channels
@@ -175,7 +188,7 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertEqual({name: receipt[name] for name in ('origin', 'size', 'sha256', 'reason')},
                          {'origin': record['origins'][0], 'size': size, 'sha256': asset, 'reason': 'published'})
         self.assertEqual(receipt['reading'], {
-            'asset': asset, 'target': 'adult/Sample Saga/Sample Saga c001.cbz',
+            'asset': asset, 'target': 'hentai/Sample Saga/Sample Saga c001.cbz',
             'sha256': hashlib.sha256(before).hexdigest()})
         self.assertIsNotNone(datetime.fromisoformat(receipt['at']).tzinfo)
         self.assertNotIn('pending', record['source_retirement'])
@@ -269,7 +282,7 @@ class SourceRetirementTests(unittest.TestCase):
         from library.reader_inputs import sha256
         from reading_relocation_fixture import tag_move
 
-        asset, duplicate, private = self.duplicate_with_private_copy()
+        asset, duplicate, private = self.duplicate_with_private_copy(volume=True)
         records = self.reading.records()
         issue, = records
         target = records[issue]['target']
@@ -314,7 +327,7 @@ class SourceRetirementTests(unittest.TestCase):
         from library.reading_hash_repair import repair_hash
         from reading_relocation_fixture import tag_move
 
-        asset = self.publish()
+        asset = self.publish(volume=True)
         records = self.reading.records()
         issue, = records
         target = records[issue]['target']
@@ -514,8 +527,8 @@ class SourceRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError, 'is complete'):
             restore_duplicate(self.catalog, other, apply_changes=True)
 
-    def duplicate_with_private_copy(self):
-        kept = self.publish()
+    def duplicate_with_private_copy(self, *, volume=False):
+        kept = self.publish(volume=volume)
         other = self.assets[1]
         admission = self.admit(other)
         self.assertEqual(self.approve(double(other, kept)), {'excluded': [other]})

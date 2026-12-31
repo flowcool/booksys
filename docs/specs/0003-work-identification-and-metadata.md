@@ -511,16 +511,17 @@ backup or production preparation is required for this lab.
 
 ## Reading names
 
-Use `reading/<library>/<series run>/<file>.cbz`. Use `adult` for adult works.
-Use `bd`, `manga`, `comics` or `periodicals` for other works. Use one directory for a
-series run. Keep publisher information in metadata. The WEBTOONSVF rule
+Use `reading/<library>/<series run>/<file>.cbz`.
+Use `hentai` for adult chapters and `adult` for other adult books.
+Use `bd`, `manga`, `comics` or `periodicals` for other works. Use one directory per
+series run in each root. Keep publisher information in metadata. The WEBTOONSVF rule
 continues to use its existing separate scope.
 
 | Qualified evidence | Example relative to `reading/` |
 | --- | --- |
 | BD album volume and title | `bd/Series/Series v03 - Album Title.cbz` |
 | Adult book volume or sole Comics issue | `adult/Series/Series v03.cbz` |
-| Qualified adult chapter | `adult/Series/Series c007.cbz` |
+| Qualified adult chapter | `hentai/Series/Series c007.cbz` |
 | Adult standalone book | `adult/_oneshots/Standalone Title.cbz` |
 | Manga volume | `manga/Series/Series v02.cbz` |
 | Independently established volume and chapter | `manga/Series/Series v02 c007 - Chapter Title.cbz` |

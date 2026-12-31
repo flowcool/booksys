@@ -27,7 +27,7 @@ from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_sour
 from library.readers import MAX_COMICINFO_BYTES
 from library.reading import ReadingPublisher, configured, target_path
 from library.reading_journal import Journal
-from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, path_key
+from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, HENTAI_ROOT, path_key
 from library.reading_relocation import ReadingRelocation, collision, moves_from
 from library.transform import transform_archive
 
@@ -368,7 +368,7 @@ class ReadingRetirement:
     def _public_copy(self, issue: str, journal: Journal) -> Path | None:
         records, locations, _ = journal
         relative = target_path(records[issue]['target'])
-        if self.reading.paused or relative.parts[0] == ADULT_ROOT:
+        if self.reading.paused or relative.parts[0] in (ADULT_ROOT, HENTAI_ROOT):
             return None
         target = path_key(str(relative))
         if issue in locations or sum(

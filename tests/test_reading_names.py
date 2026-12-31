@@ -23,6 +23,16 @@ class ReadingNameTests(unittest.TestCase):
             'bd/La nef des fous/La nef des fous v03 - Turbulences.cbz',
         )
 
+    def test_adult_chapters_have_a_separate_root(self):
+        for family in ('BD_X18', 'BD', 'Manga', 'Comics'):
+            with self.subTest(family=family):
+                self.assertEqual(ReadingName(family, 'S', chapter='1', adult=True).target(),
+                                 'hentai/S/S c001.cbz')
+        self.assertEqual(ReadingName('BD_X18', 'S', chapter='1').target(), 'hentai/S/S c001.cbz')
+        self.assertEqual(ReadingName('BD_X18', 'S', volume='1').target(), 'adult/S/S v01.cbz')
+        self.assertEqual(ReadingName('BD_X18', title='S', kind='one-shot').target(),
+                         'adult/_oneshots/S.cbz')
+
     def test_periodical_integral_and_one_shot(self):
         self.assertEqual(
             ReadingName('Periodical', 'Circuit Cellar', issue='9', month='1989-10', kind='periodical').target(),

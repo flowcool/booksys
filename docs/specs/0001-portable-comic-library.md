@@ -49,9 +49,9 @@ Keep missing metadata explicit. Preserve original files during later enrichment.
 
 When Booksys has enough evidence to publish a reading CBZ, use the
 [reading naming rules](0003-work-identification-and-metadata.md#reading-names).
-Give adult works a separate Komga root at `reading/adult/`. Use the BD layout
+Use `reading/adult/` for adult books without chapters. Use the BD layout
 for numbered books and keep standalone books under `adult/_oneshots/`.
-Publish each qualified adult chapter under `adult/<series>/`, using its real
+Publish each qualified adult chapter under `hentai/<series>/`, using its real
 chapter number. Apply rule 24 of spec 0003 even if earlier chapters are absent.
 Write `AgeRating=Adults Only 18+` and keep the original genres.
 Read the publication journal under the publication lock before each write sequence.

@@ -210,7 +210,8 @@ arrival. See [blocked series](operations.md#blocked-series).
 Keep both historical relocation journals under `.booksys/`.
 Require `phase: complete` or `phase: rolled-back` in each existing journal before upgrading.
 Keep the original reader-facing files and recovery proof.
-Use `reading/adult/` as a separate Komga library root.
+Use `reading/adult/` and `reading/hentai/` as separate Komga library roots.
+Use `reading/hentai/` for adult chapters.
 
 The publication ledger keeps its asset, issue and original path reservations.
 Its SHA-256 records the current bytes installed by Booksys. The historical

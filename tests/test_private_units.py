@@ -65,7 +65,7 @@ class PrivateUnitsTests(unittest.TestCase):
         admission = projection(state, KEY)
         self.assertEqual(admission['status'], 'classified')
         book = describe_asset(store, KEY, asset, allow_integrals=False, proofs={})
-        target = 'adult/Example Series/Example Series c007.cbz'
+        target = 'hentai/Example Series/Example Series c007.cbz'
         self.assertEqual(book.naming().target(), target)
 
         with TemporaryDirectory() as directory:
