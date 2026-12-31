@@ -747,6 +747,21 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertEqual(worker.retire_step(), 'idle')
 
     @patch.dict(os.environ, {source_retirement.SETTING: 'adult'})
+    def test_title_holds_when_public_file_survives(self):
+        from library import operator_names
+
+        asset = self.publish()
+        self.assertEqual(self.service().retire_step(), 'done')
+        public = self.exclude_title(asset)
+        with patch.object(SourceRetirement, '_serialized', side_effect=SourceHeld('inputs_changed')):
+            self.assertEqual(self.refusal(asset), 'inputs_changed')
+        again = operator_names.preview_series_blocks(self.catalog, self.base / "blocks.yaml")
+        self.assertNotIn('would_delete', again['rules']['title'])
+        self.assertTrue(public.exists())
+        self.retirement.retire(asset)
+        self.assertFalse(public.exists())
+
+    @patch.dict(os.environ, {source_retirement.SETTING: 'adult'})
     def test_title_after_source_retirement_and_relocation(self):
         from reading_relocation_fixture import tag_move
 

@@ -91,7 +91,7 @@ def load(path: Path) -> Rules:
             raise LibraryError('Invalid series block file: a title needs four letters or digits')
         if titles and 'sources' not in row:
             sources = list(ADULT_SCOPES)
-        if not sources or set(sources) - set(SCOPES):
+        if not sources or set(sources) - set(ADULT_SCOPES if titles else SCOPES):
             raise LibraryError('Invalid series block file: unknown source')
         if not all(names) or not (names or patterns or titles):
             raise LibraryError('Invalid series block file: a rule needs a name, pattern or title')

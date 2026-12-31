@@ -106,6 +106,7 @@ class RuleTests(unittest.TestCase):
             'no name': rule, 'empty name': rule + '    names: ["--"]', 'number': rule + '    names: [300]',
             'one text': rule + '    names: Area', 'typing error': rule + '    name: [Area]',
             'repeated key': rule + '    names: [Area]\n    names: [Other]',
+            'title scope': rule.replace('BD_X18', 'N_art_BD_FR') + '    titles: [Area]',
             'source': rule.replace('BD_X18', 'Unknown') + '    names: [Area]',
             'repeated ID': rule + '    names: [Area]\n' + rule[rule.index('  - id'):] + '    names: [Other]',
             'open pattern': rule + "    patterns: ['area']", 'empty pattern': rule + "    patterns: ['^.*$']",

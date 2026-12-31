@@ -317,11 +317,11 @@ A refused asset keeps all its files. Its `reading-retire` item is `blocked` and
 
 | Refusal | Meaning |
 |---|---|
-| `reading_missing`, `reading_changed` | The public file is absent or differs from its receipt. |
+| `reading_missing`, `reading_changed` | Publication proof requires the original file. Title deletion accepts edits and missing files. |
 | `reading_not_published`, `reading_unconfirmed` | No committed reading receipt. |
 | `private_copy_present`, `private_copy_unproven` | The private CBZ is not retired. |
 | `duplicate_published` | The duplicate has a reading receipt of its own. |
-| `blocked_but_published` | An operator series rule blocks an asset that has a reading receipt. All files stay. Decide on the public file first. |
+| `blocked_but_published` | A name or pattern matched a published book. Keep all files. |
 | `kept_copy_not_eligible` | The kept copy is excluded, or is a duplicate. |
 | `source_work_pending`, `copy_recovery_pending` | Other work uses the asset. |
 | `source_shared`, `source_unsupported`, `source_not_validated` | The file or its feed is not eligible. |
@@ -335,7 +335,8 @@ the command below. A read-only or absent mount makes the item wait.
 
 ### First lot
 
-Use the command before you set the variable. It ignores the variable. The scope
+Title blocks require `BOOKSYS_SOURCE_RETIREMENT=adult` even for manual retirement.
+Other rules ignore the setting in this command. The scope
 is always `adult`. It previews by default and writes nothing:
 
 ```sh
@@ -370,9 +371,9 @@ this function reads these records. It ignores origins that are not `validated`, 
 it schedules no evidence or copy. It does not resume an intent: finish the
 pending assets before the rollback. Its manual `reconcile` and `admit` commands
 stop on an operator duplicate whose private CBZ was deleted. Its workers check
-one asset at a time and do not read that duplicate. A blocked asset loses its
-private CBZ only when it has no reading receipt, so the older retirement queue
-never needs that file. It accepts a `published_copy` receipt. If a retirement
+one asset at a time and do not read that duplicate. Remove rules with `titles`
+before rollback. Older releases reject the whole file. Deletion is final.
+The older queue accepts a `published_copy` receipt. If a retirement
 stopped before its seal, it does the full rebuild from the source.
 
 A command that needs the source, such as `rebuild-check` or `restore` after a

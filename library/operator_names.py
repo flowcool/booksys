@@ -318,7 +318,8 @@ def preview_series_blocks(catalog: Any, path: Path) -> dict[str, Any]:
             continue
         blocks = bool(content_screen.operator_rule(state, key, rules))
         if (record := reservation(publications.records, key)) is not None:
-            delete = isinstance(rule, series_blocks.TitleMatch) and not record['pending']
+            delete = (blocks and isinstance(rule, series_blocks.TitleMatch)
+                      and not duplicate(asset) and not record['pending'])
             outcome = 'would_delete' if delete else 'published'
         elif content_screen.operator_blocked(asset):
             outcome = 'already_blocked'

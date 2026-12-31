@@ -501,6 +501,8 @@ class SourceRetirement:
         at, kept = now(), 0
         size = {'source': 0, 'private': 0}
         proof = {'reason': pending['reason'], 'reading': pending['reading'], 'at': at}
+        if pending['reason'] == BLOCKED and (target := pending['reading'].get('target')):
+            kept += not _gone(self.reading.root / target_path(target), self.reading.root)
         for row in pending['sources']:
             origin = state['origins'][row['origin']]
             path = external_source_path(origin)
