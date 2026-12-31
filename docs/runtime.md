@@ -178,8 +178,9 @@ requires no Booksys step. Keep the publication record even when the file is gone
 If the worker stops after recording an initial link attempt, keep that record
 and any staged file for recovery. The journal cannot tell whether the link
 never appeared or Komga has already removed it. Booksys continues with other
-files and does not retry the ambiguous link. Check the publication journal and retained
-file before recovery of an interrupted replacement.
+files and does not retry the ambiguous link. After an interrupted replacement,
+the reading worker restores the retained old file and clears the pending flag
+at its next step. A later choice can replace the file again.
 
 ## Reading names and retained relocation maps
 

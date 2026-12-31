@@ -17,6 +17,9 @@ name as their title.
 
 ## Choose a reading scan
 
+A personal collection copy outside reading scope with no reading reservation
+never holds, replaces or removes another copy.
+
 1. Compare possible copies of the same work. Periodicals, chapters and
    integrals bypass image comparison (`publish, not compared`).
 2. Require at least four usable pages per copy. At least 80% of the longer
@@ -27,6 +30,7 @@ name as their title.
 5. Replace a matching public copy only if the new median area is at least
    20% higher. Otherwise keep the public copy. Booksys keeps the previous
    file in `.booksys/*.retained.cbz` and never deletes it.
+   The reading worker [recovers interrupted replacements automatically](runtime.md#external-changes-to-reading-files).
 
 ## Recheck held copies
 
