@@ -1244,7 +1244,7 @@ class ContinuousReadingTests(unittest.TestCase):
 
         cases = [('separate published runs', 0), ('separate private runs', 0),
                  ('cross-family unknown year', 0), ('relocated run', 0)]
-        cases += [(reason, index) for reason in ('excluded peer', 'unknown family', 'adult conflict')
+        cases += [(reason, index) for reason in ('excluded peer', 'personal peer', 'unknown family', 'adult conflict')
                   for index in (0, 1)]
         for case, index in cases:
             with self.subTest(case=case, index=index), TemporaryDirectory() as folder:
@@ -1330,11 +1330,17 @@ class ContinuousReadingTests(unittest.TestCase):
                 peer = state['assets'][changed]
                 if case == 'excluded peer':
                     peer['disposition'] = 'exclude'
+                elif case == 'personal peer':
+                    origin, = peer['origins']
+                    source = state['origins'][origin]
+                    source['source'] = 'external:' + source['path']
                 elif case == 'unknown family':
                     peer['work_result']['work']['family'] = None
                 else:
                     peer['work_result']['field_conflicts'] = {'adult': [{'value': True}]}
                 catalog.save(state, expected=state['revision'])
+                if case == 'personal peer':
+                    service.discover(datetime.now(timezone.utc), priority=[expected], full=False)
                 for _ in range(3):
                     service.step()
                 self.assertEqual({row['asset'] for row in publisher.records().values()}, {expected})

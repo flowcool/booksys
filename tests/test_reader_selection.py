@@ -1068,6 +1068,28 @@ class ReaderSelectionTests(unittest.TestCase):
         self.assertEqual(list(publisher.root.glob('classified/**/book.cbz')),
                          [publisher.root / exposed['target'] / 'book.cbz'])
 
+    def test_personal_copy_does_not_hold_or_keep_an_incoming_copy(self):
+        page = image_bytes()
+        for incoming_pages, reference in (([page], '107'), ([page] * 2, '107'), ([page], '108')):
+            with self.subTest(pages=len(incoming_pages), reference=reference):
+                store, admission, service, personal, incoming = self.scan_pair([page], incoming_pages)
+                state = store.working_set('admit', {'assets': [personal, incoming]})
+                origin, = state['assets'][personal]['origins']
+                original = state['origins'][origin]
+                original['source'] = 'external:' + original['path']
+                state['assets'][incoming]['work_result']['concordant_candidates'][0]['edition_ref'] = reference
+                store.save(state, expected=state['revision'])
+
+                with patch('library.intake.EXTERNAL_ROOT', admission.reception):
+                    kept = admission.publish_asset(personal)
+                previous = store.get('assets', personal)
+                with patch('library.reading.configured', return_value=service.publisher):
+                    copy = admission.publish_asset(incoming)
+                self.assertEqual(copy.get('status'), 'classified')
+                self.assertNotIn('reader_selection', store.get('assets', incoming))
+                self.assertEqual(store.get('assets', personal), previous)
+                self.assertEqual(manifest(admission.root / kept['target']), kept['manifest'])
+
     def test_published_short_scan_stays_and_longer_scan_is_reported_as_retained(self):
         page = io.BytesIO()
         Image.new('RGB', (40, 40), 'green').save(page, format='PNG')

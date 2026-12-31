@@ -1027,7 +1027,9 @@ class OutOfScopeDuplicateTests(unittest.TestCase):
         self.cutoff = datetime.now(timezone.utc)
         self.admit = AdmissionPublisher(self.catalog, reception, base / 'library', isolated=True)
         self.admit.publish_asset(self.original)
-        self.admit.publish_asset(self.asset)
+        # Seed the duplicate link left by earlier admissions.
+        with patch('library.operator_names.never_read', return_value=False):
+            self.admit.publish_asset(self.asset)
         self.assertEqual(self.record(self.asset)['reader_selection']['duplicate_of'], self.original)
         self.business = BusinessStages(self.catalog, reception, base / 'library', MagicMock())
         self.rows = [row(self.asset, series='Old Saga', volume='2', title='Shared Night', author='A. Writer')]

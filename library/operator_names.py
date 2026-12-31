@@ -240,14 +240,18 @@ def read_list(path: Path) -> tuple[str, int, list[dict[str, Any]]]:
     return hashlib.sha256(raw).hexdigest(), len(rows), selected
 
 
-def never_read(catalog: Catalog, peer: str) -> bool:
+def never_read(catalog: Catalog, peer: str, *, records: dict[str, Record] | None = None) -> bool:
     """Reading has not published this peer and never will."""
     from library.reading import configured, reservation
 
     if not outside_reading_scope(catalog.backend(), peer):
         return False
-    publisher = configured(catalog.directory)
-    return publisher is not None and reservation(publisher.records(), peer) is None
+    if records is None:
+        publisher = configured(catalog.directory)
+        if publisher is None:
+            return False
+        records = publisher.records()
+    return reservation(records, peer) is None
 
 
 def _claimed(catalog: Catalog, asset: str) -> bool:

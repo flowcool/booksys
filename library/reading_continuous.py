@@ -15,7 +15,7 @@ from library.catalog import Catalog
 from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
 from library.french_metadata import ONE_SHOT_PROOF_METHOD
-from library.operator_names import REASON as APPROVED_NAME, duplicate
+from library.operator_names import REASON as APPROVED_NAME, duplicate, never_read
 from library.postgres import DeadlineConnection
 from library.processing_scope import adult_only_enabled
 from library.primitives import LibraryError
@@ -586,6 +586,8 @@ class ReadingContinuous:
                     continue
                 peer_operation = candidate_asset.get('admission', {}).get('operation')
                 if not peer_operation or self.reading_scope(peer, peer_operation) != (True, True):
+                    if never_read(self.catalog, peer, records=records):
+                        continue
                     unresolved_peer = True
                     continue
                 try:

@@ -494,8 +494,7 @@ class AdmissionPublisher(AdmissionRecovery):
             lead, _ = work_comparison(incoming, other_identity)
             if not lead:
                 continue
-            # The operator wants an approved copy read when reading never publishes its peer.
-            if operator_names.approved(state['assets'][key]) and operator_names.never_read(self.store, peer):
+            if operator_names.never_read(self.store, peer):
                 continue
             compared = self.store.result_set('admit', {'assets': [key, peer]})
             if operation['conflict']:
