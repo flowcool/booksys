@@ -11,6 +11,7 @@ from typing import Literal, TypeVar, cast
 
 import psycopg
 
+from library.admission import eligible_asset, projection
 from library.catalog import Catalog
 from library import content_screen, series_blocks, source_retirement
 from library.content_screen import ScreenedPublication
@@ -28,17 +29,18 @@ from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS,
                              UNRESOLVED_ALTERNATE_COPY,
                              INTAKE_PREFIX, Candidate, PrivateReadingCopy, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
-                             configured, named_reservation, reservation, reservation_status,
+                             configured, confirmed_family, named_reservation, reservation, reservation_status,
                              select_candidate, target_path)
 from library.reading_relocation import collision
 from library.reading_retirement import ReadingRetirement
-from library.stage_model import StepResult, Task
+from library.stage_model import METHODS, Obligation, StepResult, Task
+from library.telegram_family import UNKNOWN_FAMILY
 from library.versioned import cached_in
 from library.work_actor import WorkActor
 from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
-METHOD = 'reading-copy-v6'
+METHOD = 'reading-copy-v7'
 PREVIOUS_METHOD = 'reading-copy-v4'
 SELECTION_WAIT = 'reading_alternate_copy_selection'
 SCAN_WAIT = 'reading_scan_choice'
@@ -642,6 +644,20 @@ class ReadingContinuous:
             asset = self.store.get('assets', task.entity, media=False) or {}
             if (asset.get('reader_selection') or {}).get('retained_for'):
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS['already_published']})
+            result = asset.get('work_result') or {}
+            if result.get('status') in COMIC_STATUSES and (result.get('work') or {}).get('family') in UNKNOWN_FAMILY:
+                state = self.catalog.result_set('publish', {'assets': [task.entity]}, media=False)
+                current = state['assets'][task.entity]
+                if current.get('admission', {}).get('operation') != task.input_revision:
+                    raise LibraryError('Reading admission changed after discovery')
+                if eligible_asset(current) and not content_screen.publication_blocked(state, task.entity):
+                    if family := confirmed_family(self.store, current, records, locations):
+                        result = current['work_result']
+                        current['work_result'] = {**result, 'reading_family_inferred': family,
+                                                  'work': {**result['work'], 'family': family}}
+                        signature = projection(state, task.entity)['signature']
+                        return StepResult('defer', prepared=self.catalog.prepare(state), due_at=now + RECENT,
+                                          successors=[Obligation('copies', task.entity, signature, METHODS['copies'])])
             selected = select_candidate(self.catalog, self.library, task.entity, records,
                                         operation=task.input_revision, require_selection=True,
                                         allow_integrals=True, allow_catalogue_one_shots=True, allow_scan_review=True,

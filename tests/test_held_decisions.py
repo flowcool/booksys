@@ -12,6 +12,132 @@ from library.telegram_paths import ADULT_SCOPES
 from tests.test_operator_names import add
 
 
+@unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
+class HeldReadingPipeline(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from library.admission import AdmissionPublisher
+        from library.work_actor import WorkActor
+        from test_library_publish import setup_library
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = reading.Path(directory.name)
+        self.catalog, self.reception, self.source, self.key = setup_library(self.root, self)
+        self.library = self.root / 'library'
+        self.reading = self.root / 'reading'
+        self.reading.mkdir(mode=0o755)
+        self.publisher = reading.ReadingPublisher(self.reading, self.catalog.directory, check_mount=lambda: None)
+        self.admission = AdmissionPublisher(self.catalog, self.reception, self.library, isolated=True)
+        self.now = datetime.now(timezone.utc)
+        self.worker = ReadingContinuous(self.catalog, self.library, self.publisher, self.now, backfill=True)
+        self.addCleanup(self.worker.close)
+        self.stages = BusinessStages(self.catalog, self.reception, self.library, Mock(), isolated=True)
+        self.copies = WorkActor(self.catalog.backend(), self.worker.work, 'copies', self.execute)
+        settings = patch.dict(os.environ, {'BOOKSYS_BDNEX_INTAKE': '0', 'BOOKSYS_WORK_STAGES': 'metadata,copies'})
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def execute(self, task, now):
+        return self.stages.execute(task, now=now)
+
+    def record(self, work, **proof):
+        state = self.catalog.working_set('identify', {'assets': [self.key]})
+        state['assets'][self.key]['work_result'] = {'status': 'identified', 'work': work, **proof}
+        self.catalog.save(state, expected=state['revision'])
+
+    def run_reading(self):
+        self.worker.discover_changed(self.now, self.publisher.records())
+        return self.worker.actor.step(now=self.now)
+
+    def assert_published(self, root):
+        row, = self.publisher.records().values()
+        self.assertEqual(row['asset'], self.key)
+        self.assertFalse(row['pending'])
+        self.assertEqual(reading.Path(row['target']).parts[0], root)
+        self.assertTrue((self.reading / row['target']).is_file())
+        self.assertEqual(self.worker.work.counts('reading'), {'reading': {'done': 1}})
+
+    def test_shelf_renews_a_committed_unknown_family_admission(self):
+        work = {'family': None, 'series': 'Example Series', 'number': '1'}
+        self.record(work)
+        old = self.admission.publish_asset(self.key)
+        with patch.object(self.worker, 'method', 'reading-copy-v5:' + self.now.isoformat()):
+            self.assertEqual(self.run_reading(), 'blocked')
+        self.record(work, field_conflicts={'adult': True})
+        self.assertEqual(self.run_reading(), 'defer')
+        self.assertEqual(self.copies.step(now=self.now), 'done')
+        self.assertEqual(self.run_reading(), 'done')
+        self.assert_published('adult')
+        new = self.catalog.backend().get('assets', self.key)['admission']
+        self.assertNotEqual(new['operation'], old['id'])
+        self.assertNotEqual(new['signature'], old['signature'])
+
+    def test_explicit_source_chapter_publishes_after_metadata_and_copies(self):
+        from library.stage_tasks import StageTasks
+        from library.work_actor import WorkActor
+
+        scope = ADULT_SCOPES[0]
+        state = self.catalog.working_set('identify', {'assets': [self.key]})
+        asset = state['assets'][self.key]
+        fixture = empty()
+        add(fixture, 1, scope=scope, digest=self.key, size=self.source.stat().st_size, label='Example Chapter 14.cbz')
+        origin, = fixture['origins'].values()
+        archive = self.root / 'archive'
+        target = archive / origin['path'].split('/', 1)[1]
+        target.parent.mkdir(parents=True)
+        target.write_bytes(self.source.read_bytes())
+        state['origins'].update(fixture['origins'])
+        asset['origins'] = list(fixture['origins'])
+        self.catalog.save(state, expected=state['revision'])
+        store = self.catalog.backend()
+        metadata = WorkActor(store, self.worker.work, 'metadata', self.execute)
+        with patch.dict(os.environ, {'BOOKSYS_OPERATOR_NAME_SOURCES': scope}), patch('library.origins.ARCHIVE_ROOT', archive):
+            job = BusinessStages.obligations(state, self.key, now=self.now)[0]
+            self.worker.work.add('metadata', self.key, input_rev='operator-review', method=job.method,
+                                 blocked='operator_name_required', now=self.now)
+            self.stages.discover(StageTasks(store), keys=[self.key], now=self.now)
+            self.assertEqual(metadata.step(now=self.now), 'done')
+            self.assertEqual(self.copies.step(now=self.now), 'done')
+            self.assertEqual(self.run_reading(), 'done')
+        self.assert_published(reading.HENTAI_ROOT)
+
+    def test_concordant_standalone_publishes(self):
+        title = 'Example Standalone'
+        self.record({'family': 'BD', 'title': title}, concordant_candidates=[
+            {'source': source, 'title': title, 'unnumbered': True} for source in ('bnf', 'openlibrary')])
+        self.admission.publish_asset(self.key)
+        self.assertEqual(self.run_reading(), 'done')
+        self.assert_published('bd')
+        self.assertIn('_oneshots', next(iter(self.publisher.records().values()))['target'])
+
+    def test_confirmed_destination_keeps_the_second_copy_private(self):
+        from dataclasses import replace
+
+        self.record({'family': 'BD', 'series': 'Example Series', 'number': '1'})
+        admission = self.admission.publish_asset(self.key)
+        private = self.library / admission['target'] / 'book.cbz'
+        candidate = reading.Candidate('b' * 64, admission['manifest']['book.cbz'], private,
+                                      'BD', 'Example Series', '1', '')
+        self.publisher.publish(replace(candidate, issue='legacy', name=candidate.naming()), None)
+        before = self.publisher.records()
+        published = self.reading / next(iter(before.values()))['target']
+        content = published.read_bytes()
+        self.assertEqual(self.run_reading(), 'done')
+        self.assertEqual(self.worker.work.counts('reading'), {'reading': {'done': 1}})
+        self.assertEqual(self.publisher.records(), before)
+        self.assertEqual(published.read_bytes(), content)
+        self.assertTrue(private.is_file())
+
+    def test_confirmed_integral_publishes(self):
+        self.record({'family': 'BD', 'series': 'Example Series', 'integral': True}, concordant_candidates=[
+            {'source': 'bedetheque', 'url': 'https://www.bedetheque.com/BD-Example-INT-12345.html',
+             'series': 'Example Series', 'integral': True}])
+        self.admission.publish_asset(self.key)
+        self.assertEqual(self.run_reading(), 'done')
+        self.assert_published('bd')
+
+
 class HeldDecisions(unittest.TestCase):
     def test_shelf(self):
         store = Mock()

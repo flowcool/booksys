@@ -267,16 +267,16 @@ def confirmed_family(store: Any, asset: dict[str, Any], records: dict[str, Recor
     result = asset.get('work_result') or {}
     fields = result.get('work') or {}
     series = fields.get('series')
-    if (asset.get('contested') or 'family' in (asset.get('overrides') or {})
-            or fields.get('family') not in UNKNOWN_FAMILY or not series
-            or CONFLICTS.intersection(result.get('field_conflicts') or {})
-            or (result.get('evidence') or {}).get('identity_conflicts')):
+    if asset.get('contested') or 'family' in (asset.get('overrides') or {}) or fields.get('family') not in UNKNOWN_FAMILY:
         return ''
     rows = (result.get('concordant_candidates') or []) + (result.get('series_proof') or {}).get('records', [])
     origins = store.get_many('origins', asset.get('origins') or [], media=False) if asset.get('origins') else {}
-    if content_screen.has_adult_evidence(asset, origins, content_screen.catalogue_records(asset, rows),
-                                         content_screen.assertion_fields(asset)):
+    conflicts = result.get('field_conflicts') or {}
+    if 'adult' in conflicts or content_screen.has_adult_evidence(
+            asset, origins, content_screen.catalogue_records(asset, rows), content_screen.assertion_fields(asset)):
         return 'BD_X18'
+    if not series or CONFLICTS.intersection(conflicts) or (result.get('evidence') or {}).get('identity_conflicts'):
+        return ''
     families = {row['family'] for row in rows if row.get('series') == series and row.get('family') in COMIC_FAMILIES}
     publishers = {row['publisher'] for row in [fields, *rows] if row.get('publisher') and row.get('series') == series}
     if not families and len(publishers) == 1 and 'publisher' not in (result.get('field_conflicts') or {}):
@@ -311,15 +311,10 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise WorkRefused('Asset is not eligible for reading publication')
     if content_screen.publication_blocked(state, asset_id):
         raise content_screen.ScreenedPublication()
-    result = asset.get('work_result') or {}
-    fields = result.get('work') or {}
-    family = (confirmed_family(store, asset, records, locations) if result.get('status') in COMIC_STATUSES
-              and fields.get('family') in (None, '', 'Unknown family') else '')
-    if family:
-        asset = {**asset, 'work_result': {**result, 'work': {**fields, 'family': family}}}
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
-    book = replace(book, keep_published=True) if family else book
+    if (asset.get('work_result') or {}).get('reading_family_inferred') == book.family:
+        book = replace(book, keep_published=True)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
     if prior is not None and not (allow_scan_review and book.scan_comparable):
         return prior
