@@ -129,6 +129,22 @@ class HeldReadingPipeline(unittest.TestCase):
         self.assertEqual(published.read_bytes(), content)
         self.assertTrue(private.is_file())
 
+    def test_certain_identity_without_cover_comparison_reaches_bdnex(self):
+        url = 'https://www.bedetheque.com/BD-Example-Tome-1-First-12345.html'
+        row = {'source': 'bedetheque', 'url': url, 'edition_ref': '12345', 'series': 'Example Series', 'number': '1'}
+        cover = {'result': 'exempt', 'basis': 'cov', 'album_id': '12345', 'asset_sha256': self.key}
+        for album, reserved in (('999', 0), ('12345', 1)):
+            with self.subTest(album=album), patch.dict(os.environ, {'BOOKSYS_BDNEX_INTAKE': '1'}):
+                self.record({'family': 'BD', 'series': 'Example Series', 'number': '1'}, provenance=[row],
+                            concordant_candidates=[row], evidence={'cover_confirmation': {**cover, 'album_id': album}})
+                self.admission.publish_asset(self.key)
+                self.assertEqual(self.run_reading(), 'blocked')
+                self.assertEqual(len(self.publisher.records()), reserved)
+        row, = self.publisher.records().values()
+        self.assertTrue(row['pending'])
+        private, = (self.reading / reading.INTAKE_PREFIX / self.key).iterdir()
+        self.assertTrue(private.name.startswith('bd-12345--'))
+
     def test_confirmed_integral_publishes(self):
         self.record({'family': 'BD', 'series': 'Example Series', 'integral': True}, concordant_candidates=[
             {'source': 'bedetheque', 'url': 'https://www.bedetheque.com/BD-Example-INT-12345.html',

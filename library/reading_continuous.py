@@ -40,7 +40,7 @@ from library.work_actor import WorkActor
 from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
-METHOD = 'reading-copy-v7'
+METHOD = 'reading-copy-v8'
 PREVIOUS_METHOD = 'reading-copy-v4'
 SELECTION_WAIT = 'reading_alternate_copy_selection'
 SCAN_WAIT = 'reading_scan_choice'
@@ -690,7 +690,7 @@ class ReadingContinuous:
                                 if v.get('canonical_album_ref') or v.get('edition_record_id')), {})
                             albums.add(basis.get('canonical_album_ref') or page_id(basis.get('url') or row['url'], 'album'))
                     cover = result.get('evidence', {}).get('cover_confirmation', {})
-                    if None in albums or len(albums) > 1 or cover.get('result') == 'review' or (albums and (cover.get('result') != 'pass'
+                    if None in albums or len(albums) > 1 or cover.get('result') == 'review' or (albums and (cover.get('result') not in ('pass', 'exempt')
                             or cover.get('album_id') not in albums | {row.get('edition_ref') for row in result.get('concordant_candidates', [])}
                             or cover.get('asset_sha256') != task.entity)
                             and cover.get('basis') not in ('web', 'creator') and result.get('identification_method') != PRINTED_ISBN_METHOD):
