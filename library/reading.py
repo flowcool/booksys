@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+from time import monotonic
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
@@ -45,6 +46,7 @@ UNCONFIRMED_SERIES = 'Reading series is unconfirmed'
 UNCONFIRMED_NUMBER = 'Reading issue number is missing or ambiguous'
 HASH = re.compile('[0-9a-f]{64}')
 MAX_PILOT = 50
+INTAKE_PREFIX = '.booksys/intake/'
 
 
 class ReadingFamilyUnconfirmed(LibraryError):
@@ -126,8 +128,12 @@ def reservation_status(record: Record) -> Literal['already_published', 'uncertai
     return 'uncertain' if record['pending'] and not record['previous'] else 'already_published'
 
 
-def target_path(relative: str) -> Path:
+def target_path(relative: str, *, intake: bool = False) -> Path:
     path = Path(relative)
+    if (intake and path.parts[:2] == ('.booksys', 'intake') and len(path.parts) == 4
+            and HASH.fullmatch(path.parts[2]) and path.suffix == '.cbz'
+            and str(path) == relative and not path.name.startswith('.')):
+        return path
     if (path.is_absolute() or len(path.parts) != 3 or '..' in path.parts
             or path.parts[0] not in (*FAMILIES.values(), HENTAI_ROOT) or path.suffix != '.cbz'
             or str(path) != relative or any(part.startswith('.') for part in path.parts)):
@@ -499,6 +505,7 @@ class ReadingPublisher:
         self.paused = paused
         self.private = root / '.booksys'
         self.former_journal = self.private / 'reading.yaml'
+        self.intake_poll_at = 0.0
 
     @cached_property
     def database(self) -> Database:
@@ -612,7 +619,7 @@ class ReadingPublisher:
                                hold='reading_integral_conflict')
 
     def publish(self, book: Candidate, expected_target: str | None, *,
-                eligible: Callable[[], bool] | None = None) -> PublicationStatus:
+                eligible: Callable[[], bool] | None = None, intake: str | None = None) -> PublicationStatus:
         with lock(self.state / 'reading-copy.lock', blocking=False):
             self.publication_guard()
             # An operator exclusion takes the same lock, so this answer holds until the receipt.
@@ -623,11 +630,13 @@ class ReadingPublisher:
             if prior is not None:
                 return reservation_status(prior)
             relative = self.choose_target(book, records, locations, legacy_keys)
+            if intake is not None:
+                relative = INTAKE_PREFIX + book.asset + '/' + intake
             if expected_target is None and book.exact:
                 expected_target = book.naming().target()
             if expected_target is not None and relative != expected_target:
                 raise WorkHeld('Reading target differs from the approved path', reason='conflict_wait')
-            relative_path = target_path(relative)
+            relative_path = target_path(relative, intake=intake is not None)
             self.check_integral(book, relative_path, records, locations)
             target = self.root / relative_path
             try:
@@ -646,6 +655,8 @@ class ReadingPublisher:
                 pending: Record = {**final, 'pending': True}
                 legacy_key = book.legacy_issue_key if book.legacy_issue_key != book.issue_key else ''
                 self.guard()
+                if intake is not None:
+                    self.directory(self.private)
                 self.directory(target.parent.parent, create=True)
                 self.directory(target.parent, create=True)
                 if target.exists() or target.is_symlink():
@@ -672,6 +683,8 @@ class ReadingPublisher:
                     if fingerprint(target)[:4] != installed_identity[:4]:
                         raise LibraryError('Installed reading CBZ changed')
                     check_effect()
+                    if intake is not None:
+                        return 'uncertain'  # The BDneX receipt is the only completion proof.
                     reading_journal.replace(self.database, book.issue_key, pending, final)
             finally:
                 self.clear_temporary(book)
@@ -761,12 +774,44 @@ class ReadingPublisher:
                 logging.getLogger(__name__).warning('Reading replacement %s recovery held: %s', issue, exc)
         return self.journal() if changed else journal
 
+    def reconcile_intake(self, journal: Journal) -> None:
+        for issue, row in journal.records.items():
+            if not row['target'].startswith(INTAKE_PREFIX + row['asset'] + '/') or row['previous']:
+                continue
+            receipt = self.private / 'intake' / (row['asset'] + '.json')
+            try:
+                self.directory(self.private)
+                self.directory(receipt.parent)
+                self.check_file(receipt)
+                value = json.loads(receipt.read_bytes()) if receipt.stat().st_size <= 4096 else {}
+                if (set(value) != {'asset', 'file_id', 'path', 'sha256'} or value['asset'] != row['asset']
+                        or value['sha256'] != row['sha256'] or type(value['file_id']) is not int or value['file_id'] <= 0):
+                    continue
+                path = target_path(value['path'])
+                if path.parts[0] != 'bd' or present(self.root / row['target']):
+                    continue
+                current = journal.locations.get(issue, ('', ''))[0]
+                if not row['pending'] and current == str(path):
+                    continue
+                self.directory(self.root / path.parent.parent)
+                self.directory(self.root / path.parent)
+                self.verified_file(self.root / path, row['sha256'])
+                reading_journal.replace(self.database, issue, row, {**row, 'pending': False}, location=str(path))
+            except (LibraryError, OSError, ValueError, TypeError, KeyError):
+                continue  # Keep the reservation and source on absent or invalid proof.
+
     def recover_replacements(self, records: dict[str, Record]) -> dict[str, Record]:
-        if not any(row['pending'] and row['previous'] for row in records.values()):
+        poll = monotonic() >= self.intake_poll_at and any(row['target'].startswith(INTAKE_PREFIX) for row in records.values())
+        if not poll and not any(row['pending'] and row['previous'] for row in records.values()):
             return records
         try:
             with lock(self.state / 'reading-copy.lock', blocking=False):
-                return self.recover_pending(self.journal()).records
+                journal = self.recover_pending(self.journal())
+                if poll:
+                    self.publication_guard()
+                    self.reconcile_intake(journal)
+                    self.intake_poll_at = monotonic() + 60
+                return self.journal().records
         except LibraryLockBusy:
             return records
 

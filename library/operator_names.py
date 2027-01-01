@@ -357,7 +357,7 @@ def _owned_family(book: Candidate, publications: Publications,
     owners = []
     for key, record in records.items():
         current, alias = publications.locations.get(key, (record['target'], ''))
-        if path_key(str(target_path(current).parent)) == path_key(str(target.parent)):
+        if path_key(str(target_path(current, intake=True).parent)) == path_key(str(target.parent)):
             owners.append(alias or key)
     if not owners:
         return book.family

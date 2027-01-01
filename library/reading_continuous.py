@@ -26,7 +26,7 @@ from library.reading_journal import Journal
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             Candidate, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
+                             INTAKE_PREFIX, Candidate, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate, target_path)
@@ -517,7 +517,7 @@ class ReadingContinuous:
     def readback(self, task: Task) -> StepResult:
         records = self.publisher.records()
         prior = reservation(records, task.entity)
-        if prior is None:
+        if prior is None or prior['pending'] and prior['target'].startswith(INTAKE_PREFIX):
             return StepResult('absent')
         return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
 
@@ -625,6 +625,8 @@ class ReadingContinuous:
             records, locations, legacy_keys = self.publisher.journal()
             prior = reservation(records, task.entity)
             if prior is not None:
+                if prior['pending'] and prior['target'].startswith(INTAKE_PREFIX):
+                    raise WorkHeld('BDneX intake awaits a valid receipt', reason='conflict_wait')
                 return StepResult('done', diagnostic={'detail': PUBLICATION_DETAILS[reservation_status(prior)]})
             row = self.reading_scope(task.entity, task.input_revision)
             if row is None:
@@ -652,7 +654,36 @@ class ReadingContinuous:
                 return not duplicate(self.store.get('assets', task.entity, media=False, cold=False) or {})
 
             if action == 'publish':
-                status = self.publisher.publish(selected, None, eligible=eligible)
+                intake = None
+                if (os.getenv('BOOKSYS_BDNEX_INTAKE') == '1' and selected.family == 'BD'
+                        and not selected.naming().is_adult and selected.naming().kind == 'numbered'
+                        and not selected.naming().chapter and not selected.exact):
+                    from library.bdnex import inputs_for
+                    from library.french_metadata import page_id
+                    from library.reading_names import component
+                    from library.work_enrichment import PRINTED_ISBN_METHOD, accepted_bedetheque_albums
+
+                    result = asset.get('work_result', {})
+                    albums = {page_id(url, 'album') for url in accepted_bedetheque_albums(result)}
+                    for row in result.get('provenance', []):
+                        if row.get('source') == 'bedetheque':
+                            basis: dict[str, str] = next((v for v in (row.get('field_provenance') or {}).values()
+                                if v.get('canonical_album_ref') or v.get('edition_record_id')), {})
+                            albums.add(basis.get('canonical_album_ref') or page_id(basis.get('url') or row['url'], 'album'))
+                    cover = result.get('evidence', {}).get('cover_confirmation', {})
+                    if None in albums or len(albums) > 1 or cover.get('result') == 'review' or (albums and (cover.get('result') != 'pass'
+                            or cover.get('album_id') not in albums | {row.get('edition_ref') for row in result.get('concordant_candidates', [])}
+                            or cover.get('asset_sha256') != task.entity)
+                            and cover.get('basis') not in ('web', 'creator') and result.get('identification_method') != PRINTED_ISBN_METHOD):
+                        raise WorkHeld('BDneX intake requires qualified cover evidence', reason='conflict_wait')
+                    origins = self.store.get_many('origins', asset.get('origins', []), media=False)
+                    names = inputs_for({'assets': {task.entity: asset}, 'origins': origins}, task.entity)
+                    stem = component(Path(names[0]['path']).stem if names else selected.naming().target().split('/')[-1][:-4], max_bytes=180)
+                    intake = f'bd-{next(iter(albums), None) or 0}--{stem}.cbz'
+                status = (self.publisher.publish(selected, None, eligible=eligible, intake=intake) if intake is not None
+                          else self.publisher.publish(selected, None, eligible=eligible))
+                if intake is not None and status == 'uncertain':
+                    raise WorkHeld('BDneX intake awaits a valid receipt', reason='conflict_wait')
                 if (status in ('already_published', 'uncertain') and selected.scan_comparable
                         and reservation(self.publisher.records(), task.entity) is None):
                     raise WorkHeld('Reading issue is reserved for a different asset', reason='conflict_wait')

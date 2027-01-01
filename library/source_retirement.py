@@ -415,7 +415,9 @@ class SourceRetirement:
                     if exc.hold not in ('reading_not_published', 'reading_missing'):
                         raise
                     if exc.hold == 'reading_missing':
-                        plan.reading = pending.get('reading') or {'asset': key}
+                        if not pending.get('reading'):
+                            raise
+                        plan.reading = pending['reading']
             else:
                 self._unpublished(key, plan.reason)
             private_tree(self.root)

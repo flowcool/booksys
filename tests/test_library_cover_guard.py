@@ -231,6 +231,37 @@ class CoverGuardTests(unittest.TestCase):
         self.assertNotIn('classification', result)
         self.assertEqual(result['reason_code'], 'cover_archive_unavailable')
 
+    def test_intake_title_only_identity_requires_matching_cover(self):
+        from types import SimpleNamespace
+        from library.reader_worker import inspect_archive
+        from library.work_enrichment import save_work_result
+        from library.work_identity import evaluate_work
+        from test_candidate_concordance import evidence
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(decode, 'WORK_ROOT', directory):
+            source = Path(directory) / 'book.cbz'
+            with zipfile.ZipFile(source, 'w') as archive:
+                archive.writestr('1.png', encoded(texture()))
+            state, row, _ = self.fixture(series='Sky Patrol', title='Informative Album')
+            row['family'] = 'BD'
+            labels = evidence('Sky Patrol T2 - Informative Album')
+            result = evaluate_work(labels, [row])
+            result['evidence'] = labels
+            asset = state['assets']['a'*64]
+            asset.update(sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                         page_manifest=inspect_archive(source, '.cbz')['page_manifest'])
+            result['evidence']['asset'] = asset['sha256']
+            providers = SimpleNamespace(get_binary=lambda url: {'status': 'ok', 'body': encoded(texture(999))})
+            with patch.dict(os.environ, {'BOOKSYS_BDNEX_INTAKE': '0'}):
+                default = copy.deepcopy(result)
+                save_work_result(copy.deepcopy(asset), default, providers, lambda: source)
+                self.assertEqual(default['status'], 'identified', default)
+            with patch.dict(os.environ, {'BOOKSYS_BDNEX_INTAKE': '1'}):
+                save_work_result(asset, result, providers, lambda: source)
+            self.assertEqual(result['status'], 'review')
+            self.assertEqual(result['evidence']['cover_confirmation']['result'], 'review')
+            self.assertNotIn('classification', result)
+
     def test_real_archive_to_receipt_to_classification_and_exact_reuse(self):
         from types import SimpleNamespace
         from library.reader_worker import inspect_archive
