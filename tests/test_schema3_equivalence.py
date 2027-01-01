@@ -109,6 +109,8 @@ def sample(root, namespace, incompatible_schema):
     assert [row[0] for row in queue] == [a, b]
     assert queue[0][2].endswith(':backfill') and queue[0][3] == 'ready'
     assert queue[1][3] == 'blocked'
+    # Compare queue semantics across reading method upgrades while retaining the policy suffix.
+    assert all(row[2].startswith(reading.method) for row in queue)
     result = {
         'state': snapshot, 'digest': store.semantic_digest(), 'token': state.conflict,
         'operations': operations.records(),
@@ -122,7 +124,7 @@ def sample(root, namespace, incompatible_schema):
         'evidence_version': evidence_version(assets[a]),
         'obligations': [[entry.stage, entry.key, entry.input_revision, entry.method]
                         for entry in BusinessStages.obligations(discovery, a, now=stamp)],
-        'queue': [list(row) for row in queue],
+        'queue': [[row[0], row[1], row[2].partition(':')[2], *row[3:]] for row in queue],
     }
     asset = catalog.result_set('identify', {'assets': [a]}, media=False)
     asset['assets'][a]['work_result'] = {'status': 'review'}
