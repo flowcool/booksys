@@ -49,6 +49,48 @@ def approved(asset: dict[str, Any]) -> bool:
     return bool((asset.get('work_result') or {}).get('reason_code') == REASON)
 
 
+SOURCE_CHAPTER = 'explicit-source-chapter-v1'
+
+
+def numbered_label(filename: str) -> tuple[str, str] | None:
+    label = Path(filename).stem.replace('_', ' ')
+    label = re.sub(r'^\s*\[[^]]+\]\s*|^[^@]*?™[️⃝]?\s*', '', label)
+    label = unicodedata.normalize('NFKC', re.sub(r'\s+@\w+\s*$', '', label))
+    match = re.fullmatch(r'(.+?)\s+(?:chapitre|chapter|ch)\.?\s*([0-9]{1,4})', label.strip(), re.I)
+    if not match or not int(match[2]) or re.search(r'\b(?:chapitre|chapter|ch|tome|vol)\b', match[1], re.I):
+        return None
+    return ' '.join(match[1].split()), str(int(match[2]))
+
+
+def source_chapter(state: dict[str, Any], key: str) -> dict[str, Any] | None:
+    from library.private_units import CHAPTER_ACCEPTED
+
+    asset = state['assets'][key]
+    if (not name_required(state, key) or asset.get('overrides') or asset.get('contested')
+            or (asset.get('work_result') or {}).get('field_conflicts')):
+        return None
+    origins = content_screen.linked_origins(state, key)
+    if len(origins) != 1 or not in_scope(origins):
+        return None
+    origin = next(iter(origins.values()))
+    receipt = origin.get('telegram') or {}
+    filename = receipt.get('original_name') or ''
+    if (origin.get('availability') != 'validated' or origin.get('sha256') != key or receipt.get('sha256') != key
+            or origin.get('parent_origin') or not isinstance(filename, str)
+            or not filename or not origin['path'].endswith('/' + str(receipt.get('message')) + '_' + filename)):
+        return None
+    if not any(origin['path'].startswith('telegram-archive/' + scope + '/')
+               for scope in os.environ['BOOKSYS_OPERATOR_NAME_SOURCES'].split(',') if scope in ADULT_SCOPES):
+        return None
+    label = numbered_label(filename)
+    if not label:
+        return None
+    series, number = label
+    return {**(asset.get('work_result') or {}), 'status': 'series_identified', 'reason_code': CHAPTER_ACCEPTED,
+            'work': {'family': FAMILY, 'series': series, 'number': number},
+            'series_proof': {'method': SOURCE_CHAPTER, 'number': number, 'series': series}}
+
+
 def name_required(state: dict[str, Any], key: str) -> bool:
     sources = os.getenv('BOOKSYS_OPERATOR_NAME_SOURCES', '')
     asset = state['assets'].get(key) or {}

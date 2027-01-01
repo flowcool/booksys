@@ -93,7 +93,8 @@ class BusinessStages:
                 continue
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
                 references = read_references(self.catalog.directory)
-            if operator_names.approved(asset):
+            if operator_names.approved(asset) or (operator_names.source_chapter(state, key)
+                                                    and not content_screen.blocked(state, key)):
                 WorkItems(backend._database).release('metadata', key, now=now, reason='operator_name_required')
             for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
@@ -153,6 +154,8 @@ class BusinessStages:
         if rule:
             revision = content_screen.METHOD + ':' + digest([rule, series_blocks.current().source])
             return [Obligation('metadata', key, revision, METHODS['metadata'], due_at=now)]
+        if chapter := operator_names.source_chapter(state, key):
+            return [Obligation('metadata', key, 'source-chapter:' + digest(chapter), METHODS['metadata'], due_at=now)]
         if operator_names.name_required(state, key):
             from library.work_stages import work_stages
 
@@ -208,7 +211,8 @@ class BusinessStages:
                                                         'metadata-step-v16-identification-fallbacks', METHODS['metadata'])
             metadata_due = bool((method_changed or prior.get('outcome') in ('retry', 'defer'))
                                 and series_family_album(asset, without_telegram_family(recorded)))
-        if manual or operator_names.approved(asset):
+        if (manual or operator_names.approved(asset)
+                or (recorded.get('series_proof') or {}).get('method') == operator_names.SOURCE_CHAPTER):
             metadata_due = False
         from library.readers import current_barcode
 
@@ -271,7 +275,7 @@ class BusinessStages:
                 return StepResult('done', prepared=self.catalog.prepare(state),
                                   successors=self.obligations(state, task.entity, now=now))
             from library.metadata import prepare_enrichment, search
-            if task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':'):
+            if task.input_revision.startswith((TELEGRAM_FAMILY_METHOD + ':', 'source-chapter:')):
                 state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,
                                            family_only=True)
                 successors = ([] if content_screen.excluded(state['assets'][task.entity])

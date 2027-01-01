@@ -26,7 +26,7 @@ from library.reading_journal import Journal
 from library.reading import (COMIC_FAMILIES, COMIC_STATUSES, IDENTITY_CONFLICTS, PUBLICATION_DETAILS,
                              UNCONFIRMED_FAMILY_OR_QUALIFIERS, UNCONFIRMED_NUMBER, UNCONFIRMED_SERIES,
                              UNRESOLVED_ALTERNATE_COPY,
-                             INTAKE_PREFIX, Candidate, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
+                             INTAKE_PREFIX, Candidate, PrivateReadingCopy, PublicationWithdrawn, Record, ReadingFamilyUnconfirmed,
                              ReadingPeriodicalConflict, ReadingPublisher, ReadingSelectionPending,
                              configured, named_reservation, reservation, reservation_status,
                              select_candidate, target_path)
@@ -38,7 +38,7 @@ from library.work_actor import WorkActor
 from library.work_items import Item, WorkHeld, WorkItems, WorkWait
 
 # Bump when reading eligibility changes so unfinished work can run again.
-METHOD = 'reading-copy-v5'
+METHOD = 'reading-copy-v6'
 PREVIOUS_METHOD = 'reading-copy-v4'
 SELECTION_WAIT = 'reading_alternate_copy_selection'
 SCAN_WAIT = 'reading_scan_choice'
@@ -420,7 +420,8 @@ class ReadingContinuous:
                     AND (w.wait_reason=%(selection_wait)s OR w.last_error LIKE %(selection_error)s)
                     THEN %(selection_wait)s
                     WHEN m.item IS NOT NULL THEN %(metadata_wait)s
-                    WHEN family.missing THEN %(family_wait)s ELSE '' END AS reason) hold
+                    WHEN family.missing AND w.method=(%(method)s || policy.suffix) AND w.wait_reason=%(family_wait)s
+                    THEN %(family_wait)s ELSE '' END AS reason) hold
                 CROSS JOIN LATERAL (SELECT CASE WHEN %(backfill)s AND scope.historical AND w.state='done'
                     THEN (SELECT e.detail LIKE %(cutoff_detail)s
                                  OR (w.method LIKE ANY(%(legacy_methods)s) AND e.detail LIKE %(legacy_detail)s)
@@ -448,7 +449,7 @@ class ReadingContinuous:
                       'legacy_detail': '%Admission is outside continuous reading scope'}).fetchall()
             for asset, in_page, operation, method, replay, reason, state, wait_reason, revision, prior_method, state_at in rows:
                 reserved = asset in reserved_assets
-                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and not reason:
+                if operation and state == 'blocked' and wait_reason == 'conflict_wait' and prior_method == method and not reason:
                     rechecks.append((asset, operation, method, revision, prior_method, state_at))
                     continue
                 # Upgrade queued work with an existing receipt so it can settle from the journal.
@@ -586,7 +587,7 @@ class ReadingContinuous:
                                 other['size'], prior['asset'], key))
         if matches:
             best, _, _, key = max(matches)
-            return ('replace' if resolution * 5 >= best * 6 else 'retain'), key
+            return ('replace' if not book.keep_published and resolution * 5 >= best * 6 else 'retain'), key
 
         private = peers - {prior['asset'] for prior in published.values()}
         with self.store._database.connection() as db:
@@ -708,6 +709,8 @@ class ReadingContinuous:
                               diagnostic={'detail': PUBLICATION_DETAILS[status]})
         except ScreenedPublication as exc:
             return self.record_series_block(task.entity, str(exc))
+        except PrivateReadingCopy as exc:
+            return StepResult('done', diagnostic={'detail': str(exc)})
         except PublicationWithdrawn as exc:
             return StepResult('done', diagnostic={'detail': str(exc)})
         except ReadingPeriodicalConflict as exc:

@@ -60,6 +60,13 @@ class PublicationWithdrawn(LibraryError):
     """The selected copy lost its right to publish after the selection."""
 
 
+class PrivateReadingCopy(WorkHeld):
+    """Keep the incoming admission private when the journal owns the destination."""
+
+    def __init__(self, message: str):
+        super().__init__(message, reason='conflict_wait', hold='reading_private_copy')
+
+
 class ReadingSelectionPending(LibraryError):
     """Choose a reading copy before publishing an alternate."""
 
@@ -161,6 +168,10 @@ class Candidate:
     exact: bool = False  # The operator approved this path: never publish at another one.
     exposure: Callable[[], AbstractContextManager[None]] = field(default=nullcontext, compare=False, repr=False)
 
+    compare_integral: bool = False
+    catalogue_issue: bool = False
+    keep_published: bool = False
+
     def naming(self) -> ReadingName:
         if self.name is not None:
             return self.name
@@ -175,7 +186,7 @@ class Candidate:
     @property
     def scan_comparable(self) -> bool:
         name = self.naming()
-        return (self.family != 'Periodical' and not self.integral
+        return self.compare_integral or (self.family != 'Periodical' and not self.integral
                 and name.kind not in ('periodical', 'integral') and not name.chapter)
 
     @property
@@ -251,6 +262,42 @@ def candidate(catalog: Catalog, library: Path, asset_id: str, *, operation: str 
     return selected
 
 
+def confirmed_family(store: Any, asset: dict[str, Any], records: dict[str, Record],
+                     locations: dict[str, tuple[str, str]] | None = None) -> str:
+    from library.telegram_family import CONFLICTS, UNKNOWN_FAMILY
+
+    result = asset.get('work_result') or {}
+    fields = result.get('work') or {}
+
+    series = fields.get('series')
+    if (asset.get('contested') or 'family' in (asset.get('overrides') or {})
+            or fields.get('family') not in UNKNOWN_FAMILY or not series
+            or CONFLICTS.intersection(result.get('field_conflicts') or {})
+            or (result.get('evidence') or {}).get('identity_conflicts')):
+        return ''
+    rows = (result.get('concordant_candidates') or []) + (result.get('series_proof') or {}).get('records', [])
+    origins = store.get_many('origins', asset.get('origins') or [], media=False) if asset.get('origins') else {}
+    if content_screen.has_adult_evidence(asset, origins, content_screen.catalogue_records(asset, rows),
+                                         content_screen.assertion_fields(asset)):
+        return 'BD_X18'
+    families = {row['family'] for row in rows if row.get('series') == series and row.get('family') in COMIC_FAMILIES}
+    publishers = {row['publisher'] for row in [fields, *rows] if row.get('publisher') and row.get('series') == series}
+    if not families and len(publishers) == 1 and 'publisher' not in (result.get('field_conflicts') or {}):
+        prefixes = tuple(series_key(family, series) + ':' for family in COMIC_FAMILIES)
+        peers = {row['asset']: (locations or {}).get(key, (row['target'], ''))[0]
+                 for key, row in records.items() if key.startswith(prefixes) and not row['pending']}
+        for key, peer in store.get_many('assets', list(peers), media=False).items() if peers else ():
+            work = (peer.get('work_result') or {}).get('work') or {}
+            if work.get('series') == series and work.get('publisher') in publishers:
+                root = peers[key].partition('/')[0]
+                family = work.get('family')
+                families.add('BD_X18' if root in (ADULT_ROOT, HENTAI_ROOT)
+                             else family if FAMILY_ROOTS.get(family or '') == root else None)
+    if 'BD_X18' in families:
+        return 'BD_X18'
+    return next(iter(families)) if len(families) == 1 and families <= set(COMIC_FAMILIES) else ''
+
+
 def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: dict[str, Record], *,
                      operation: str = '', require_selection: bool = False,
                      allow_integrals: bool = False, allow_catalogue_one_shots: bool = False,
@@ -267,8 +314,16 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise WorkRefused('Asset is not eligible for reading publication')
     if content_screen.publication_blocked(state, asset_id):
         raise content_screen.ScreenedPublication()
+    result = asset.get('work_result') or {}
+    fields = result.get('work') or {}
+    family = ''
+    if result.get('status') in COMIC_STATUSES and fields.get('family') in (None, '', 'Unknown family'):
+        if family := confirmed_family(store, asset, records, locations):
+            asset = {**asset, 'work_result': {**result, 'work': {**fields, 'family': family}}}
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
+    if family:
+        book = replace(book, keep_published=True)
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
     if prior is not None and not (allow_scan_review and book.scan_comparable):
         return prior
@@ -379,7 +434,7 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     from library.private_units import CHAPTER_ACCEPTED, CHAPTER_METHOD
     if work.get('reason_code') == CHAPTER_ACCEPTED:
         if (status != 'series_identified' or not adult or family != 'BD_X18'
-                or series_proof.get('method') != CHAPTER_METHOD
+                or series_proof.get('method') not in (CHAPTER_METHOD, operator_names.SOURCE_CHAPTER)
                 or series_proof.get('series') != series or series_proof.get('number') != raw_number
                 or not isinstance(raw_number, str) or not re.fullmatch(r'[0-9]{1,4}', raw_number)
                 or integral or set(proof) - {'reference'}):
@@ -401,6 +456,12 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
     albums = tuple(accepted_bedetheque_albums(work)) if status == 'identified' and not integral else ()
     catalogue_title = (title or series) if 'title' not in conflicts else ''
     catalogue_one_shot = allow_catalogue_one_shots and unnumbered and bool(albums and catalogue_title.strip())
+    if (allow_catalogue_one_shots and status == 'identified' and unnumbered and not series and title
+            and set(conflicts) <= {'date'}):
+        rows = work.get('concordant_candidates') or []
+        catalogue_one_shot |= len({row.get('source') for row in rows if row.get('source')}) >= 2 and all(
+            row.get('unnumbered') is True and not row.get('number') and not row.get('series')
+            and normalized(row.get('title'), 'title') == normalized(title, 'title') for row in rows)
     editions = {match.groups() if (match := re.search(r'-(?:HS([0-9]*)|Tome-([0-9]+)TT)(?=-)',
                                                        urlsplit(url).path, re.I)) else None for url in albums}
     if len(editions) == 1 and None not in editions and set(proof) <= {'reference', 'standalone'}:
@@ -437,15 +498,25 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
         if catalogue_one_shot:
             title = catalogue_title
         return Candidate(asset_id, '', Path(), family, series, '', title,
-                         name=ReadingName(family, title=title, kind='one-shot', adult=adult))
+                         name=ReadingName(family, title=title, kind='one-shot', adult=adult),
+                         keep_published=not albums and not proof and not standalone)
     if not normalized(series, 'series'):
         raise WorkHeld(UNCONFIRMED_SERIES, reason='identity_unknown')
     if status != 'identified':
         title = ''
     issue = ''
+    compare_integral = False
     if integral:
+        rows = [row for row in work.get('concordant_candidates') or [] if row.get('source') == 'bedetheque']
+        integral_urls = set(accepted_bedetheque_albums(work))
+        compare_integral = ((asset.get('reader_selection') or {}).get('review') == 'pages_differ'
+                            and not raw_number and bool(rows) and all(
+                                row.get('integral') is True and row.get('series') == series and not row.get('number')
+                                and row.get('url') in integral_urls
+                                and re.search(r'-INT[0-9]{0,3}-', urlsplit(row['url']).path, re.I)
+                                for row in rows))
         if (integral is not True or not allow_integrals or status != 'identified'
-                or (asset.get('reader_selection') or {}).get('review')
+                or ((asset.get('reader_selection') or {}).get('review') and not compare_integral)
                 or set(proof) - {'reference', 'year'}):
             raise WorkHeld('Reading publication requires a confirmed integral', reason='identity_unknown')
         origins = catalog.backend().get_many('origins', asset['origins'], media=False)
@@ -468,7 +539,15 @@ def describe_asset(catalog: Catalog, asset_id: str, asset: dict[str, Any], *,
             name = ReadingName(family, series, title, year=proof.get('year'), **tokens)
     name = replace(name, adult=adult)
     name.target()
-    return Candidate(asset_id, '', Path(), family, series, issue, title, bool(integral), name)
+    accepted_rows = work.get('concordant_candidates') or []
+    catalogue_issue = bool(name.kind == 'numbered' and raw_number == fields.get('number')
+                           and status == 'identified' and not integral and accepted_rows and all(
+        row.get('series_reference') and row.get('series') == series and row.get('number') == raw_number
+        and row.get('source') == 'bedetheque' for row in accepted_rows)
+        and len({str(row['series_reference']) for row in accepted_rows}) == 1)
+    return Candidate(asset_id, '', Path(), family, series, issue, title, bool(integral), name,
+                     compare_integral=compare_integral, catalogue_issue=catalogue_issue,
+                     keep_published=compare_integral or catalogue_issue)
 
 
 def require_reading_mount(root: Path, expected_source: str) -> None:
@@ -569,6 +648,8 @@ class ReadingPublisher:
             if (any(key.startswith(legacy_series) and alias and not alias.startswith(legacy_series)
                     for key, (_, alias) in locations.items())
                     or any(legacy.startswith(legacy_series) and not key.startswith(legacy_series)
+                           and not (book.catalogue_issue and not records[key]['pending']
+                                    and Path(locations.get(key, (records[key]['target'], ''))[0]).parent.name == ONE_SHOTS)
                            for key, legacy in legacy_keys.items())):
                 raise WorkHeld('Reading series run needs a qualified start year', reason='identity_unknown', hold='conflict_wait')
         target = target_path(book.naming().target())
@@ -587,7 +668,7 @@ class ReadingPublisher:
         same = [(Path(path).parent, alias or key) for key, (path, alias) in effective.items()
                 if path_key(path.rpartition('/')[0]) == folder_key]
         if folder.name != ONE_SHOTS and any(not identity.startswith(allowed) for _, identity in same):
-            raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
+            raise PrivateReadingCopy('Reading series folder conflicts with a different series')
         exact_folders = {parent for parent, _ in same}
         if len(exact_folders) == 1:
             folder = next(iter(exact_folders))
@@ -599,7 +680,7 @@ class ReadingPublisher:
         reserved_paths.update(path for path, _ in effective.values())
         relative_key = path_key(relative)
         if any(path_key(reserved) == relative_key for reserved in reserved_paths):
-            raise WorkHeld('Reading target conflicts with a prior publication', reason='conflict_wait')
+            raise PrivateReadingCopy('Reading target conflicts with a prior publication')
         return relative
 
     def target(self, book: Candidate) -> str:
@@ -832,7 +913,7 @@ class ReadingPublisher:
                 raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
             target = self.root / target_path(journal.locations.get(issue, (old['target'], ''))[0])
             if target.parent.parent.name != Path(book.naming().target()).parts[0]:
-                raise WorkHeld('Replacement changes the reading family root', reason='conflict_wait')
+                raise PrivateReadingCopy('Replacement changes the reading family root')
             collision(target)
             self.directory(target.parent.parent)
             self.directory(target.parent)
