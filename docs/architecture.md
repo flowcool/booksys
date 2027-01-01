@@ -27,7 +27,6 @@ Compose defines the application, database, downloader and browser boundaries.
 | postgres | Operational state, policies and work_items | Local storage and private socket |
 | discovery | Discover obligations and refresh observations | Retained source policy and request budgets |
 | collection, intake, metadata, copies, routing | Process work_items | Stage ownership and recoverable file operations |
-| evidence | Read printed text | Separate reader container with bounded reads and one job at a time |
 | retirement | Reconcile completed packages | Retained terminal history before downloader removal |
 | shared solver | Bookys HTML | Independently operated FlareSolverr-compatible API |
 | pyload | Downloader queue and accounts | Sole writer of downloads |
@@ -51,10 +50,9 @@ Archives of complete PDF, CBZ or CBR files go through bundle intake. The copies
 stage publishes CBZ and keeps the original bytes in reception. If source
 retirement is on, the same worker deletes an adult source after its publication.
 
-Decision 17 sets the identification path to `intake` → `evidence` → `metadata`.
-Intake captures source information and decodes barcodes. If no barcode yields a
-valid ISBN, the evidence stage reads printed text. The central store keeps
-printed text, codes and page references by asset hash and method version.
+Intake captures source information and decodes barcodes. Metadata retries an
+incomplete local scan. The central store keeps prior printed text, codes and
+page references by asset hash and method version.
 Metadata reads that record to find candidates and applies the
 [work identification rules](specs/0003-work-identification-and-metadata.md#accepted-decisions).
 
@@ -64,7 +62,7 @@ an explicit list from `booksys/telegram` in the originals mount. The originals
 scan skips this managed directory. Each accepted channel and message creates one origin and one intake
 item in the same transaction. The external reader verifies the file against
 the submitted SHA-256. Messages with identical bytes share one asset. Business
-discovery creates the evidence and copies items. Metadata follows evidence.
+discovery creates metadata and copies items.
 Telegram captions remain discovery hints on their message origins.
 
 Decision 18 records a proven series and volume while album identification

@@ -30,6 +30,37 @@ class ReadingPublicationTests(unittest.TestCase):
         return Candidate(asset * 64, hashlib.sha256(data).hexdigest(), self.source,
                          family, series, issue, title)
 
+    def test_intake_waits_for_receipt_and_never_resends_after_move_gap(self) -> None:
+        import json
+        book = self.candidate()
+        name = 'bd-37573--Original tome 212.cbz'
+        self.assertEqual(self.publisher.publish(book, None, intake=name), 'uncertain')
+        record = self.publisher.records()[book.issue_key]
+        delivered = self.root / record['target']
+        self.assertEqual(delivered.read_bytes(), book.source.read_bytes())
+        final = self.root / 'bd/Approved/Approved v212.cbz'
+        final.parent.mkdir(parents=True)
+        final.parent.chmod(0o755)
+        final.parent.parent.chmod(0o755)
+        delivered.rename(final)
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertTrue(restarted.recover_replacements(restarted.records())[book.issue_key]['pending'])
+        self.assertEqual(restarted.publish(book, None, intake=name), 'uncertain')
+        self.assertFalse(delivered.exists())
+        self.assertTrue(book.source.exists())
+        self.assertEqual(list(self.root.rglob('*.cbz')), [final])
+        receipt = self.root / '.booksys/intake' / (book.asset + '.json')
+        value = {'asset': book.asset, 'file_id': 3,
+                 'path': str(final.relative_to(self.root)), 'sha256': book.sha256}
+        receipt.write_text(json.dumps({**value, 'sha256': '0' * 64}))
+        self.assertTrue(ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+                        .recover_replacements(restarted.records())[book.issue_key]['pending'])
+        receipt.write_text(json.dumps(value))
+        receipt.chmod(0o644)
+        restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
+        self.assertFalse(restarted.recover_replacements(restarted.records())[book.issue_key]['pending'])
+        self.assertEqual(restarted.journal().locations[book.issue_key][0], str(final.relative_to(self.root)))
+
     def test_a_publication_reads_the_table_once_and_changes_one_row(self) -> None:
         from unittest.mock import patch
         from library import reading_journal

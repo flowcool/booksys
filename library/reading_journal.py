@@ -81,13 +81,13 @@ def insert(db: DeadlineConnection, journal: Journal) -> None:
         f"INSERT INTO {TABLE}({','.join(COLUMNS)}) VALUES ({','.join(['%s'] * len(COLUMNS))})", rows)
 
 
-def replace(database: Database, issue: str, old: Record, new: Record) -> None:
+def replace(database: Database, issue: str, old: Record, new: Record, *, location: str | None = None) -> None:
     """Change the state of one exact row. The caller holds the publication lock."""
     with database.connection(write=True) as db:
         if db.execute(f"""
-                UPDATE {TABLE} SET asset=%s, sha256=%s, previous=%s, pending=%s
+                UPDATE {TABLE} SET asset=%s, sha256=%s, previous=%s, pending=%s, location=coalesce(%s,location)
                 WHERE (issue,asset,sha256,target,previous,pending)=(%s,%s,%s,%s,%s,%s)
-                """, (new['asset'], new['sha256'], new['previous'], new['pending'],
+                """, (new['asset'], new['sha256'], new['previous'], new['pending'], location,
                       issue, old['asset'], old['sha256'], old['target'],
                       old['previous'], old['pending'])).rowcount != 1:
             raise LibraryError('Reading publication changed during its update')

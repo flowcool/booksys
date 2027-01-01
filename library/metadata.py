@@ -479,14 +479,14 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
     origins = content_screen.linked_origins(state, asset_id)
     previous = asset.get('work_result', {})
     from library.asset_evidence import bind_evidence
-    from library.evidence_stage import accepted_identity, current_barcode
-    from library.file_evidence import label_hint_queries, printed_evidence
+    from library.readers import current_barcode
+    from library.file_evidence import stored_label_queries, printed_evidence
     from library.origins import resolve_verified_origin
     from library.readers import READER_POLICY
     from library.printed_model import single_printed_isbn
     from library.work_enrichment import enrich_work
 
-    accepted = accepted_identity(asset)
+    accepted = previous.get('status') in ('identified', 'series_identified')
     barcode = current_barcode(asset, asset_id)
     if barcode.get('codes') and not asset.get('printed'):
         asset['printed'] = printed_evidence(asset_id, barcode, [])
@@ -538,24 +538,9 @@ def _enrich_asset(store: Catalog, state: dict[str, Any], asset_id: str, provider
     result = asset['work_result']
     if (not accepted and result['status'] in ('review', 'no_match')
             and result.get('collection') != 'webtoon'
-            and result.get('reason_code') != 'series_proof_conflict'
-            and isinstance(directory := getattr(store, 'directory', None), Path)):
-        def verify_inputs() -> None:
-            if isinstance(state, WorkingState) and state.conflict is not None:
-                store.verify_result(state.conflict)
-
+            and result.get('reason_code') != 'series_proof_conflict'):
         labels = bind_evidence(state, asset_id)['labels']
-        previous_hint = asset.get('label_hint')
-        queries = label_hint_queries(asset, labels, directory, before_request=verify_inputs)
-        hint = asset.get('label_hint')
-        if hint and hint is not previous_hint and hint.get('provider') == 'gemini':
-            call = hint['calls'][-1]
-            if 'retry_at' in call:
-                providers.events.append({'dependency': 'gemini', 'status': 'unavailable', 'http_status': 429,
-                                         'reason': 'Request budget exhausted', 'retry_at': call['retry_at']})
-            elif call.get('truncated'):
-                providers.events.append({'dependency': 'gemini', 'status': 'unavailable',
-                                         'reason': 'Gemini output truncated'})
+        queries = stored_label_queries(asset, labels)
         if queries:
             enrich_work(state, asset_id, providers, cover_source=source, fallback_queries=queries)
             content_screen.check_catalogue(asset, origins, ())

@@ -151,10 +151,6 @@ class WorkActor:
         stamp = self._now(now)
         if self.claim is not None:
             item = self.claim(stamp)
-        elif self.queue == 'evidence':
-            from library.evidence_stage import claim
-
-            item = claim(self.store, self.work, self.worker, stamp)
         else:
             item = self.work.claim(self.queue, self.worker, now=stamp)
         if item is None:

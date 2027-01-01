@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import math
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -139,6 +140,13 @@ def web_comparison(web: str, row: dict[str, Any]) -> dict[str, Any]:
                      'normalized_index_slug' if candidate_url else 'missing_album_slug'}
 
 
+def intake_cover_required(result: dict[str, Any]) -> bool:
+    work = result.get('work', {})
+    return bool(os.getenv('BOOKSYS_BDNEX_INTAKE') == '1' and work.get('family') == 'BD'
+                and work.get('number') and not work.get('adult') and not work.get('integral')
+                and result.get('candidate_concordance', {}).get('mode') != 'web')
+
+
 def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
              source: CoverSource | None = None) -> None:
     """Finalize every automatic Bedetheque proposal before classification.
@@ -170,6 +178,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
         return
     concordance = result.get('candidate_concordance', {})
     r3 = uses_candidate_concordance(result)
+    intake_cover = intake_cover_required(result)
     author_title = result.get('identification_method') == AUTHOR_TITLE_METHOD
     lookup = family_lookup_for(providers)
     prefix_proof = None
@@ -195,7 +204,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
             receipt['score'] = score
             review('strong_cover_disagreement')
             return
-        if r3 and not concordance['needs_cover']:
+        if r3 and not concordance['needs_cover'] and not intake_cover:
             receipt.update(result='exempt', reason='candidate_concordance', basis=concordance['mode'])
             return
     indexed = all(row.get('provenance', {}).get('method') == 'bdnex-sitemap-1'
@@ -250,7 +259,7 @@ def finalize(asset: dict[str, Any], result: dict[str, Any], providers: Any,
     if any(status != 'parsed' for status in page_statuses):
         review('page_' + page_statuses[-1])
         return
-    require_cover = r3 or author_title or result.get('bdnex_decision', {}).get('reason') == 'dated_unique'
+    require_cover = intake_cover or r3 or author_title or result.get('bdnex_decision', {}).get('reason') == 'dated_unique'
     if web and not r3:
         if any(item['result'] == 'unresolved' for item in comparisons):
             review('web_unresolved')

@@ -149,11 +149,9 @@ The running implementation is not evidence that this accepted change is delivere
     source (pyLoad link title or Telegram caption). Derive the clean label on
     read, so a parser change applies at once.
     Limit page reads to the first two and last three pages. Decode EAN-13
-    barcodes at intake. Use the selected provider to read printed text when the asset
-    has no accepted album or series identity and no barcode yields a valid
-    ISBN. Read new arrivals synchronously. Use the Batch API for Mistral
-    backfill. Read Gemini backfill one page at a time. Keep failed or expired
-    batch items due. Keep completed readings when the provider changes.
+    barcodes at intake. Retry incomplete barcode scans in metadata. The
+    1 January 2027 decision removes paid page and label reading. Keep the
+    evidence and usage previously recorded.
     Store the printed text, codes and their page references in the
     central store. Key the evidence by asset hash and method version.
     A printed series or title line from the first two pages may supply a search
@@ -229,10 +227,9 @@ The running implementation is not evidence that this accepted change is delivere
     family or adult conflict. Retain the receipt identifiers and channels as
     family provenance. Recheck held files through normal discovery. Apply the
     same rule to later arrivals and origin changes.
-21. Label hint (Florent, 2026-12-05). If discovery leaves an asset unresolved,
-    ask the selected provider for one hint from up to three labels. Store the
-    hint, provider, model, input digest and usage. Use `label-hint-mistral-v1`
-    or `label-hint-gemini-v1`. Reuse a valid hint when the input digest matches.
+21. Label hint (Florent, 2026-12-05; updated 2027-01-01). Keep the recorded
+    hint, provider, model, input digest and usage. Reuse a valid hint when
+    the input digest matches. Make no paid label request.
     Search for the series. Search for the series with its number if the hint has a number.
     Apply the existing identity checks. Keep the existing page readings.
 22. Catalogue one-shots, rule B (Florent, 2026-12-05). Continuous reading publishes an identified

@@ -106,7 +106,7 @@ class WorkActorTests(unittest.TestCase):
         now = T0 + timedelta(minutes=1)
 
         with patch.dict(os.environ, {'BOOKSYS_ADULT_ONLY': '1'}):
-            for stage in ('evidence', 'metadata', 'copies', 'reading'):
+            for stage in ('metadata', 'copies', 'reading'):
                 with self.subTest(stage=stage):
                     self.work.add(stage, standard, input_rev='c' * 64, method='m', now=T0)
                     self.work.add(stage, adult, input_rev='c' * 64, method='m', now=T0 + timedelta(seconds=1))
@@ -128,10 +128,6 @@ class WorkActorTests(unittest.TestCase):
             actor.step(now=now)
             receipt.assert_called_once()
             writer.assert_not_called()
-            claimed = self.work.claim('evidence', 'worker', now=now,
-                                      batch_phase='finished', batch_members=[standard])
-            self.assertEqual(claimed.item, standard)
-            self.assertTrue(claimed.recovery_only)
 
     def test_adult_only_idle_copies_with_a_standard_backlog(self) -> None:
         catalog = Catalog(self.store.directory, store=self.store)
@@ -517,7 +513,7 @@ class WorkActorTests(unittest.TestCase):
         self.assertEqual(failures[0]['request_id'], failures[1]['request_id'])
         self.assertEqual([value['attempt'] for value in failures], [1, 1])
 
-    def test_evidence_exception_keeps_type_and_filtered_message_at_attempt_limit(self):
+    def test_metadata_exception_keeps_type_and_filtered_message_at_attempt_limit(self):
         from unittest.mock import patch
         from booksys_core.diagnostics import event
         from booksys_core.errors import ResultInputsChanged
@@ -525,22 +521,22 @@ class WorkActorTests(unittest.TestCase):
         def execute(task, now):
             raise ResultInputsChanged('Evidence result conflicts with current input {"api_key": "CANARY"}')
 
-        self.work.max_attempts['evidence'] = 1
-        self.work.add('evidence', 'asset', input_rev='r', method='m', now=T0)
+        self.work.max_attempts['metadata'] = 1
+        self.work.add('metadata', 'asset', input_rev='r', method='m', now=T0)
         events = []
         with patch('booksys_core.diagnostics._default') as sink:
             sink.emit.side_effect = lambda value: events.append(event(**value)) or True
-            self.assertEqual(self.actor(execute, queue='evidence').step(now=T0), 'retry')
+            self.assertEqual(self.actor(execute, queue='metadata').step(now=T0), 'retry')
         failed = [value for value in events if value['code'] == 'failed']
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]['task_state'], 'failed')
         self.assertEqual(failed[0]['failure_class'], 'local_fault')
-        self.assertTrue(self.work.events('evidence', 'asset')[0][3].startswith('class=local_fault '))
+        self.assertTrue(self.work.events('metadata', 'asset')[0][3].startswith('class=local_fault '))
         self.assertEqual(failed[0]['reason'], 'inputs_changed')
         self.assertEqual(failed[0]['exception_type'], 'ResultInputsChanged')
         self.assertEqual(failed[0]['message'], 'Evidence result conflicts with current input {[private field]}')
         with self.store._database.connection() as db:
-            error = db.execute("SELECT last_error FROM work_items WHERE stage='evidence' AND item='asset'").fetchone()[0]
+            error = db.execute("SELECT last_error FROM work_items WHERE stage='metadata' AND item='asset'").fetchone()[0]
         self.assertIn('inputs_changed exception_type=ResultInputsChanged', error)
         self.assertIn(failed[0]['message'], error)
         self.assertNotIn('CANARY', error)

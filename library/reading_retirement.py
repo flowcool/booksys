@@ -25,7 +25,7 @@ from library.primitives import LibraryError, WorkingState, atomic_yaml, lock, sy
 from library.publication import Capacity, private_tree, publication_lock, rename_atomic, verify
 from library.reader_inputs import FileIdentity, fingerprint, sha256, verify_source_identity
 from library.readers import MAX_COMICINFO_BYTES
-from library.reading import ReadingPublisher, configured, target_path
+from library.reading import INTAKE_PREFIX, ReadingPublisher, configured, target_path
 from library.reading_journal import Journal
 from library.reading_names import ADULT_ROOT, FAMILY_ROOTS, HENTAI_ROOT, path_key
 from library.reading_relocation import ReadingRelocation, collision, moves_from
@@ -70,7 +70,7 @@ def receipt_for(root: Path, admission: dict[str, Any]) -> dict[str, Any] | None:
             or (value['schema'] == 1 and reading['sha256'] != admission['manifest']['book.cbz'])
             or not isinstance(reading.get('target'), str) or not isinstance(value.get('origin'), str)):
         raise LibraryError('Retirement receipt does not bind the reading handoff and original')
-    target_path(reading['target'])
+    target_path(reading['target'], intake=True)
     try:
         xml = base64.b64decode(value['comicinfo_base64'], validate=True)
     except (KeyError, ValueError, TypeError) as exc:
@@ -367,11 +367,12 @@ class ReadingRetirement:
 
     def _public_copy(self, issue: str, journal: Journal) -> Path | None:
         records, locations, _ = journal
-        relative = target_path(records[issue]['target'])
+        intake = records[issue]['target'].startswith(INTAKE_PREFIX)
+        relative = target_path(locations[issue][0] if intake else records[issue]['target'])
         if self.reading.paused or relative.parts[0] in (ADULT_ROOT, HENTAI_ROOT):
             return None
         target = path_key(str(relative))
-        if issue in locations or sum(
+        if (issue in locations and not intake) or sum(
             path_key(locations.get(key, (row['target'], ''))[0]) == target for key, row in records.items()
         ) != 1:
             return None

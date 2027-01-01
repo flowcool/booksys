@@ -11,7 +11,7 @@ from library.asset_evidence import bind_evidence
 from library.author_title import METHOD as AUTHOR_TITLE_METHOD, creator_agreement, reference_title
 from library.bdnex import BDneXClient, family_lookup_for
 from library.bdnex_protocol import FamilyLookup
-from library.cover_confirmation import CoverSource, finalize, work_slug
+from library.cover_confirmation import CoverSource, finalize, intake_cover_required, work_slug
 from library.primitives import LibraryError, digest, now
 from library.french_metadata import (
     BASE, clean_discovery_label, discover, page_id, parse_album_editions, parse_album_page, parse_album_series_url,
@@ -742,7 +742,7 @@ def apply_bdnex_decision(state: dict[str, Any], key: str, providers: Any,
         if concordant['status'] == 'no_match':
             save_work_result(asset, concordant, providers, cover_source)
             return False  # Keep discovery available; never revive a rejected service proposal.
-        if concordant['status'] == 'identified' and (not r3 or receipt['needs_cover']):
+        if concordant['status'] == 'identified' and (not r3 or receipt['needs_cover'] or intake_cover_required(concordant)):
             enrich_work(state, key, providers, candidates, discovery=False, hydrate=True,
                         bdnex_decision=decision, cover_source=cover_source)
         else:
