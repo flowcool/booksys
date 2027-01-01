@@ -444,6 +444,10 @@ def prepare_enrichment(store: Catalog, asset_id: str, providers: Providers,
     asset = state['assets'][asset_id]
     if operator_names.duplicate(asset) or source_retired(asset):
         return state
+    if chapter := operator_names.source_chapter(state, asset_id):
+        asset['work_result'] = chapter
+        content_screen.apply(state, asset_id)
+        return state
     if operator_names.name_required(state, asset_id):
         raise WorkHeld('Operator name required', reason='operator_name_required')
     before = dict(asset)

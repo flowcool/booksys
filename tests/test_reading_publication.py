@@ -739,7 +739,9 @@ class ReadingPublicationTests(unittest.TestCase):
         restarted = ReadingPublisher(self.root, self.root.parent, check_mount=lambda: None)
         self.assertEqual(restarted.publish(revised, target), 'already_published')
         alternative = self.candidate(b'other source', asset='c')
-        self.assertEqual(restarted.publish(alternative, None), 'already_published')
+        from library.work_items import WorkHeld
+        with self.assertRaises(WorkHeld):
+            restarted.publish(alternative, None)
         self.assertFalse((self.root / target).exists())
 
         another = self.candidate(b'independent first write', asset='b', issue='2')
@@ -1160,6 +1162,7 @@ class ContinuousReadingTests(unittest.TestCase):
                     self.assertEqual(continuous.actor.step(now=now), 'done')
                     self.assertTrue(target.is_file())
                     continue
+                self.assertEqual(continuous.actor.step(now=now), 'idle' if previous == 'other-failure' else 'blocked')
                 self.assertEqual(continuous.actor.step(now=now), 'idle')
                 self.assertFalse(publisher.records())
                 if previous == 'other-failure':
