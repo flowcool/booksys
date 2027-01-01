@@ -78,7 +78,6 @@ def approval(folder: Path, *rows: str) -> Path:
 
 class OperatorNameHoldTest(unittest.TestCase):
     def test_scoped_hold_and_approved_evidence(self):
-        from library import evidence_stage
         from library.operator_names import name_required
         from library.stage_model import Task
         from library.work_items import WorkHeld
@@ -101,31 +100,16 @@ class OperatorNameHoldTest(unittest.TestCase):
             asset['origins'] = direct
             blocked = BusinessStages.obligations(state, asset_id, now=stamp)
             self.assertEqual({task.stage: task.blocked for task in blocked},
-                             dict.fromkeys(('evidence', 'metadata'), 'operator_name_required'))
+                             {'metadata': 'operator_name_required'})
             with patch('library.content_screen.matches', return_value=True):
                 screen, = BusinessStages.obligations(state, asset_id, now=stamp)
                 self.assertTrue(screen.input_revision.startswith(content_screen.METHOD + ':'))
-            pending = blocked[0]
-            task = Task(pending.key, 'evidence', asset_id, pending.input_revision, pending.method, None, stamp.isoformat())
-            catalog = MagicMock()
-            catalog.working_set.return_value = state
-            with patch.object(evidence_stage, 'VisionReader') as vision:
-                with self.assertRaisesRegex(WorkHeld, 'Operator name required'):
-                    evidence_stage.execute(catalog, Path('.'), task, stamp)
-                vision.assert_not_called()
             asset['work_result'] = {'status': 'identified', 'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
             self.assertFalse(name_required(state, asset_id))
             self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
             asset['work_result'] = {'status': 'identified', 'reason_code': 'operator_name',
                                     'work': {'family': 'BD_X18', 'series': 'Example', 'number': '1'}}
             self.assertFalse(any(job.blocked for job in BusinessStages.obligations(state, asset_id, now=stamp)))
-            reader = MagicMock(model='test', provider='gemini', key='offline')
-            with patch.object(evidence_stage, 'scan_barcodes', return_value={}), patch.object(evidence_stage, 'run') as read:
-                _, result = evidence_stage.collect(Path('unused'), asset_id, asset, reader, Path('.'))
-                self.assertTrue(result['vision_skipped'])
-                read.assert_not_called()
-                self.assertEqual(reader.mock_calls, [])
-
 
     @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
     def test_approval_releases_stored_items(self):
@@ -148,13 +132,13 @@ class OperatorNameHoldTest(unittest.TestCase):
             work = WorkItems(backend._database)
             stages = BusinessStages(catalog, root, root, MagicMock())
             stages.discover(stage_tasks, keys=[asset_id], now=stamp)
-            self.assertEqual(work.counts('evidence'), {'evidence': {'blocked': 1}})
+            self.assertEqual(work.counts('evidence'), {})
             self.assertEqual(work.counts('metadata'), {'metadata': {'blocked': 1}})
             listing = approval(root, row(asset_id, chapter='1'))
             result = approve_names(catalog, listing, 'review-test', apply_changes=True)
             self.assertEqual(result['counts'], {'approved': 1})
             stages.discover(stage_tasks, keys=[asset_id], now=stamp)
-            for queue in ('evidence', 'metadata'):
+            for queue in ('metadata',):
                 with backend._database.connection() as db:
                     self.assertEqual(db.execute('SELECT state,wait_reason FROM work_items WHERE stage=%s AND item=%s',
                                                 (queue, asset_id)).fetchone(), ('ready', ''))
@@ -611,7 +595,6 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(catalog.revision, revision)
 
     def test_an_excluded_duplicate_gets_no_work_until_restored(self):
-        from library.evidence_stage import obligation
         from library.operator_names import restore_duplicate
         from library.stage_runtime import StageRuntime
         from library.work_items import WorkItems
@@ -627,7 +610,7 @@ class ApprovalTests(unittest.TestCase):
             closure = catalog.working_set('identify', {'assets': [duplicate]}, media=False)
             return [item.stage for item in business.obligations(closure, duplicate, now=self.now)]
 
-        self.assertEqual(stages(), ['evidence', 'metadata', 'copies'])
+        self.assertEqual(stages(), ['metadata', 'copies'])
         self.approve(catalog, double(duplicate, published))
         self.assertEqual(stages(), [])
         with patch.dict('library.stage_model.METHODS', {'metadata': 'new', 'evidence': 'new', 'copies': 'new'}):
@@ -643,7 +626,6 @@ class ApprovalTests(unittest.TestCase):
         catalog.save(current, expected=current['revision'])
         self.assertEqual(stages(), [])
         record = catalog.backend().get('assets', duplicate, media=False)
-        self.assertIsNone(obligation(record, duplicate, self.now))
 
         runtime = StageRuntime(self.folder, self.folder / 'downloads', self.folder / 'collector',
                                providers=MagicMock(), client=None, browser=None, isolated=True)
@@ -661,7 +643,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(record['disposition'], 'pending')
         self.assertNotIn('disposition_reason', record)
         self.assertNotIn('operator_duplicate', record)
-        self.assertEqual(stages(), ['evidence', 'metadata', 'copies'])
+        self.assertEqual(stages(), ['metadata', 'copies'])
         with self.assertRaises(LibraryError):
             restore_duplicate(catalog, duplicate, apply_changes=True)
 
@@ -798,7 +780,7 @@ class ApprovalTests(unittest.TestCase):
             with patch.dict('library.stage_model.METHODS', {'metadata': method} if method else {}):
                 closure = catalog.working_set('identify', {'assets': [asset]}, media=False)
                 stages = [item.stage for item in business.obligations(closure, asset, now=self.now)]
-                self.assertEqual(stages, ['evidence', 'copies'])
+                self.assertEqual(stages, ['copies'])
         business.discover(StageTasks(catalog.backend()), now=self.now, keys=[asset])
         work = WorkItems(catalog.backend()._database)
         self.addCleanup(work.close)

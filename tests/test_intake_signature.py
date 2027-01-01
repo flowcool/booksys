@@ -463,7 +463,7 @@ class IntakeQueueTests(unittest.TestCase):
                 self.assertEqual(work.counts('metadata'), {})
                 self.assertEqual(actor.step(now=AT + timedelta(hours=1)), 'done')
                 decode.assert_called_once()
-                for stage in ('evidence', 'metadata', 'copies'):
+                for stage in ('metadata', 'copies'):
                     self.assertEqual(work.counts(stage), {stage: {'ready': 1}})
 
                 NativeHistory(root, database=database).retire(SOURCE, retired)

@@ -42,7 +42,7 @@ class IdentificationLimitTests(unittest.TestCase):
                           search(None, state, key, providers, references))
         searching.start()
         self.addCleanup(searching.stop)
-        for target in ('library.series_evidence.apply', 'library.metadata.label_hint_queries'):
+        for target in ('library.series_evidence.apply', 'library.metadata.stored_label_queries'):
             quiet = patch(target, return_value=[], create=True)
             quiet.start()
             self.addCleanup(quiet.stop)
@@ -125,25 +125,6 @@ class IdentificationLimitTests(unittest.TestCase):
             self.command(keys[-1])
         self.assertEqual(self.record(keys[-1])['identification_failures']['count'], 1)
 
-    def test_a_failed_reading_of_the_names_does_not_count(self):
-        from library.file_evidence import VisionReader, label_hint_queries
-
-        state = empty()
-        key = add(state, 1, label='Quiet Saga.cbz')
-        self.start(state)
-        with (patch('library.metadata.label_hint_queries', label_hint_queries),
-              patch('library.file_evidence.configured_key', return_value='fixture'),
-              patch('library.file_evidence.configured_provider', return_value='mistral'),
-              patch.object(VisionReader, 'read_labels') as reader):
-            for status in (503, 403, 429, 0):
-                reader.return_value = None, [{'status': status}]
-                self.command(key)
-                self.assertEqual(self.record(key)['identification_failures']['count'], 0, status)
-            self.assertEqual(reader.call_count, 4)
-            reader.return_value = None, [{'status': 400}]  # The labels are the cause.
-            self.command(key)
-            self.assertEqual(self.record(key)['identification_failures']['count'], 1)
-
     def test_an_accepted_series_is_not_a_failure(self):
         state = empty()
         key = add(state, 1)
@@ -174,19 +155,12 @@ class IdentificationLimitTests(unittest.TestCase):
         self.assertEqual([actor.step(now=datetime.now(timezone.utc)) for _ in range(3)], ['done', 'done', 'idle'])
         self.assertEqual(self.searches, [interrupted])
         self.assertEqual(self.record(searched)['stage_metadata'], SEARCHED)
-        with patch('library.evidence_stage.read_asset', side_effect=AssertionError('paid reading')):
-            from library.evidence_stage import execute
-            from library.stage_model import METHODS, Obligation, Task
-            stamp = datetime.now(timezone.utc)
-            obligation = Obligation('evidence', searched, 'old', METHODS['evidence'])
-            task = Task(obligation.key, 'evidence', searched, 'old', METHODS['evidence'], None, stamp.isoformat())
-            self.assertEqual(execute(self.catalog, self.folder, task, stamp).outcome, 'done')
         self.discover()
         with self.catalog.backend()._database.connection() as db:
             rows = {(stage, item): (state, revision) for stage, item, state, revision in db.execute(
                 "SELECT stage,item,state,input_rev FROM work_items WHERE stage IN ('metadata','evidence')")}
         self.assertEqual(rows['metadata', searched], ('done', 'identification-replay:old'))
-        self.assertEqual(rows['evidence', searched], ('ready', 'old'))  # Discovery added nothing.
+        self.assertEqual(rows['evidence', searched], ('superseded', 'old'))  # Upgrade closes the removed stage.
         self.assertEqual(rows['metadata', fresh][0], 'ready')
 
         config = json.loads((self.catalog.directory / 'postgresql.json').read_text())
@@ -309,14 +283,12 @@ class IdentificationLimitTests(unittest.TestCase):
         self.start(state)
         self.assertEqual(self.search(), 'done')
         self.assertEqual(manual_reason(self.record(key)), REASON)
-        for stage in ('metadata', 'evidence'):
-            self.work.add(stage, key, input_rev='queued-earlier', method=stage + '-step-v1')
-            actor = self.runtime.actor(stage)
-            with patch('library.evidence_stage.read_asset', side_effect=AssertionError('reading')):
-                self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
-                for _ in range(2):
-                    self.discover()
-                    self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'idle')
+        self.work.add('metadata', key, input_rev='queued-earlier', method='metadata-step-v1')
+        actor = self.runtime.actor('metadata')
+        self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'done')
+        for _ in range(2):
+            self.discover()
+            self.assertEqual(actor.step(now=datetime.now(timezone.utc)), 'idle')
         self.assertEqual(self.searches, [key])
 
     def test_an_approved_name_ends_the_manual_state(self):

@@ -69,7 +69,7 @@ class BusinessDiscoveryTests(unittest.TestCase):
         page(self.runtime(), [asset_key(1)])
         page(self.runtime(), [])
 
-        with patch.dict(METHODS, evidence='synthetic-new-method'):
+        with patch.dict(METHODS, metadata='synthetic-new-method'):
             page(self.runtime(), [asset_key(1), *[asset_key(index) for index in range(2, 200, 2)]])
 
         # The same authority check still runs on a resumed page.
@@ -187,7 +187,6 @@ class BusinessDiscoveryTests(unittest.TestCase):
             updated = catalog.read()
             updated['assets'][asset_key(7)]['overrides'] = {'title': 'Revised synthetic title'}
             catalog.save(updated, expected=updated['revision'])
-            with patch.dict(METHODS, {'evidence': 'changed-evidence-policy'}):
-                after = replay()
-            for item in ((asset_key(1), 'evidence'), (asset_key(7), 'copies')):
-                self.assertNotEqual(before[item].input_revision, after[item].input_revision)
+            after = replay()
+            item = (asset_key(7), 'copies')
+            self.assertNotEqual(before[item].input_revision, after[item].input_revision)

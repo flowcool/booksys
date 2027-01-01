@@ -87,10 +87,7 @@ class BundleTests(unittest.TestCase):
             self.assertFalse(state['assets'])
 
     def test_retained_bundle_survives_native_package_absence_without_weakening_source_proof(self):
-        from library.evidence_stage import read_asset
-        from library.file_evidence import VisionReader
         from library.origins import resolve_asset
-        from library.stage_model import METHODS, Obligation
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -126,12 +123,10 @@ class BundleTests(unittest.TestCase):
             state = store.working_set('admit', {'assets': [asset]})
             path = resolve_asset(store, reception, state, asset)
             self.assertEqual(path.read_bytes(), comic())
-            state['assets'][asset]['work_result'] = {'status': 'identified'}
-            pending = Obligation('evidence', asset, 'fixture', METHODS['evidence'])
+            from library.readers import scan_barcodes
             with patch('library.decode.WORK_ROOT', str(work)):
-                _, evidence = read_asset(store, reception, state, pending, VisionReader(work, key=''),
-                                         work, diagnostic={})
-            self.assertEqual(evidence['status'], 'ready')
+                barcode = scan_barcodes(path, asset, state['assets'][asset])
+            self.assertFalse(barcode.get('incomplete'))
 
             # A same-size edit with an older mtime still fails the byte hash.
             stamp = path.stat()
@@ -182,11 +177,8 @@ class BundleTests(unittest.TestCase):
 
     def test_legacy_parent_without_bundle_recovers_only_a_verified_member(self):
         import yaml
-        from library.evidence_stage import read_asset
-        from library.file_evidence import VisionReader
         from library.origins import resolve_asset
         from library.primitives import atomic_yaml
-        from library.stage_model import METHODS, Obligation
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -216,11 +208,10 @@ class BundleTests(unittest.TestCase):
                         state = store.working_set('admit', {'assets': [asset]})
                         parent = state['origins'][parent_id]
                         self.assertEqual(resolve_asset(store, reception, state, asset).read_bytes(), comic())
-                        pending = Obligation('evidence', asset, 'fixture', METHODS['evidence'])
-                        with patch.dict(state['assets'][asset], work_result={'status': 'identified'}):
-                            _, evidence = read_asset(store, reception, state, pending, VisionReader(work, key=''),
-                                                     work, diagnostic={})
-                        self.assertEqual(evidence['status'], 'ready')
+                        from library.readers import scan_barcodes
+                        barcode = scan_barcodes(resolve_asset(store, reception, state, asset), asset,
+                                                state['assets'][asset])
+                        self.assertFalse(barcode.get('incomplete'))
                         self.assertNotIn('bundle', store.get('origins', parent_id))
 
                 state['origins'][child_id]['size'] += 1

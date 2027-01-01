@@ -109,3 +109,9 @@ def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any], *,
     except (LibraryError, OSError, ValueError):
         result = {'method': BARCODE_METHOD, 'codes': [], 'incomplete': True}
     return {**result, 'asset_sha256': asset_hash, 'scanned_at': now()}
+
+def current_barcode(asset: dict[str, Any], asset_id: str) -> dict[str, Any]:
+    from library.file_pages import BARCODE_METHOD
+
+    barcode: dict[str, Any] = asset.get('barcode', {})
+    return barcode if barcode.get('asset_sha256') == asset_id and barcode.get('method') == BARCODE_METHOD else {}

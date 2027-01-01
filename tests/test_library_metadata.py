@@ -28,107 +28,15 @@ CANDIDATE = {'isbn': '9781569319017', 'title': 'One Piece, Vol. 1', 'author': 'E
 
 
 class ProviderTests(unittest.TestCase):
-    def test_mistral_label_hint_requires_key_and_catalog_directory(self) -> None:
-        key = 'a' * 64
-        for has_directory, api_key in ((False, 'fixture'), (True, '')):
-            with self.subTest(has_directory=has_directory), tempfile.TemporaryDirectory() as folder:
-                asset = {'sha256': key, 'origins': ['o'], 'label_hint': {
-                    'method': 'label-hint-mistral-v1', 'labels_digest': digest(['Unrelated']),
-                    'fields': {'series': 'Example', 'number': '7'},
-                }}
-                state = {'assets': {key: asset}, 'origins': {'o': {
-                    'sha256': key, 'path': 'Unrelated.cbz', 'source': 'fixture'}}}
-                store = Mock()
-                store.result_set.return_value = state
-                if has_directory:
-                    store.directory = Path(folder)
-                providers = Mock(spec=Providers)
-                with (patch('library.file_evidence.configured_key', return_value=api_key),
-                      patch('library.file_evidence.request') as request):
-                    result = prepare_enrichment(store, key, providers, [])['assets'][key]['work_result']
-                request.assert_not_called()
-                providers.get.assert_not_called()
-                self.assertEqual(result['attempts'], [])
+    def test_retained_label_hint_is_used_only_for_matching_labels(self) -> None:
+        from library.file_evidence import stored_label_queries
 
-    @patch.dict('os.environ', {'BOOKSYS_SERIES_IDENTIFIED': '1'})
-    def test_mistral_label_hint_only_adds_discovery_for_unresolved_assets(self) -> None:
-        key = 'a' * 64
-        base = 'https://www.bedetheque.com'
-        series_url = base + '/serie-1-Example.html'
-        album_url = base + '/BD-Example-Tome-7-Departure-2.html'
-        fields = {'series': 'Example', 'number': '7', 'title': 'Departure',
-                  'author': 'Jane Writer', 'content_type': 'album'}
-        pages = {
-            base + '/robots.txt': 'User-agent: *',
-            base + '/bandes_dessinees_U.html': f'<a href="{series_url}">Unrelated</a>',
-            base + '/bandes_dessinees_E.html': f'<a href="{series_url}">Example</a>',
-            series_url: f'<ul class="bdt-box-albums-liste"><li><a href="{album_url}">Departure</a></li></ul>',
-        }
-
-        def page(url: str) -> dict[str, str]:
-            return {'status': 'ok', 'body': pages[url]}
-
-        for case in ('valid', 'no_hint', 'extra_key', 'invalid', 'truncated', 'rate_limited', 'recovered',
-                     'identified', 'series_identified'):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
-                body: dict[str, str | None] = {**fields, 'extra': 'untrusted'} if case == 'extra_key' else dict(fields)
-                if case == 'no_hint':
-                    body = {**dict.fromkeys(fields), 'content_type': 'unknown'}
-                content = '{' if case == 'invalid' else json.dumps(body)
-                finish = 'length' if case == 'truncated' else 'stop'
-                http_status = 429 if case == 'rate_limited' else 200
-                reply = {'choices': [{'finish_reason': finish, 'message': {'content': content}}],
-                         'usage': {'total_tokens': 123}}
-                status = case if case.endswith('identified') else 'review'
-                printed = {'status': 'ok', 'asset': key, 'pages': [{'text': ''}]}
-                asset: dict[str, Any] = {'sha256': key, 'origins': ['o'],
-                                         'work_result': {'status': status, 'work': {}}, 'printed': copy.deepcopy(printed)}
-                store = Mock(directory=Path(folder))
-                store.result_set.return_value = {'assets': {key: asset}, 'origins': {'o': {
-                    'sha256': key, 'path': 'Unrelated_Release_French@Uploader.cbz', 'source': 'fixture'}}}
-                providers = Mock(spec=Providers, events=[])
-                providers.get.side_effect = page
-                responses = [(429, reply), (200, reply)] if case == 'recovered' else [(http_status, reply)] * 2
-                with (patch('library.file_evidence.configured_key', return_value='fixture'),
-                      patch('library.file_evidence.configured_model', return_value='fixture-model'),
-                      patch('library.file_evidence.time.sleep'),
-                      patch('library.file_evidence.request', side_effect=responses) as request):
-                    for _ in range(2):
-                        prepare_enrichment(store, key, providers, [])
-                if status != 'review':
-                    request.assert_not_called()
-                    self.assertEqual(asset['work_result']['status'], status)
-                    continue
-                final = case in ('extra_key', 'invalid', 'truncated')
-                self.assertEqual(request.call_count, 1 if case in ('valid', 'no_hint') or final else 2)
-                payload, api_key = request.call_args.args
-                self.assertEqual(api_key, 'fixture')
-                self.assertEqual(payload['response_format'], {'type': 'json_object'})
-                self.assertEqual(json.loads(payload['messages'][1]['content']), {
-                    'labels': ['Unrelated_Release_French@Uploader']})
-                record = asset['label_hint']
-                self.assertEqual((record['method'], record['model']), ('label-hint-mistral-v1', 'fixture-model'))
-                self.assertRegex(record['labels_digest'], r'^[0-9a-f]{64}$')
-                self.assertEqual(record['calls'], [{'status': status_code, 'total_tokens': 123}
-                                                   for status_code, _ in responses[:request.call_count]])
-                if case in ('valid', 'recovered', 'no_hint'):
-                    self.assertEqual(record['fields'], body)
-                elif final:
-                    self.assertEqual((record['fields'], record['final']), (None, True))
-                else:
-                    self.assertNotIn('fields', record)
-                result = asset['work_result']
-                queries = [attempt['query'] for attempt in result['attempts']]
-                expected = ['Unrelated Release']
-                if case in ('valid', 'recovered'):
-                    expected += ['Example', 'Example 7']
-                    providers.get.assert_any_call(series_url)
-                self.assertEqual(queries, expected)
-                self.assertEqual(result['work'], {})
-                self.assertEqual(result['candidate_concordance']['mode'], 'none')
-                self.assertEqual(result['candidates'], [])
-                self.assertEqual(asset['printed'], printed)
-                self.assertNotIn(album_url, [call.args[0] for call in providers.get.call_args_list])
+        asset = {'label_hint': {'method': 'label-hint-mistral-v1', 'labels_digest': digest(['Label']),
+                                'fields': {'series': 'Example', 'number': '7'}, 'calls': [{'status': 200}]}}
+        original = copy.deepcopy(asset)
+        self.assertEqual(stored_label_queries(asset, ['Label']), ['Example', 'Example 7'])
+        self.assertEqual(stored_label_queries(asset, ['Other']), [])
+        self.assertEqual(asset, original)
 
     def test_discovery_cleans_release_labels_without_changing_asset_evidence(self) -> None:
         key = 'a' * 64
@@ -324,30 +232,6 @@ class ProviderTests(unittest.TestCase):
             clock.return_value = 86400
             self.assertEqual(cache.bedetheque_album_urls(code), {first, second, third})
             self.assertEqual(cache.bedetheque_album_urls('9782800159455'), set())
-
-    def test_label_hint_history_keeps_the_last_five_calls(self) -> None:
-        from library.file_evidence import label_hint_queries
-        with tempfile.TemporaryDirectory() as folder:
-            asset: dict[str, Any] = {}
-            with (patch('library.file_evidence.configured_key', return_value='fixture'),
-                  patch('library.file_evidence.time.sleep'),
-                  patch('library.file_evidence.request', return_value=(429, {})) as request):
-                for _ in range(8):
-                    label_hint_queries(asset, ['Label'], Path(folder))
-            self.assertEqual(request.call_count, 8)
-            self.assertEqual(len(asset['label_hint']['calls']), 5)
-
-    def test_label_hint_final_and_retryable_statuses(self) -> None:
-        from library.file_evidence import label_hint_queries
-        for status, calls in ((400, 1), (404, 1), (422, 1), (401, 2), (403, 2), (503, 2)):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
-                asset: dict[str, Any] = {}
-                with (patch('library.file_evidence.configured_key', return_value='fixture'),
-                      patch('library.file_evidence.time.sleep'),
-                      patch('library.file_evidence.request', return_value=(status, {})) as request):
-                    for _ in range(2):
-                        label_hint_queries(asset, ['Label'], Path(folder))
-                self.assertEqual(request.call_count, calls)
 
     def test_other_instance_page_with_the_same_isbn_makes_the_lookup_ambiguous_at_once(self) -> None:
         code = '9782800159454'

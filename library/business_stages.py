@@ -32,7 +32,6 @@ class BusinessStages:
         self.providers, self.capacity, self.isolated = providers, capacity, isolated
 
     def discovery_fingerprint(self) -> str:
-        from library.file_evidence import configured_model, configured_provider
         from library.file_pages import BARCODE_METHOD
         from library.mangaupdates import STATE_FILE
         from library.names import METHOD as NAME_METHOD
@@ -51,15 +50,14 @@ class BusinessStages:
         if getattr(self, '_reference_version', None) != reference_version:
             self._reference_digest = digest(read_references(self.catalog.directory))
             self._reference_version = reference_version
-        provider = configured_provider()
-        methods = [METHODS[stage] for stage in ('evidence', 'metadata', 'copies')]
+        methods = [METHODS[stage] for stage in ('metadata', 'copies')]
         return digest([methods, METHOD, NAME_METHOD, PERIODICAL_TITLES, SERIES_METHOD, READER_POLICY, BARCODE_METHOD,
-                       content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()), provider, configured_model(provider),
+                       content_screen.METHOD, TELEGRAM_FAMILY_METHOD, sorted(work_stages()),
                        self._reference_digest, *os.getenv('BOOKSYS_OPERATOR_NAME_SOURCES', '').split(), *([rules.source] if (rules := series_blocks.current()).rules else [])])
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
-        from library.evidence_stage import current_barcode
+        from library.readers import current_barcode
 
         prior = asset.get('stage_metadata') or {}
         dates = []
@@ -69,7 +67,8 @@ class BusinessStages:
             legacy = asset.get('automation') or {}
             if legacy.get('method') == METHOD:
                 dates.append(legacy.get('next_attempt', 0))
-        if scanned := current_barcode(asset, key).get('scanned_at'):
+        barcode = current_barcode(asset, key)
+        if barcode.get('incomplete') and (scanned := barcode.get('scanned_at')):
             dates.append(datetime.fromisoformat(scanned).timestamp() + 300)
         return min((date for date in dates if date > now.timestamp()), default=None)
 
@@ -95,8 +94,7 @@ class BusinessStages:
             if references is None and state['assets'][key].get('work_result', {}).get('status') == 'webtoon':
                 references = read_references(self.catalog.directory)
             if operator_names.approved(asset):
-                for stage in ('evidence', 'metadata'):
-                    WorkItems(backend._database).release(stage, key, now=now, reason='operator_name_required')
+                WorkItems(backend._database).release('metadata', key, now=now, reason='operator_name_required')
             for obligation in self.obligations(state, key, now=now, references=references, providers=self.providers):
                 prior = state['assets'][key].get('stage_metadata', {})
                 failures = prior.get('failed_dependencies', {})
@@ -158,8 +156,7 @@ class BusinessStages:
         if operator_names.name_required(state, key):
             from library.work_stages import work_stages
 
-            return [Obligation(stage, key, content_screen.METHOD + ':operator-name-required', METHODS[stage], blocked='operator_name_required')
-                    for stage in ('evidence', 'metadata') if stage in work_stages()]
+            return [Obligation('metadata', key, content_screen.METHOD + ':operator-name-required', METHODS['metadata'], blocked='operator_name_required')] if 'metadata' in work_stages() else []
         recorded = asset.get('work_result') or {}
         family_update = with_telegram_family(asset, origins, key)
         if family_update != recorded:
@@ -170,11 +167,6 @@ class BusinessStages:
         has_valid_origin = any(state['origins'][oid].get('availability') == 'validated' for oid in asset['origins'])
         if not has_valid_origin and (asset.get('admission') or {}).get('status') != 'classified':
             return result
-        from library.evidence_stage import obligation
-
-        if has_valid_origin:
-            if evidence_task := obligation(asset, key, now):
-                result.append(evidence_task)
         if not eligible(state, key):
             return result
         evidence = evidence_version(asset)
@@ -218,7 +210,14 @@ class BusinessStages:
                                 and series_family_album(asset, without_telegram_family(recorded)))
         if manual or operator_names.approved(asset):
             metadata_due = False
-        if metadata_due:
+        from library.readers import current_barcode
+
+        barcode = current_barcode(asset, key)
+        if (has_valid_origin and not manual
+                and barcode.get('incomplete') and barcode.get('scanned_at')
+                and datetime.fromisoformat(barcode['scanned_at']) + timedelta(minutes=5) <= now):
+            result.append(Obligation('metadata', key, 'barcode:' + digest(barcode), METHODS['metadata'], due_at=now))
+        elif metadata_due:
             if status == 'private' and not webtoon:
                 revision = digest({'evidence': evidence, 'file_input': private_input, 'adult': adult})
             elif method_changed and not changed:
@@ -241,16 +240,36 @@ class BusinessStages:
         return result
 
     def execute(self, task: Task, *, now: datetime) -> str | StepResult:
-        if task.stage == 'evidence':
-            from library.evidence_stage import execute
-
-            return execute(self.catalog, self.reception, task, now)
         if task.stage == 'metadata':
             if task.input_revision.startswith(content_screen.METHOD + ':'):
                 state = self.catalog.result_set('identify', {'assets': [task.entity]}, media=False)
                 if task.entity in state['assets'] and content_screen.apply(state, task.entity):
                     return StepResult('done', prepared=self.catalog.prepare(state))
                 return StepResult('done')
+            if task.input_revision.startswith('barcode:'):
+                from library.file_evidence import printed_evidence
+                from library.origins import resolve_asset
+                from library.readers import current_barcode, scan_barcodes
+
+                state = self.catalog.working_set('identify', {'assets': [task.entity]}, media=False)
+                asset = state['assets'][task.entity]
+                prior = current_barcode(asset, task.entity)
+                if (not prior.get('incomplete') or task.input_revision != 'barcode:' + digest(prior)
+                        or not eligible(state, task.entity) or source_retired(asset)
+                        or operator_names.name_required(state, task.entity) or manual_reason(asset)):
+                    return StepResult('done')
+                try:
+                    path = resolve_asset(self.catalog, self.reception, state, task.entity)
+                    barcode = scan_barcodes(path, task.entity, asset)
+                except (LibraryError, OSError):
+                    barcode = {**prior, 'scanned_at': instant(now)}
+                barcode['codes'] = prior.get('codes', []) + [hit for hit in barcode.get('codes', [])
+                                                            if hit not in prior.get('codes', [])]
+                asset['barcode'] = barcode
+                if barcode['codes']:
+                    asset['printed'] = printed_evidence(task.entity, barcode, [], asset.get('printed'))
+                return StepResult('done', prepared=self.catalog.prepare(state),
+                                  successors=self.obligations(state, task.entity, now=now))
             from library.metadata import prepare_enrichment, search
             if task.input_revision.startswith(TELEGRAM_FAMILY_METHOD + ':'):
                 state = prepare_enrichment(self.catalog, task.entity, self.providers, [], reception=self.reception,

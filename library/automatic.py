@@ -40,7 +40,7 @@ def has_album_reference(asset: dict[str, Any]) -> bool:
 def identification_replay(state: dict[str, Any], key: str) -> bool:
     from library.asset_evidence import bind_evidence
     from library.bdnex import printed_series_queries
-    from library.evidence_stage import current_barcode
+    from library.readers import current_barcode
     from library.file_evidence import printed_evidence, stored_label_hint
     from library.periodicals import adult_periodical_result
     from library.printed_model import single_printed_isbn

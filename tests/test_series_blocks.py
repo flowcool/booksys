@@ -185,20 +185,16 @@ class SeriesBlockTests(unittest.TestCase):
         self.assertEqual(BusinessStages.obligations(current, key, now=self.now), [])
 
     def test_a_task_that_is_already_queued_also_applies_the_rule(self):
-        from library.evidence_stage import execute
         from library.stage_model import METHODS, Obligation
 
         state = empty()
         key = add(state, 1, label='Area T03.cbz')
         configure(self, self.folder)
         runtime = self.runtime(state)
-        for stage in ('evidence', 'metadata'):
-            obligation = Obligation(stage, key, 'old', METHODS[stage])
-            task = Task(obligation.key, stage, key, 'old', METHODS[stage], None, self.now.isoformat())
-            with self.subTest(stage), patch('library.evidence_stage.read_asset', side_effect=AssertionError('reading')):
-                result = (execute(self.catalog, self.folder, task, self.now) if stage == 'evidence'
-                          else runtime.business.execute(task, now=self.now))
-                self.assertEqual(result.prepared.change.upserts['assets'][key]['operator_block']['rule'], 'rule-1')
+        obligation = Obligation('metadata', key, 'old', METHODS['metadata'])
+        task = Task(obligation.key, 'metadata', key, 'old', METHODS['metadata'], None, self.now.isoformat())
+        result = runtime.business.execute(task, now=self.now)
+        self.assertEqual(result.prepared.change.upserts['assets'][key]['operator_block']['rule'], 'rule-1')
 
     def test_a_damaged_file_stops_the_stages_without_an_attempt(self):
         state = empty()
@@ -207,7 +203,7 @@ class SeriesBlockTests(unittest.TestCase):
         runtime = self.runtime(state)
         runtime.discover_business(now=self.now)
         path.write_text('schema: 1')
-        for stage in ('intake', 'evidence', 'metadata', 'copies'):
+        for stage in ('intake', 'metadata', 'copies'):
             self.assertEqual(runtime.queue_gate(stage, self.now), 'schema_invalid')
         runtime.actor('metadata').step(now=datetime.now(timezone.utc))
         with self.catalog.backend()._database.connection() as db:

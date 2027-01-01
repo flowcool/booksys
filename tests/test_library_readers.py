@@ -486,7 +486,6 @@ print(json.dumps({'limit': limit}))
     def test_printed_pdf_failure_survives_the_reader_process(self):
         from booksys_core.diagnostics import diagnostic_text
         from library.decode import run
-        from library.evidence_stage import reader_failure
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -503,8 +502,9 @@ print(json.dumps({'limit': limit}))
                 with self.assertRaisesRegex(LibraryError, r'pdftoppm.*page 1.*exit code 1.*incorrect password') as failed:
                     run('printed_pages', source, asset)
             self.assertNotIn('private-token-sample', str(failed.exception))
+            from booksys_core.diagnostics import exception_details
             queue_error = diagnostic_text({'reason': 'reader_unavailable',
-                                           **reader_failure(failed.exception, 'Printed evidence page extraction failed')})
+                                           'message': exception_details(failed.exception)['message']})
             self.assertIn('page 1 (exit code 1): incorrect password', queue_error)
             self.assertNotIn('private-token-sample', queue_error)
 

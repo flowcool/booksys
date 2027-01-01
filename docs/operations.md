@@ -42,7 +42,7 @@ reports a different engine commit.
 
 ## Temporary adult-only processing
 
-Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake, evidence,
+Set `BOOKSYS_ADULT_ONLY=1` on discovery, collection, routing, intake,
 metadata and copies. Recreate these worker services. The copies worker also
 runs the reading queue. Keep pyLoad running.
 
@@ -52,14 +52,14 @@ table again only after a change.
 
 Discovery reads only the configured `BD_X18`, `Hentais_Scans_World`,
 `BD_Adults` and `N_art_BD_AAA` Telegram streams. Collection pauses the mixed Bookys feed.
-Intake claims verified adult Telegram receipts. Evidence, metadata, copies
+Intake claims verified adult Telegram receipts. Metadata, copies
 and reading claim assets with those receipts or an established adult
 classification. Standard work keeps its queue age and due time.
 
 Verify that collection has no unresolved native submission before activation.
 Previously started pyLoad transfers remain in place. Routing can settle an
 existing attempt and read back its native effect. It cannot create a new
-fallback package. Saved evidence batches can finish, and copies and reading
+fallback package. Copies and reading
 can reconcile their existing publication journals. The usual screening and
 publication checks still apply.
 
@@ -200,35 +200,11 @@ tag and stack commit are also a valid rollback pair.
 
 ## Printed evidence and series results
 
-Run one evidence worker with `library.stage_worker --queue evidence`. Add
-`evidence` to `BOOKSYS_WORK_STAGES`. Give the worker the same read-only media
-mounts as intake and a writable decoder work directory.
-
-Set `BOOKSYS_IDENTIFICATION_PROVIDER` to the same value on discovery, evidence
-and metadata. Discovery schedules readings. Evidence reads pages and metadata
-reads labels. Give the selected key to evidence and metadata.
-
-| Provider | Key file | Default model | Model override |
-| --- | --- | --- | --- |
-| `mistral` (default) | `MISTRAL_API_KEY_FILE` | `mistral-medium-2604` | `BOOKSYS_MISTRAL_MODEL` |
-| `gemini` | `GEMINI_API_KEY_FILE` | `gemini-3.1-flash-lite` | `BOOKSYS_GEMINI_MODEL` |
-
-Use the secret file or the matching `MISTRAL_API_KEY` or `GEMINI_API_KEY`
-environment variable. Confirm the selected project's quota and billing tier
-before enabling the workers. Gemini sends one request per page and defers
-provider work for five minutes after HTTP 429. Mistral keeps its batch path for
-backfill. Both providers reuse completed evidence and valid label hints after a
-switch. Both keep the existing identity checks.
-
-Keep the Mistral evidence worker running until it reconciles every saved batch
-member. A finished job at Mistral only means the provider has produced results.
-Booksys still has to record those results and clear its local list of members.
-Before switching to Gemini, confirm that `mistral-batch.json` in the evidence
-state directory is absent or has an empty `members` object. Stop discovery,
-evidence and metadata before changing the setting. Check the batch file again
-after the workers stop. If members remain, resume Mistral with its key and let
-it reconcile them. Recreate the three workers with the same provider setting.
-Restore the previous setting and key to switch back.
+Run barcode decoding at intake. Metadata retries an incomplete local scan.
+Paid page and label reading are disabled. Keep previous printed evidence, label
+hints and usage records. The discovery worker supersedes old evidence tasks
+and releases metadata waiting for them. Remove the evidence worker from the
+stack when upgrading the application.
 
 Series identification and its copy moves require
 `BOOKSYS_SERIES_IDENTIFIED=1` on metadata. Leave it unset to keep the series
@@ -236,7 +212,7 @@ route disabled. Google Books uses the existing metadata budget and cache. Mount 
 Google Books key on metadata and set `GOOGLE_BOOKS_API_KEY_FILE` if anonymous
 requests exceed the provider quota.
 
-To roll back series results, stop discovery, evidence, metadata and copies.
+To roll back series results, stop discovery, metadata and copies.
 Run the following command with the current worker image and its state mount.
 Check the asset list. Add `--apply` to return only those series results to
 review.
@@ -245,7 +221,7 @@ review.
 python -m library.cli --state <state-directory> requeue-series --method printed-series-volume-abc-v1
 ```
 
-Use the previous worker image and remove `evidence` from the worker list.
+Use the previous worker image and its matching stack definition.
 Start discovery and copies. Discovery schedules holding copies for the
 affected assets. The copies worker uses the existing journal and keeps the
 previous copies for recovery. Verify the holding copies before resuming
@@ -436,7 +412,7 @@ asset SHA-256 or its reading path. Leave it empty only when the asset already
 records `reader_selection.duplicate_of`. The
 kept copy must have a confirmed reading publication, otherwise the report says
 `kept_copy_not_published` and a later run applies the row. The excluded asset
-gets no new evidence, metadata, copy or reading work. Its row stays. Its files
+gets no new metadata, copy or reading work. Its row stays. Its files
 stay unless [source retirement](runtime.md#retirement-of-adult-sources) is on.
 
 ### Review list of new files
@@ -676,7 +652,7 @@ earlier completed search. That file starts at zero.
 
 Set `BOOKSYS_SERIES_BLOCKS_FILE` to a read-only YAML file to block series on
 arrival. See decision 27 in spec 0003. Without the variable there is no rule.
-Mount the same file and set the same value on discovery, intake, evidence,
+Mount the same file and set the same value on discovery, intake,
 metadata and copies.
 
 ```yaml
@@ -745,7 +721,7 @@ names gives `content_screen` and does not change. A file whose deletion has star
 gives `source_retired`. A cleared file gets a new search. To publish it by its file
 name, run `approve-names` next. The workers
 read a changed file at their next step. A changed rule starts one discovery
-pass. If the file is missing or invalid, intake, evidence, metadata and
+pass. If the file is missing or invalid, intake, metadata and
 copies wait with the reason `schema_invalid`, reading waits, and the discovery
 process stops with the error. No task loses an attempt. Correct the file to
 continue.
@@ -793,7 +769,7 @@ python -m ops.library_funnel --psql-command <read-only-psql-wrapper> \
 
 The optional output file starts with mode 600. It records counts and IDs per
 source. Held assets have a holding admission or a private work result. Queued
-assets have a ready, claimed, waiting or blocked evidence, metadata, copies or
+assets have a ready, claimed, waiting or blocked metadata, copies or
 reading task. Published assets have a confirmed publication receipt. Cohorts
 can overlap. One asset can belong to more than one source. The database read
 uses a single snapshot. The report

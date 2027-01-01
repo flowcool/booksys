@@ -22,7 +22,7 @@ from library.stage_tasks import StageTasks
 
 # Collection has a 420 s pass and a further 180 s margin in the enclosing step.
 # A stage step must finish within its enclosing deadline; input size alone does not prove that it will fit.
-TIMEOUTS = dict(collection=600, intake=1200, evidence=280, metadata=1200, copies=3600, routing=300)
+TIMEOUTS = dict(collection=600, intake=1200, metadata=1200, copies=3600, routing=300)
 
 
 class StageRuntime:
@@ -49,6 +49,11 @@ class StageRuntime:
         store = self.tasks.store
         state = OperationalState(store._database)
         if self._business_checkpoint is None:
+            from library.work_items import WorkItems
+
+            with store._database.connection(write=True) as db:
+                store.verify(db)
+                WorkItems.retire_paid_evidence(db, now)
             self._business_checkpoint = state.discovery()
         previous = self._business_checkpoint
         checkpoint = dict(previous)
@@ -147,7 +152,7 @@ class StageRuntime:
         return count
 
     def actor(self, queue: str) -> Any:
-        business = queue in ('evidence', 'metadata', 'copies')
+        business = queue in ('metadata', 'copies')
         def execute(task: Task, stamp: datetime) -> Any:
             if task.stage == 'metadata':
                 self.business.providers.events.clear()
@@ -180,7 +185,7 @@ class StageRuntime:
     def queue_gate(self, stage: str, stamp: datetime) -> str:
         """Waits that hold for every task of the stage: NAS and the shared pyLoad budget."""
         from booksys_core.errors import CollectionError
-        if stage in ('intake', 'evidence', 'metadata', 'copies'):
+        if stage in ('intake', 'metadata', 'copies'):
             try:
                 series_blocks.refresh()
             except LibraryError:
@@ -203,8 +208,6 @@ class StageRuntime:
         closed = self.queue_gate(task.stage, stamp)
         if closed and (task.stage != 'copies' or closed == 'schema_invalid'):
             return closed
-        if task.stage == 'evidence':
-            return ''
         if task.stage in ('metadata', 'copies'):
             from library.admission import eligible_asset
             current = self.catalog.working_set('admit', {'assets': [task.entity]}, media=False)
@@ -238,10 +241,8 @@ class StageRuntime:
                 return ''  # Settle the queued task without a provider.
             webtoon = bool(webtoon_origins(current, task.entity))
             if task.stage == 'metadata' and not webtoon:
-                from library.evidence_stage import waiting_for_evidence
-
-                if waiting_for_evidence(current['assets'][task.entity], task.entity, stamp):
-                    return 'evidence_pending'
+                if task.input_revision.startswith('barcode:'):
+                    return ''
                 try:
                     budget = self.business.providers.admission
                     if budget is not None and budget.next_due(timestamp=stamp.timestamp()) > stamp.timestamp():

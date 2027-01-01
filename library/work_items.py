@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
-from uuid import uuid4
 
 from booksys_core.diagnostics import REASONS, WORK_STAGES, emit, opaque
 from library.postgres import Database, DeadlineConnection
@@ -159,6 +158,24 @@ class WorkItems:
             db.execute(DDL)
 
     @staticmethod
+    def retire_paid_evidence(db: DeadlineConnection, now: datetime) -> None:
+        """Close old paid tasks and release their metadata waits on upgrade."""
+        db.execute("""
+            WITH old AS (SELECT stage,item,state FROM work_items
+                WHERE stage='evidence' AND state NOT IN ('done','superseded') FOR UPDATE),
+            closed AS (UPDATE work_items w SET state='superseded',state_at=%s,
+                claimed_by=NULL,claimed_at=NULL,wait_reason='',last_error='',next_at=%s
+                FROM old WHERE (w.stage,w.item)=(old.stage,old.item)
+                RETURNING w.stage,w.item,old.state)
+            INSERT INTO work_events(stage,item,at,from_state,to_state,detail)
+            SELECT stage,item,%s,state,'superseded','Paid evidence removed' FROM closed
+            """, (now, now, now))
+        db.execute("""
+            UPDATE work_items SET next_at=%s WHERE stage='metadata' AND state='waiting'
+                AND wait_reason='evidence_pending' AND next_at>%s
+            """, (now, now))
+
+    @staticmethod
     def _stage(stage: str) -> str:
         if not NAME.fullmatch(stage):
             raise LibraryError('Invalid stage name')
@@ -231,7 +248,6 @@ class WorkItems:
         return 'superseded'
 
     def claim(self, stage: str, worker: str, *, now: datetime | None = None,
-              batch_phase: str = '', batch_members: list[str] | None = None,
               item: str | None = None, method: str | tuple[str, ...] | None = None,
               expired_methods: tuple[str, ...] = (), wait_for_stage: str | None = None,
               recovery_items: list[str] | None = None) -> Item | None:
@@ -242,7 +258,7 @@ class WorkItems:
         adult_only = adult_only_enabled()
         if adult_only and stage == 'collection':
             return None
-        priority = "CASE source WHEN 'new' THEN 0 WHEN 'unresolved' THEN 1 WHEN 'backfill' THEN 1 ELSE 2 END, " if stage == 'evidence' else ''
+        priority = ''
         if stage == 'reading-retire':
             # The catch-up of earlier publications must not delay a new one.
             priority = ("(SELECT created_at FROM copy_operations WHERE namespace='admission' AND id=work_items.input_rev)"
@@ -253,18 +269,6 @@ class WorkItems:
         expired = "state='claimed' AND claimed_at < %(n)s - make_interval(secs => %(l)s)"
         eligible = ("((state IN ('ready','waiting') OR (state='blocked' AND wait_reason='effect_uncertain')) AND next_at <= %(n)s)"
                     f" OR ({expired})")
-        if stage == 'evidence' and batch_phase == 'finished':
-            # Drain the saved results first. New work cannot join a finished batch and would defer at once, forever.
-            priority = 'CASE WHEN item=ANY(%(members)s) THEN 0 ELSE 1 END, ' + priority
-        if stage == 'evidence' and batch_phase:
-            # Held backfill stays unclaimed. A saved result is fresh proof for a terminal member.
-            if batch_phase == 'finished':
-                eligible = (f"(({eligible}) AND (item=ANY(%(members)s) OR source NOT IN ('backfill','unresolved')))"
-                            " OR (item=ANY(%(members)s) AND (state IN ('failed','done','blocked','superseded') "
-                            "OR (state='waiting' AND starts_with(last_error, 'batch_pending '))))")
-            else:
-                eligible = (f"({eligible}) AND item<>ALL(%(members)s) "
-                            "AND (%(collecting)s OR source NOT IN ('backfill','unresolved'))")
         parameters: dict[str, Any] = {'s': stage, 'n': at, 'l': self.lease_seconds_by_stage.get(stage, self.lease_seconds),
                                       'w': worker, 'recovery': worker}
         if item is not None:
@@ -282,12 +286,6 @@ class WorkItems:
             # One primary-key lookup per eligible candidate, without a join over the other stage's queue.
             eligible = (f"({eligible}) AND NOT coalesce((SELECT state IN ('ready','claimed','waiting')"
                         " FROM work_items prerequisite WHERE stage=%(prerequisite)s AND item=work_items.item), FALSE)")
-        if stage == 'evidence' and batch_phase:
-            parameters['members'] = batch_members or []
-            if batch_phase == 'finished':
-                parameters['recovery'] = f'{worker}-{uuid4().hex}'
-            else:
-                parameters['collecting'] = batch_phase == 'collecting'
         recovery_only = 'FALSE'
         scope_ctes = ''
         if adult_only and stage in SCOPED_STAGES:
@@ -295,10 +293,7 @@ class WorkItems:
             scope = 'item IN (SELECT item FROM adult_items)'
             parameters.update(adult_claim_parameters())
             exceptions = ''
-            if stage == 'evidence' and batch_phase == 'finished':
-                exceptions = ' OR item=ANY(%(members)s)'
-                recovery_only = f'NOT ({scope})'
-            elif stage == 'copies':
+            if stage == 'copies':
                 exceptions = """ OR (item, input_rev) IN (
                     SELECT op.asset, op.signature FROM copy_operations op
                     WHERE op.namespace='admission'
@@ -310,16 +305,14 @@ class WorkItems:
                 exceptions = ' OR item=ANY(%(reading_recovery)s)'
                 recovery_only = f'NOT ({scope})'
             eligible = f'({eligible}) AND (({scope}){exceptions})'
-        terminal = ("pick.state IN ('failed','done','blocked','superseded') AND pick.item=ANY(%(members)s)"
-                    if stage == 'evidence' and batch_phase == 'finished' else 'FALSE')
         with self._tx() as db:
             row = db.execute(
                 f"WITH {scope_ctes}pick AS (SELECT stage, item, state, ({recovery_only}) AS recovery_only"
                 f" FROM work_items WHERE stage=%(s)s AND ({eligible})"
                 f" ORDER BY {priority}ready_at, item LIMIT 1 FOR UPDATE SKIP LOCKED), "
                 "upd AS (UPDATE work_items w SET state='claimed', claimed_at=%(n)s, state_at=%(n)s, "
-                f"  claimed_by=CASE WHEN {terminal} THEN %(recovery)s ELSE %(w)s || ':' || gen_random_uuid()::text END, "
-                f"  attempts=CASE WHEN {terminal} THEN 1 ELSE w.attempts+1 END "
+                "  claimed_by=%(w)s || ':' || gen_random_uuid()::text, "
+                "  attempts=w.attempts+1 "
                 "  FROM pick WHERE w.stage=pick.stage AND w.item=pick.item "
                 "  RETURNING w.stage, w.item, w.input_rev, w.method, w.source, w.attempts, w.claimed_by, w.ready_at, "
                 "  pick.state AS before, pick.recovery_only), "

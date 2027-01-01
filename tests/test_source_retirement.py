@@ -209,7 +209,6 @@ class SourceRetirementTests(unittest.TestCase):
         self.assertFalse((self.library / self.record(asset)['admission']['target'] / 'book.cbz').exists())
 
     def test_no_stage_works_on_a_retired_source(self):
-        from library.evidence_stage import obligation
         from library.identification_limit import FIELD
         from library.metadata import enrich
         from library.stage_model import METHODS, Obligation, Task
@@ -229,13 +228,12 @@ class SourceRetirementTests(unittest.TestCase):
         with patch.dict('library.stage_model.METHODS', dict.fromkeys(('evidence', 'metadata', 'copies'), 'new')):
             closure = self.catalog.working_set('identify', {'assets': [asset]}, media=False)
             self.assertEqual(business.obligations(closure, asset, now=now), [])
-            self.assertIsNone(obligation(self.record(asset), asset, now))
         runtime = StageRuntime(self.base, self.reception, self.base / 'collector', providers=MagicMock(),
                                client=None, browser=None, isolated=True)
         providers = business.providers
         providers.events = []
         with patch.object(runtime, 'queue_gate', return_value=''):
-            for stage, expected in (('evidence', ''), ('metadata', ''), ('copies', 'superseded')):
+            for stage, expected in (('metadata', ''), ('copies', 'superseded')):
                 key = Obligation(stage, asset, 'late', METHODS[stage]).key
                 task = Task(key, stage, asset, 'late', METHODS[stage], now.isoformat(), now.isoformat())
                 self.assertEqual(runtime.ready(task, now), expected)
@@ -917,7 +915,7 @@ class SourceRetirementTests(unittest.TestCase):
                 patch('library.origins.archive_source_stamp', side_effect=opened) as stamp, \
                 patch('library.origins.verify_source_identity', side_effect=opened) as verify:
             for asset in self.assets:
-                for stage in ('evidence', 'metadata', 'copies', 'reading'):
+                for stage in ('metadata', 'copies', 'reading'):
                     with self.subTest(stage=stage, asset=self.assets.index(asset)):
                         reads = stage == 'reading'
                         work = reading.work if reads else self.work

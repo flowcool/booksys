@@ -10,12 +10,13 @@ if TYPE_CHECKING:
     from library.postgres import Database
     from library.work_items import WorkItems
 
-SUPPORTED = frozenset({'intake', 'evidence', 'metadata', 'copies', 'routing', 'collection'})
+SUPPORTED = frozenset({'intake', 'metadata', 'copies', 'routing', 'collection'})
 MAX_ATTEMPTS = dict.fromkeys(SUPPORTED, 3)
 
 
 def work_stages() -> frozenset[str]:
     names = frozenset(name for name in os.environ.get('BOOKSYS_WORK_STAGES', '').split(',') if name)
+    names = names - {'evidence'}  # Accept the previous deployment's stage list.
     unknown = names - SUPPORTED
     if unknown:
         raise LibraryError('Stage not yet supported on work_items: ' + ','.join(sorted(unknown)))
