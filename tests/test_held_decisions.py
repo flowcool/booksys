@@ -60,10 +60,10 @@ class HeldDecisions(unittest.TestCase):
 
     def test_conflict(self):
         book = reading.Candidate('a', '', reading.Path(), 'BD', 'Sample', '1', '')
-        records = {'other': {'asset': 'b', 'target': book.naming().target(), 'pending': False}}
-        with self.assertRaises(WorkHeld) as held:
+        key = book.series_key + ':other'
+        records = {key: {'asset': 'b', 'target': book.naming().target(), 'pending': False}}
+        with self.assertRaises(reading.PrivateReadingCopy) as held:
             reading.ReadingPublisher.choose_target(book, records)
-        self.assertIsInstance(held.exception, reading.PrivateReadingCopy)
         worker = Mock()
         worker.publisher.journal.return_value = records, {}, {}
         worker.reading_scope.return_value = True, True
@@ -76,7 +76,30 @@ class HeldDecisions(unittest.TestCase):
             settled = ReadingContinuous.publish(worker, task, datetime.now(timezone.utc))
         self.assertEqual(settled.outcome, 'done')
         worker.publisher.replace.assert_not_called()
-        self.assertEqual(records['other']['asset'], 'b')
+        self.assertEqual(records[key]['asset'], 'b')
+
+    def test_conflicts_remain_held(self):
+        book = reading.Candidate('a', '', reading.Path(), 'BD', 'Sample', '1', '')
+        target = book.naming().target()
+        for path, pending in ((target, True), (str(reading.Path(target).with_name('other.cbz')), False)):
+            key = book.series_key + ':other' if pending else 'other'
+            records = {key: {'asset': 'b', 'target': path, 'pending': pending}}
+            with self.assertRaises(WorkHeld) as held:
+                reading.ReadingPublisher.choose_target(book, records)
+            self.assertNotIsInstance(held.exception, reading.PrivateReadingCopy)
+        for target in (target, reading.INTAKE_PREFIX + 'b' * 64 + '/sample.cbz'):
+            records = {book.issue_key: {'asset': 'b', 'target': target, 'pending': True}}
+            with self.assertRaises(WorkHeld):
+                reading.named_reservation(records, book, {}, {})
+        publisher = Mock()
+        old = {'asset': 'b', 'target': 'manga/Sample/other.cbz', 'pending': False}
+        journal = reading.Journal({'other': old}, {}, {})
+        publisher.journal.return_value = journal
+        publisher.root = reading.Path('/example')
+        publisher.state = reading.Path('/example')
+        with patch('library.reading.lock'), self.assertRaises(WorkHeld) as held:
+            reading.ReadingPublisher.replace(publisher, 'other', journal, book)
+        self.assertNotIsInstance(held.exception, reading.PrivateReadingCopy)
 
     def test_integral(self):
         key = 'a' * 64

@@ -61,10 +61,7 @@ class PublicationWithdrawn(LibraryError):
 
 
 class PrivateReadingCopy(WorkHeld):
-    """Keep the incoming admission private when the journal owns the destination."""
-
-    def __init__(self, message: str):
-        super().__init__(message, reason='conflict_wait', hold='reading_private_copy')
+    """Keep the incoming admission private when a confirmed publication owns the destination."""
 
 
 class ReadingSelectionPending(LibraryError):
@@ -106,6 +103,8 @@ def named_reservation(records: dict[str, Record], book: Candidate,
                       locations: dict[str, tuple[str, str]],
                       legacy_keys: dict[str, str]) -> Record | None:
     def verify(prior: Record | None) -> Record | None:
+        if prior is not None and prior['asset'] != book.asset and prior['pending']:
+            raise WorkHeld('Reading publication remains unconfirmed', reason='conflict_wait')
         if (prior is not None and prior['asset'] != book.asset and book.naming().chapter
                 and not (book.naming().volume or book.naming().issue)):
             raise WorkHeld('Reading chapter is reserved for a different asset', reason='conflict_wait')
@@ -167,7 +166,6 @@ class Candidate:
     source_identity: FileIdentity | None = None
     exact: bool = False  # The operator approved this path: never publish at another one.
     exposure: Callable[[], AbstractContextManager[None]] = field(default=nullcontext, compare=False, repr=False)
-
     compare_integral: bool = False
     catalogue_issue: bool = False
     keep_published: bool = False
@@ -268,7 +266,6 @@ def confirmed_family(store: Any, asset: dict[str, Any], records: dict[str, Recor
 
     result = asset.get('work_result') or {}
     fields = result.get('work') or {}
-
     series = fields.get('series')
     if (asset.get('contested') or 'family' in (asset.get('overrides') or {})
             or fields.get('family') not in UNKNOWN_FAMILY or not series
@@ -316,14 +313,13 @@ def select_candidate(catalog: Catalog, library: Path, asset_id: str, records: di
         raise content_screen.ScreenedPublication()
     result = asset.get('work_result') or {}
     fields = result.get('work') or {}
-    family = ''
-    if result.get('status') in COMIC_STATUSES and fields.get('family') in (None, '', 'Unknown family'):
-        if family := confirmed_family(store, asset, records, locations):
-            asset = {**asset, 'work_result': {**result, 'work': {**fields, 'family': family}}}
+    family = (confirmed_family(store, asset, records, locations) if result.get('status') in COMIC_STATUSES
+              and fields.get('family') in (None, '', 'Unknown family') else '')
+    if family:
+        asset = {**asset, 'work_result': {**result, 'work': {**fields, 'family': family}}}
     book = describe_asset(catalog, asset_id, asset, allow_integrals=allow_integrals,
                           allow_catalogue_one_shots=allow_catalogue_one_shots)
-    if family:
-        book = replace(book, keep_published=True)
+    book = replace(book, keep_published=True) if family else book
     prior = named_reservation(records, book, locations or {}, legacy_keys or {})
     if prior is not None and not (allow_scan_review and book.scan_comparable):
         return prior
@@ -668,7 +664,7 @@ class ReadingPublisher:
         same = [(Path(path).parent, alias or key) for key, (path, alias) in effective.items()
                 if path_key(path.rpartition('/')[0]) == folder_key]
         if folder.name != ONE_SHOTS and any(not identity.startswith(allowed) for _, identity in same):
-            raise PrivateReadingCopy('Reading series folder conflicts with a different series')
+            raise WorkHeld('Reading series folder conflicts with a different series', reason='conflict_wait')
         exact_folders = {parent for parent, _ in same}
         if len(exact_folders) == 1:
             folder = next(iter(exact_folders))
@@ -676,11 +672,13 @@ class ReadingPublisher:
         if folder != target.parent:
             filename = folder.name + filename.removeprefix(target.parent.name)
         relative = (folder / filename).as_posix()
-        reserved_paths = {record['target'] for record in records.values()}
-        reserved_paths.update(path for path, _ in effective.values())
         relative_key = path_key(relative)
-        if any(path_key(reserved) == relative_key for reserved in reserved_paths):
-            raise PrivateReadingCopy('Reading target conflicts with a prior publication')
+        occupied = [record for key, record in records.items()
+                    if relative_key in (path_key(record['target']), path_key(effective[key][0]))]
+        if any(record['pending'] for record in occupied):
+            raise WorkHeld('Reading publication remains unconfirmed', reason='conflict_wait')
+        if occupied:
+            raise PrivateReadingCopy('Reading target conflicts with a prior publication', reason='conflict_wait')
         return relative
 
     def target(self, book: Candidate) -> str:
@@ -913,7 +911,7 @@ class ReadingPublisher:
                 raise PublicationWithdrawn('Operator excluded this duplicate before its publication')
             target = self.root / target_path(journal.locations.get(issue, (old['target'], ''))[0])
             if target.parent.parent.name != Path(book.naming().target()).parts[0]:
-                raise PrivateReadingCopy('Replacement changes the reading family root')
+                raise WorkHeld('Replacement changes the reading family root', reason='conflict_wait')
             collision(target)
             self.directory(target.parent.parent)
             self.directory(target.parent)

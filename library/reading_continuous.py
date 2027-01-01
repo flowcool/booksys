@@ -492,6 +492,8 @@ class ReadingContinuous:
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
             collision(target)
             return not (target.exists() or target.is_symlink())
+        except PrivateReadingCopy:
+            return True
         except (LibraryError, OSError):
             return False
 

@@ -82,8 +82,7 @@ def source_chapter(state: dict[str, Any], key: str) -> dict[str, Any] | None:
     if not any(origin['path'].startswith('telegram-archive/' + scope + '/')
                for scope in os.environ['BOOKSYS_OPERATOR_NAME_SOURCES'].split(',') if scope in ADULT_SCOPES):
         return None
-    label = numbered_label(filename)
-    if not label:
+    if not (label := numbered_label(filename)):
         return None
     series, number = label
     return {**(asset.get('work_result') or {}), 'status': 'series_identified', 'reason_code': CHAPTER_ACCEPTED,
