@@ -14,7 +14,7 @@ from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
 from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
-from library.work_identity import informative, normalized
+from library.work_identity import classify_work, informative, normalized
 
 METHOD = 'printed-series-volume-abc-v1'
 STATUS = 'series_identified'
@@ -333,17 +333,58 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
             current['field_conflicts'] = {}
             current['concordant_candidates'] = []
             current['provenance'] = [{**row, 'method': METHOD} for row in decision['series_proof']['records']]
+            if previous and previous.get('status') == STATUS:
+                retain_series_classification(current, previous)
         else:
             current.pop('identification_method', None)
     elif previous and previous.get('status') == STATUS:
         retain_series(current, previous)
 
 
+def retain_series_classification(current: dict[str, Any], previous: dict[str, Any]) -> None:
+    """Keep sourced classification when a new proof confirms the same series and volume."""
+    old, work = previous['work'], current['work']
+    classification = previous.get('classification') or {}
+    prior = classification.get('provenance') or []
+    approved = classify_work(old, prior)
+    family = approved['family']
+    if (family is None or family != classification.get('family')
+            or old.get('family') not in (family, 'BD_X18')
+            or {'family', 'adult'} & approved['field_conflicts'].keys()):
+        return
+    if old.get('family') == 'BD_X18' and approved['adult'] is not True:
+        return
+    if any(old.get(field) and work.get(field) and normalized(old[field], field) != normalized(work[field], field)
+           for field in ('title', 'author', 'publisher')):
+        return
+
+    # Keep fresh sourced assertions and let the existing publication conflict guards decide.
+    fresh = [{'field': field, 'value': row[field], 'source': row['source'], 'url': row['url']}
+             for row in current['series_proof']['records'] if row.get('source') and row.get('url')
+             for field in ('family', 'adult') if row.get(field) is not None]
+    resolved = classify_work(work, [*prior, *fresh])
+    new_family = work.get('family')
+    if ('family' not in resolved['field_conflicts']
+            and new_family not in (None, '', 'Unknown family', family, 'BD_X18')):
+        resolved['field_conflicts']['family'] = [
+            *[row for row in resolved['provenance'] if row['field'] == 'family'],
+            {'field': 'family', 'value': new_family, 'source': METHOD}]
+        resolved['family'] = None
+    current['classification'] = resolved
+    current['field_conflicts'].update(resolved['field_conflicts'])
+    if resolved['field_conflicts'].keys() & {'family', 'adult'}:
+        return
+    if new_family != 'BD_X18':
+        work['family'] = old['family']
+    if resolved['adult'] is not None:
+        work['adult'] = resolved['adult']
+
+
 def retain_series(current: dict[str, Any], previous: dict[str, Any]) -> None:
     # Unavailable providers may leave the album search open. Retain proven
     # series until new conflicting evidence or an explicit method requeue.
     for field in ('status', 'work', 'reason', 'reason_code', 'identification_method',
-                  'series_proof', 'provenance', 'concordant_candidates', 'field_conflicts'):
+                  'series_proof', 'provenance', 'concordant_candidates', 'field_conflicts', 'classification'):
         if field in previous:
             current[field] = previous[field]
 
