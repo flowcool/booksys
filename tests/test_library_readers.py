@@ -394,6 +394,38 @@ print(json.dumps({'limit': limit}))
                     self.assertEqual(result['pages'], 1)
 
     @unittest.skipUnless(shutil.which('pdfimages') and shutil.which('pdftoppm'), 'Poppler required')
+    def test_pdf_with_jpeg2000_page_passes_cbz_readback(self):
+        from library.readers import sha256
+        from library.transform import transform_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, staging, destination = root / 'volume.pdf', root / 'work', root / 'copy'
+            staging.mkdir()
+            destination.mkdir()
+            image = io.BytesIO()
+            Image.new('RGB', (72, 72), 'red').save(image, format='JPEG2000')
+            with pikepdf.new() as document:
+                page = document.add_blank_page(page_size=(72, 72))
+                picture = pikepdf.Stream(document, image.getvalue(), Type=pikepdf.Name.XObject,
+                    Subtype=pikepdf.Name.Image, Width=72, Height=72, ColorSpace=pikepdf.Name.DeviceRGB,
+                    BitsPerComponent=8, Filter=pikepdf.Name.JPXDecode)
+                page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=picture))
+                page.obj.Contents = document.make_stream(b'q 72 0 0 72 0 0 cm /Im0 Do Q')
+                document.save(source)
+
+            original_hash = sha256(source)
+            with patch('library.decode.WORK_ROOT', str(staging)):
+                proof = transform_archive(source, destination, b'<ComicInfo/>', original_hash)
+            self.assertEqual(proof['pages'], 1)
+            self.assertEqual(sha256(source), original_hash)
+            with zipfile.ZipFile(destination / 'book.cbz') as archive:
+                self.assertEqual(archive.namelist(), ['000001.jpg', 'ComicInfo.xml'])
+                with Image.open(io.BytesIO(archive.read('000001.jpg'))) as rendered:
+                    self.assertEqual(rendered.format, 'JPEG')
+                    self.assertEqual(rendered.size, (150, 150))
+
+    @unittest.skipUnless(shutil.which('pdfimages') and shutil.which('pdftoppm'), 'Poppler required')
     def test_pdf_does_not_extract_one_long_image_again_for_each_page(self):
         from library import pdf_pages
 

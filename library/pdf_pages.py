@@ -19,7 +19,8 @@ RESOLUTION = 150.0
 # The readback refuses 100 million pixels. JPEG refuses a side of 65,536 pixels.
 MAX_PIXELS = 99_000_000
 MAX_SIDE = 65_000
-IMAGE_SUFFIXES = ('.jpg', '.png', '.jp2', '.tif')
+# Only retain formats accepted by CBZ readback; render other PDF image formats.
+IMAGE_SUFFIXES = ('.jpg', '.png')
 
 
 def run_poppler(argv: list[str], *, step: str, timeout: int) -> bytes:
@@ -156,7 +157,7 @@ def convert_pdf_pages(path: Path, sink: Callable[[str, bytes], None],
         if len(extracted) != count or len(images) != count:
             with pikepdf.open(path) as pdf:
                 extracted = {page: image for page, image in extracted.items()
-                             if image.suffix in ('.jpg', '.png') and single_image_page(pdf.pages[page - 1])}
+                             if single_image_page(pdf.pages[page - 1])}
         for index in wanted:
             if index in extracted:
                 image = extracted[index]
