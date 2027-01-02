@@ -298,6 +298,17 @@ def run(args: argparse.Namespace, lane: str = '', channel: Connection | None = N
                             if stop.is_set():
                                 break
                             stamp = datetime.now(timezone.utc)
+                            if (actor.queue == 'metadata' and runtime.business.providers.bdnex is not None
+                                    and time.monotonic() >= next_check.get('bdnex', 0)):
+                                next_check['bdnex'] = time.monotonic() + 60
+                                try:
+                                    from library.dependency_recovery import DependencyRecovery
+                                    DependencyRecovery(args.root/'state/dependency-readiness.yaml').probe_bdnex(
+                                        runtime.business.providers.bdnex, at=stamp.timestamp())
+                                except (LibraryError, OSError) as exc:
+                                    emit(service=service, stage='diagnostics', queue=actor.queue, code='degraded',
+                                         **exception_details(exc))
+                                stamp = datetime.now(timezone.utc)  # Keep the task claim time independent of probe latency.
                             if actor.queue == 'collection':
                                 from booksys_core.scheduler import ScheduledCalls
                                 try:

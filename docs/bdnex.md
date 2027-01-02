@@ -162,6 +162,13 @@ responses to 64 KiB. The timeout is five seconds, with a 60-second local
 cooldown after failure. A request can carry optional identity hints. The service
 can return a decision tied to a reference in its candidate list. Redirects and ambient HTTP proxies are disabled.
 
+After a failed metadata match, discovery records the persisted BDneX failure
+time. Only the metadata role checks private recovery. It uses a synthetic
+authenticated match at most once per minute while the failure is outstanding.
+A validated reply from the pinned engine proves recovery. The health endpoint
+alone cannot qualify it. An exhausted task can reopen once per recovery episode
+after all its failed dependencies have recovered.
+
 `POST /v1/family` uses the same authentication and size limits. Send schema
 `1`, the label series and the issue number. The read-only lookup returns the
 album IDs, series, numbers and titles from the full warm index. It binds the

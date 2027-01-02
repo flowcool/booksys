@@ -110,8 +110,12 @@ class BusinessStages:
                         and prior.get('method') == obligation.method
                         and prior.get('evidence') == evidence_version(state['assets'][key])):
                     from library.dependency_recovery import DependencyRecovery
-                    proof = DependencyRecovery(self.catalog.directory/'dependency-readiness.yaml',
-                                               database=backend._database).proof(failures)
+                    recovery = DependencyRecovery(self.catalog.directory/'dependency-readiness.yaml',
+                                                  database=backend._database)
+                    # Retain the original match failure, including episodes recorded before this upgrade.
+                    if 'bdnex' in failures:
+                        recovery.observe('bdnex', available=False, at=failures['bdnex'])
+                    proof = recovery.proof(failures)
                     with backend._database.connection(write=True) as db:
                         current = db.execute('SELECT w.state,w.input_rev,m.evaluation,w.next_at FROM work_items w '
                                              'LEFT JOIN asset_metadata m ON m.asset=w.item '
