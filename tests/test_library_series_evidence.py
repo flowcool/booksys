@@ -112,6 +112,22 @@ class SeriesEvidenceTests(unittest.TestCase):
                     self.assertEqual(result['classification']['family'], 'Manga')
                     self.assertEqual(result['classification']['provenance'], assertions)
 
+            # The current origin family can conflict even when bibliographic records have no family field.
+            state['origins']['o']['family'] = 'BD'
+            prior = previous
+            for _ in range(2):
+                item['work_result'] = {'status': 'review', 'work': {}}
+                with patch('library.series_evidence.query', return_value=[record]):
+                    apply(state, ASSET, None, previous=prior)
+                prior = item['work_result']
+                self.assertEqual(set(prior['field_conflicts']), {'family'})
+            state['origins']['o']['family'] = 'Manga'
+            item['work_result'] = {'status': 'review', 'work': {}}
+            with patch('library.series_evidence.query', return_value=[record]):
+                apply(state, ASSET, None, previous=prior)
+            self.assertEqual(item['work_result']['field_conflicts'], {})
+            self.assertEqual(item['work_result']['work']['family'], 'BD_X18')
+
             # The next qualified family or adult contradiction must reach the existing hold guards.
             item['work_result'] = {'status': 'review', 'work': {}}
             state['origins']['o']['family'] = 'BD'
@@ -121,6 +137,24 @@ class SeriesEvidenceTests(unittest.TestCase):
             self.assertEqual(result['work']['family'], 'BD')
             self.assertNotIn('adult', result['work'])
             self.assertEqual(set(result['field_conflicts']), {'family', 'adult'})
+
+            for rows in ([{**record, 'family': 'BD', 'adult': False}], [], [record]):
+                with patch('library.series_evidence.query', return_value=rows):
+                    prior = result
+                    item['work_result'] = {'status': 'review', 'work': {}}
+                    apply(state, ASSET, None, previous=prior)
+                    result = item['work_result']
+                    self.assertEqual(set(result['field_conflicts']), {'family', 'adult'})
+
+            state['origins']['o']['family'] = 'Manga'
+            with patch('library.series_evidence.query', return_value=[{**record, 'family': 'Manga', 'adult': True}]):
+                prior = result
+                item['work_result'] = {'status': 'review', 'work': {}}
+                apply(state, ASSET, None, previous=prior)
+            result = item['work_result']
+            self.assertEqual(result['field_conflicts'], {})
+            self.assertEqual(result['work']['family'], 'BD_X18')
+            self.assertIs(result['work']['adult'], True)
 
     def test_only_a_b_or_c_proves_number(self):
         for label, item, originals, record, rule in (

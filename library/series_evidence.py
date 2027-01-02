@@ -345,24 +345,37 @@ def retain_series_classification(current: dict[str, Any], previous: dict[str, An
     """Keep sourced classification when a new proof confirms the same series and volume."""
     old, work = previous['work'], current['work']
     classification = previous.get('classification') or {}
-    prior = classification.get('provenance') or []
+    provenance = classification.get('provenance') or []
+    prior = [row for row in provenance if row.get('method') != METHOD]
     approved = classify_work(old, prior)
     family = approved['family']
-    if (family is None or family != classification.get('family')
-            or old.get('family') not in (family, 'BD_X18')
-            or {'family', 'adult'} & approved['field_conflicts'].keys()):
+    if family is None or {'family', 'adult'} & approved['field_conflicts'].keys():
         return
-    if old.get('family') == 'BD_X18' and approved['adult'] is not True:
+    conflicted = {'family', 'adult'} & (classification.get('field_conflicts') or {}).keys()
+    if not conflicted and (family != classification.get('family') or old.get('family') not in (family, 'BD_X18')):
+        return
+    adult_route = (old.get('family') == 'BD_X18' or any(
+        row.get('field') == 'adult' and row.get('value') is True and row.get('source') == 'publisher'
+        for row in approved['provenance']))
+    if adult_route and approved['adult'] is not True:
         return
     if any(old.get(field) and work.get(field) and normalized(old[field], field) != normalized(work[field], field)
            for field in ('title', 'author', 'publisher')):
         return
 
-    # Keep fresh sourced assertions and let the existing publication conflict guards decide.
-    fresh = [{'field': field, 'value': row[field], 'source': row['source'], 'url': row['url']}
-             for row in current['series_proof']['records'] if row.get('source') and row.get('url')
-             for field in ('family', 'adult') if row.get(field) is not None]
-    resolved = classify_work(work, [*prior, *fresh])
+    # Reuse the last qualified assertion until that source supplies a new value.
+    # Keep the reviewed assertions separate from the series-search assertions.
+    fresh = {(row['field'], row['source'], row['url']): row for row in provenance if row.get('method') == METHOD}
+    for row in current['series_proof']['records']:
+        if not row.get('source') or not row.get('url'):
+            continue
+        for field in ('family', 'adult'):
+            value = row.get(field)
+            if ((field == 'family' and value in ('BD', 'Manga', 'Comics'))
+                    or (field == 'adult' and isinstance(value, bool))):
+                fresh[field, row['source'], row['url']] = {
+                    'field': field, 'value': value, 'source': row['source'], 'url': row['url'], 'method': METHOD}
+    resolved = classify_work(work, [*prior, *fresh.values()])
     new_family = work.get('family')
     if ('family' not in resolved['field_conflicts']
             and new_family not in (None, '', 'Unknown family', family, 'BD_X18')):
@@ -375,7 +388,7 @@ def retain_series_classification(current: dict[str, Any], previous: dict[str, An
     if resolved['field_conflicts'].keys() & {'family', 'adult'}:
         return
     if new_family != 'BD_X18':
-        work['family'] = old['family']
+        work['family'] = 'BD_X18' if adult_route else family
     if resolved['adult'] is not None:
         work['adult'] = resolved['adult']
 
