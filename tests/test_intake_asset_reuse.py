@@ -86,6 +86,7 @@ class IntakeAssetReuseTests(unittest.TestCase):
     def test_new_intake_scan_rearms_one_retry_without_losing_previous_codes(self) -> None:
         from library.business_stages import _pending_barcode
         from library.file_pages import BARCODE_METHOD
+        from library.printed_model import single_printed_isbn
 
         content = comic()
         key = hashlib.sha256(content).hexdigest()
@@ -94,6 +95,8 @@ class IntakeAssetReuseTests(unittest.TestCase):
         hit = {'page': 1, 'member': '001.png', 'isbn': '9781569319017'}
         state['assets'][key]['barcode'] = {'method': BARCODE_METHOD, 'asset_sha256': key,
             'codes': [hit], 'incomplete': True, 'retried': True, 'scanned_at': '2026-01-01T00:00:00+00:00'}
+        state['assets'][key]['printed'] = {'asset': key, 'status': 'ok', 'pages': [
+            {'page': 1, 'text': 'ISBN ' + hit['isbn']}]}
         self.catalog.save(state, expected=state['revision'])
         with patch('library.readers.scan_barcodes', return_value={
                 'method': BARCODE_METHOD, 'asset_sha256': key, 'codes': [], 'incomplete': True,
@@ -102,6 +105,21 @@ class IntakeAssetReuseTests(unittest.TestCase):
         saved = self.catalog.get('assets', key)
         assert saved is not None
         self.assertEqual(_pending_barcode(saved, key)['codes'], [hit])
+
+        other = {**hit, 'isbn': '9780306406157'}
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, 'w') as archive:
+            archive.writestr('member.cbz', content)
+        with patch('library.readers.scan_barcodes', return_value={
+                'method': BARCODE_METHOD, 'asset_sha256': key, 'codes': [other], 'incomplete': False,
+                'scanned_at': '2027-01-02T00:00:00+00:00'}):
+            self.ingest(3, bundle.getvalue(), bundle=True)
+        complete = self.catalog.get('assets', key)
+        assert complete is not None
+        self.assertEqual(complete['barcode']['codes'], [hit, other])
+        self.assertFalse(_pending_barcode(complete, key))
+        self.assertIsNone(single_printed_isbn(complete))
+        self.assertIn(other['isbn'], complete['printed']['pages'][0]['text'])
 
     def test_t2_different_bytes_stay_distinct(self) -> None:
         hashes = []

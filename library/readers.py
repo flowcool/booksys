@@ -117,8 +117,13 @@ def refresh_intake_barcode(asset: dict[str, Any], result: dict[str, Any]) -> Non
     fresh = current_barcode(result, key)
     if not fresh or not prior.get('incomplete') or fresh is prior:
         return
+    from library.file_evidence import printed_evidence
+
     retained = prior.get('codes', [])
-    asset['barcode'] = {**fresh, 'codes': retained + [hit for hit in fresh['codes'] if hit not in retained]}
+    codes = retained + [hit for hit in fresh.get('codes', []) if hit not in retained]
+    asset['barcode'] = {**fresh, 'codes': codes}
+    if codes != retained:
+        asset['printed'] = printed_evidence(key, asset['barcode'], [], asset.get('printed'))
 
 
 def current_barcode(asset: dict[str, Any], asset_id: str) -> dict[str, Any]:
