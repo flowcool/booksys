@@ -67,6 +67,36 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertEqual(result['pages'][0], previous['pages'][0])
         self.assertEqual(result['pages'][1]['text'], 'ISBN 9781569319017')
 
+    def test_incomplete_retry_preserves_codes_and_yields_to_ordinary_metadata(self):
+        state = empty()
+        key = add(state, 1)
+        hit = {'page': 2, 'member': '02.jpg', 'isbn': '9781569319017'}
+        barcode = {'method': BARCODE_METHOD, 'asset_sha256': key,
+                   'codes': [hit], 'incomplete': True,
+                   'scanned_at': (self.now - timedelta(minutes=10)).isoformat()}
+        state['assets'][key]['barcode'] = barcode
+        runtime, work = self.runtime(state)
+        self.addCleanup(work.close)
+        runtime.discover_business(now=self.now)
+        with (patch('library.origins.resolve_asset', return_value=self.root / 'fixture.cbz'),
+              patch('library.decode.run', side_effect=OSError('decoder unavailable'))):
+            self.assertEqual(runtime.actor('metadata').step(now=self.now), 'done')
+        saved = runtime.catalog.backend().get('assets', key, media=False)
+        self.assertEqual(saved['barcode']['codes'], [hit])
+        self.assertTrue(saved['barcode']['incomplete'])
+        state['assets'][key] = saved
+        later = self.now + timedelta(days=1)
+        self.assertIsNone(runtime.business._next_discovery(saved, key, self.now))
+        tasks = runtime.business.obligations(state, key, now=later)
+        metadata = [task for task in tasks if task.stage == 'metadata']
+        self.assertEqual(len(metadata), 1)
+        self.assertFalse(metadata[0].input_revision.startswith('barcode:'))
+
+        # A fresh intake scan gets its own chance even for the same file.
+        saved['barcode'] = {**barcode, 'scanned_at': later.isoformat()}
+        fresh = runtime.business.obligations(state, key, now=later + timedelta(minutes=5))
+        self.assertTrue(any(task.input_revision.startswith('barcode:') for task in fresh))
+
     def test_incomplete_barcode_retries_in_metadata_without_losing_paid_evidence(self):
         state = empty()
         key = add(state, 1)

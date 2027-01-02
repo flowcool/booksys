@@ -25,6 +25,14 @@ from library.webtoons import webtoon_origins
 from library.work_items import WorkItems
 
 
+def _pending_barcode(asset: dict[str, Any], key: str) -> dict[str, Any]:
+    """Retry an incomplete intake scan once per asset and scan method."""
+    from library.readers import current_barcode
+
+    barcode = current_barcode(asset, key)
+    return barcode if barcode.get('incomplete') and not barcode.get('retried') else {}
+
+
 class BusinessStages:
     def __init__(self, catalog: Catalog, reception: Path, library: Path, providers: Providers,
                  *, capacity: Capacity | None = None, isolated: bool = False):
@@ -57,8 +65,6 @@ class BusinessStages:
 
     @staticmethod
     def _next_discovery(asset: dict[str, Any], key: str, now: datetime) -> float | None:
-        from library.readers import current_barcode
-
         prior = asset.get('stage_metadata') or {}
         dates = []
         if prior.get('next_at'):
@@ -67,8 +73,7 @@ class BusinessStages:
             legacy = asset.get('automation') or {}
             if legacy.get('method') == METHOD:
                 dates.append(legacy.get('next_attempt', 0))
-        barcode = current_barcode(asset, key)
-        if barcode.get('incomplete') and (scanned := barcode.get('scanned_at')):
+        if scanned := _pending_barcode(asset, key).get('scanned_at'):
             dates.append(datetime.fromisoformat(scanned).timestamp() + 300)
         return min((date for date in dates if date > now.timestamp()), default=None)
 
@@ -214,11 +219,8 @@ class BusinessStages:
         if (manual or operator_names.approved(asset)
                 or (recorded.get('series_proof') or {}).get('method') == operator_names.SOURCE_CHAPTER):
             metadata_due = False
-        from library.readers import current_barcode
-
-        barcode = current_barcode(asset, key)
-        if (has_valid_origin and not manual
-                and barcode.get('incomplete') and barcode.get('scanned_at')
+        barcode = _pending_barcode(asset, key)
+        if (has_valid_origin and not manual and barcode.get('scanned_at')
                 and datetime.fromisoformat(barcode['scanned_at']) + timedelta(minutes=5) <= now):
             result.append(Obligation('metadata', key, 'barcode:' + digest(barcode), METHODS['metadata'], due_at=now))
         elif metadata_due:
@@ -253,12 +255,12 @@ class BusinessStages:
             if task.input_revision.startswith('barcode:'):
                 from library.file_evidence import printed_evidence
                 from library.origins import resolve_asset
-                from library.readers import current_barcode, scan_barcodes
+                from library.readers import scan_barcodes
 
                 state = self.catalog.working_set('identify', {'assets': [task.entity]}, media=False)
                 asset = state['assets'][task.entity]
-                prior = current_barcode(asset, task.entity)
-                if (not prior.get('incomplete') or task.input_revision != 'barcode:' + digest(prior)
+                prior = _pending_barcode(asset, task.entity)
+                if (not prior or task.input_revision != 'barcode:' + digest(prior)
                         or not eligible(state, task.entity) or source_retired(asset)
                         or operator_names.name_required(state, task.entity) or manual_reason(asset)):
                     return StepResult('done')
@@ -267,6 +269,8 @@ class BusinessStages:
                     barcode = scan_barcodes(path, task.entity, asset)
                 except (LibraryError, OSError):
                     barcode = {**prior, 'scanned_at': instant(now)}
+                if barcode.get('incomplete'):
+                    barcode['retried'] = True
                 barcode['codes'] = prior.get('codes', []) + [hit for hit in barcode.get('codes', [])
                                                             if hit not in prior.get('codes', [])]
                 asset['barcode'] = barcode
