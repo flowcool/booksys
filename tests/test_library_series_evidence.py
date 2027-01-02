@@ -121,6 +121,14 @@ class SeriesEvidenceTests(unittest.TestCase):
                     apply(state, ASSET, None, previous=prior)
                 prior = item['work_result']
                 self.assertEqual(set(prior['field_conflicts']), {'family'})
+            # Adding a Manga origin leaves the existing contrary BD hint unresolved.
+            item['origins'].append('m')
+            state['origins']['m'] = {'path': 'Example Series T19.cbz', 'family': 'Manga'}
+            item['work_result'] = {'status': 'review', 'work': {}}
+            with patch('library.series_evidence.query', return_value=[record]):
+                apply(state, ASSET, None, previous=prior)
+            prior = item['work_result']
+            self.assertEqual(set(prior['field_conflicts']), {'family'})
             state['origins']['o']['family'] = 'Manga'
             item['work_result'] = {'status': 'review', 'work': {}}
             with patch('library.series_evidence.query', return_value=[record]):
@@ -129,6 +137,7 @@ class SeriesEvidenceTests(unittest.TestCase):
             self.assertEqual(item['work_result']['work']['family'], 'BD_X18')
 
             # The next qualified family or adult contradiction must reach the existing hold guards.
+            item['origins'].remove('m')
             item['work_result'] = {'status': 'review', 'work': {}}
             state['origins']['o']['family'] = 'BD'
             with patch('library.series_evidence.query', return_value=[{**record, 'family': 'BD', 'adult': False}]):

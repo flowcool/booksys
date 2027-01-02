@@ -123,7 +123,7 @@ def _adult_source(telegram: dict[str, Any], path: str, name: str) -> bool:
     return False
 
 
-def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
+def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str, set[str]]:
     asset = state['assets'][key]
     names = []
     families = set()
@@ -157,12 +157,12 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
             families.add(candidate['family'])
     # A conflicting family signal cannot bypass the US comics exclusion.
     if 'Comics' in families:
-        return names, 'Comics'
+        return names, 'Comics', families
     if adult:
-        return names, 'BD_X18'
+        return names, 'BD_X18', families
     if len(families) == 1:
-        return names, next(iter(families))
-    return names, 'Unknown family'
+        return names, next(iter(families)), families
+    return names, 'Unknown family', families
 
 
 def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any]], *,
@@ -289,7 +289,7 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
     current = asset['work_result']
     if current.get('status') in ('webtoon', 'periodical') or current.get('collection') == 'webtoon':
         return
-    names, family = original_context(state, key)
+    names, family, families = original_context(state, key)
     enabled = family != 'Comics' and os.environ.get('BOOKSYS_SERIES_IDENTIFIED') == '1'
     codes = visible_codes(asset)
     if len(codes) < 2 and (family == 'Comics' or current['status'] == 'identified' or not readings(asset)):
@@ -334,14 +334,14 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
             current['concordant_candidates'] = []
             current['provenance'] = [{**row, 'method': METHOD} for row in decision['series_proof']['records']]
             if previous and previous.get('status') == STATUS:
-                retain_series_classification(current, previous)
+                retain_series_classification(current, previous, families)
         else:
             current.pop('identification_method', None)
     elif previous and previous.get('status') == STATUS:
         retain_series(current, previous)
 
 
-def retain_series_classification(current: dict[str, Any], previous: dict[str, Any]) -> None:
+def retain_series_classification(current: dict[str, Any], previous: dict[str, Any], families: set[str]) -> None:
     """Keep sourced classification when a new proof confirms the same series and volume."""
     old, work = previous['work'], current['work']
     classification = previous.get('classification') or {}
@@ -377,11 +377,11 @@ def retain_series_classification(current: dict[str, Any], previous: dict[str, An
                     'field': field, 'value': value, 'source': row['source'], 'url': row['url'], 'method': METHOD}
     resolved = classify_work(work, [*prior, *fresh.values()])
     new_family = work.get('family')
-    if ('family' not in resolved['field_conflicts']
-            and new_family not in (None, '', 'Unknown family', family, 'BD_X18')):
+    opposing = families - {family}
+    if 'family' not in resolved['field_conflicts'] and opposing:
         resolved['field_conflicts']['family'] = [
             *[row for row in resolved['provenance'] if row['field'] == 'family'],
-            {'field': 'family', 'value': new_family, 'source': METHOD}]
+            *[{'field': 'family', 'value': value, 'source': METHOD} for value in sorted(opposing)]]
         resolved['family'] = None
     current['classification'] = resolved
     current['field_conflicts'].update(resolved['field_conflicts'])
