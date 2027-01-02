@@ -698,7 +698,7 @@ It lists the recorded files that each rule names:
 | `would_block` | The rule blocks this file at the next stage. |
 | `already_blocked` | An operator rule blocked this file. |
 | `already_screened` | The text screen excluded this file before. The rule changes nothing. |
-| `would_delete` | With `BOOKSYS_SOURCE_RETIREMENT=adult`, workers delete the published file at `path`, then private copies and sources. The publication record reserves the book permanently. |
+| `would_delete` | With source retirement set to `adult` or `telegram`, workers delete the published file at `path`, then private copies and sources of eligible adult Telegram assets. The publication record reserves the book permanently. |
 | `published` | The rule does not schedule deletion. |
 | `not_changed` | The file is or was classified without a publication, or is excluded for another reason. Reading excludes a classified file when it tries to publish it. |
 

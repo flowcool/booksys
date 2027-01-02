@@ -25,7 +25,7 @@ from library.telegram_pull import receipt_origin
 from library.work_items import WorkItems, WorkWait
 from tests.postgres_fixture import create_catalog
 from tests.reading_journal_fixture import set_publications
-from tests.test_operator_names import add, approval, double, row
+from tests.test_operator_names import add, approval, double, row, standard, standard_list
 
 
 class SettingTests(unittest.TestCase):
@@ -33,13 +33,21 @@ class SettingTests(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop(source_retirement.SETTING, None)
             self.assertFalse(source_retirement.automatic())
-            for value, expected in (('off', False), ('adult', True)):
+            for value, expected in (('off', False), ('adult', True), ('telegram', True)):
                 os.environ[source_retirement.SETTING] = value
                 self.assertEqual(source_retirement.automatic(), expected)
             for value in ('all', '1', ''):
                 os.environ[source_retirement.SETTING] = value
                 with self.assertRaises(LibraryError):
                     source_retirement.automatic()
+
+    def test_manual_cli_scope_defaults_to_adult(self):
+        from library.cli import parser
+
+        arguments = ['--state', 'state', 'retire-sources', '--library', 'library']
+        with patch.dict(os.environ, {source_retirement.SETTING: 'telegram'}):
+            self.assertEqual(parser().parse_args(arguments).scope, 'adult')
+            self.assertEqual(parser().parse_args(arguments + ['--scope', 'telegram']).scope, 'telegram')
 
 
 @unittest.skipUnless(os.environ.get('BOOKSYS_TEST_PG_DSN_FILE'), 'isolated PostgreSQL required')
@@ -167,6 +175,86 @@ class SourceRetirementTests(unittest.TestCase):
                     else:
                         self.assertEqual(self.service().retire_step(), "done")
                         self.assertFalse(self.files[0].exists())
+
+    def test_telegram_scope_retires_only_published_standard_telegram_sources(self):
+        from library.intake import external_origins
+        from library.operator_names import approve_names
+        from test_library_readers import image_bytes
+
+        scope = self.archive / 'BD_FrBe'
+        scope.mkdir()
+        standard_assets, sources = [], []
+        manifest = [{'name': '001.png', 'size': len(image_bytes()), 'sha256': hashlib.sha256(image_bytes()).hexdigest()}]
+        for index in (4, 5):
+            source = scope / f'{index}_file.cbz'
+            with zipfile.ZipFile(source, 'w') as book:
+                book.comment = str(index).encode()
+                book.writestr('001.png', image_bytes())
+            asset = hashlib.sha256(source.read_bytes()).hexdigest()
+            self.save(lambda state: add(state, index, scope='BD_FrBe', digest=asset,
+                                       size=source.stat().st_size, page_manifest=manifest, assertions=[]))
+            standard_assets.append(asset)
+            sources.append(source)
+        published, duplicate = standard_assets
+        approved = standard_list(self.base,
+            standard(published, 'bd/Plain Saga/Plain Saga v01.cbz', volume='1'))
+        self.assertEqual(approve_names(self.catalog, approved, 'review', apply_changes=True)['assets'],
+                         {'approved': [published]})
+        self.admit(published)
+        worker = self.service(sources=False)
+        self.assertEqual(worker.step(), 'done')
+        self.assertEqual(worker.retire_step(), 'done')
+        approved = standard_list(self.base, standard(duplicate, '', decision='DOUBLON', kept=published))
+        self.assertEqual(approve_names(self.catalog, approved, 'review', apply_changes=True)['assets'],
+                         {'excluded': [duplicate]})
+
+        listed = self.base / 'lot.txt'
+        listed.write_text(f'{published}\n{duplicate}\n')
+        self.assertEqual(retire_sources(self.catalog, self.library, assets=listed)['refused_counts'],
+                         {'standard_file': 2})
+        report = retire_sources(self.catalog, self.library, assets=listed, scope='telegram')
+        self.assertEqual(report['scope'], 'telegram')
+        self.assertEqual([row['asset'] for row in report['eligible']], [published])
+        self.assertEqual(report['refused'], {'standard_file': [duplicate]})
+        discovered = retire_sources(self.catalog, self.library, scope='telegram')
+        self.assertEqual([row['asset'] for row in discovered['eligible']], [published])
+        self.assertNotIn(duplicate, discovered['refused'].get('standard_file', []))
+
+        # A personal copy linked to the published asset stops every source effect.
+        personal = self.originals / 'personal.cbz'
+        personal.write_bytes(sources[0].read_bytes())
+        oid, origin = next(external_origins(self.originals))
+        telegram_oid, = self.record(published)['origins']
+        def link(state):
+            state['origins'][oid] = {**origin, 'availability': 'validated', 'sha256': published}
+            state['assets'][published]['origins'].append(oid)
+        self.save(link)
+        listed.write_text(published + '\n')
+        for links in ([telegram_oid, oid], [oid]):
+            self.save(lambda state: state['assets'][published].update(origins=links))
+            report = retire_sources(self.catalog, self.library, assets=listed, scope='telegram', apply_changes=True)
+            self.assertEqual(report['refused'], {'source_unsupported': [published]})
+            self.assertTrue(sources[0].is_file() and personal.is_file())
+        self.save(lambda state: state['assets'][published].update(origins=[telegram_oid]))
+
+        # Discovery reopens a completed private retirement in the wider scope.
+        worker = ReadingContinuous(self.catalog, self.library, self.reading, self.cutoff,
+                                   reception=self.reception, retire_sources=True, source_scope='telegram')
+        self.addCleanup(worker.close)
+        worker.retire_step(claim=False)
+        self.assertEqual(self.queue(published)[0], 'ready')
+        public = self.public(published).read_bytes()
+        report = retire_sources(self.catalog, self.library, assets=listed, scope='telegram', apply_changes=True)
+        self.assertEqual([row['asset'] for row in report['retired']], [published])
+        self.assertFalse(sources[0].exists())
+        self.assertEqual(self.public(published).read_bytes(), public)
+        self.assertTrue(sources[1].exists() and personal.exists())
+        self.assertEqual(self.availability(published), ['retired'])
+        receipt, = self.record(published)['source_retirement']['sources']
+        self.assertEqual((receipt['origin'], receipt['sha256']), (telegram_oid, published))
+        self.assertEqual(receipt['reading']['sha256'], hashlib.sha256(public).hexdigest())
+        self.assertEqual(worker.retire_step(discover=False), 'done')
+        self.assertTrue(personal.exists())
 
     def test_worker_deletes_the_source_after_the_private_copy(self):
         asset = self.publish()

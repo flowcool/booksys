@@ -112,8 +112,9 @@ def service(catalog: Catalog, library: Path, reception: Path | None = None) -> R
     backfill = os.environ.get('BOOKSYS_READING_BACKFILL', '0')
     if backfill not in ('0', '1'):
         raise LibraryError('BOOKSYS_READING_BACKFILL must be 0 or 1')
+    scope = source_retirement.configured_scope()
     return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception,
-                             backfill=backfill == '1', retire_sources=source_retirement.automatic())
+                             backfill=backfill == '1', retire_sources=scope != 'off', source_scope=scope)
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -129,7 +130,7 @@ def cutoff_at(setting: str) -> datetime:
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
                  cutoff: datetime, *, reception: Path | None = None, backfill: bool = False,
-                 retire_sources: bool = False):
+                 retire_sources: bool = False, source_scope: str = 'adult'):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
         # Backfill admits committed admissions from before the cutoff, including journals without committed_at.
         self.backfill = backfill
@@ -146,7 +147,7 @@ class ReadingContinuous:
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
-        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher)
+        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher, scope=source_scope)
                         if self.retirement and retire_sources else None)
         self.retirement_after = ''
         self.records: dict[str, Record] = {}
@@ -318,8 +319,8 @@ class ReadingContinuous:
                      OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || %(suffix)s || sources.files)
                      OR {source_retirement.recheck('TRUE')})
             ORDER BY a.id
-            """, {**source_retirement.parameters(), 'assets': assets, 'method': RETIRE_METHOD,
-                  'suffix': source_retirement.METHOD}).fetchall()
+            """, {**source_retirement.parameters(self.sources.scope), 'assets': assets, 'method': RETIRE_METHOD,
+                  'suffix': source_retirement.METHOD + ('telegram:' if self.sources.scope == 'telegram' else '')}).fetchall()
         if operator:
             rows += source_retirement.operator_work(db, RETIRE_METHOD + source_retirement.METHOD)
         return rows

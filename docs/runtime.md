@@ -286,11 +286,14 @@ and their reconstruction seals.
 
 ## Retirement of adult sources
 
-`BOOKSYS_SOURCE_RETIREMENT` selects the automatic deletion of adult source files.
+`BOOKSYS_SOURCE_RETIREMENT` selects the automatic deletion of Telegram source files.
 Spec 0001 defines the rules. The values are:
 
 - `off` (default): keep all sources.
 - `adult`: delete the eligible files of the adult Telegram feeds.
+- `telegram`: delete the eligible files of published assets from all configured
+  Telegram feeds. Personal files and mixed personal/Telegram assets keep all
+  sources. Operator exclusions and duplicates keep the adult scope.
 - `all`: refused at start. pyLoad packages, multipart sets and bundles still
   need their source files.
 
@@ -335,12 +338,14 @@ the command below. A read-only or absent mount makes the item wait.
 
 ### First lot
 
-Title blocks require `BOOKSYS_SOURCE_RETIREMENT=adult` even for manual retirement.
-Other rules ignore the setting in this command. The scope
-is always `adult`. It previews by default and writes nothing:
+Title blocks require automatic source retirement (`adult` or `telegram`) even
+for manual retirement. Other rules ignore the setting in this command. The
+default scope is `adult`. Pass `--scope telegram` to preview published standard
+Telegram sources as well. It previews by default and writes nothing:
 
 ```sh
 python -m library.cli --state STATE retire-sources --library LIBRARY --limit 20
+python -m library.cli --state STATE retire-sources --library LIBRARY --scope telegram --limit 20
 ```
 
 The report gives the eligible assets, files and bytes, and the refused assets
@@ -353,6 +358,8 @@ a file, one on each line, then apply that exact list:
 ```sh
 python -m library.cli --state STATE retire-sources --library LIBRARY --assets lot.txt
 python -m library.cli --state STATE retire-sources --library LIBRARY --assets lot.txt --apply
+python -m library.cli --state STATE retire-sources --library LIBRARY --scope telegram --assets lot.txt
+python -m library.cli --state STATE retire-sources --library LIBRARY --scope telegram --assets lot.txt --apply
 ```
 
 `--apply` needs an exact `--assets` list. `--limit` is for the preview only. The
@@ -362,8 +369,9 @@ and reports the completed assets. Run the same command again to resume. `busy` m
 ### Recovery and rollback
 
 The deletion is final. Only a storage snapshot or a new download can return a source.
-Set the variable to `off` to stop. Work that has started keeps its intent. The
-command finishes it.
+Set the variable to `adult` to stop new standard retirements or `off` to stop all
+source retirements. Work that has started keeps its intent. Settle it with the
+command using the original scope before reverting the release.
 
 The asset field `source_retirement` holds the receipts. The origin availability
 is `retiring` after the intent and `retired` after the deletion. A release before

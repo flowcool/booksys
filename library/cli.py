@@ -63,7 +63,9 @@ def parser() -> argparse.ArgumentParser:
     restore = commands.add_parser('restore-duplicate', help='Reverse one operator duplicate exclusion')
     restore.add_argument('asset')
     restore.add_argument('--apply', action='store_true', help='Commit; the default only previews')
-    sources = commands.add_parser('retire-sources', help='Delete adult source files that are no longer needed')
+    sources = commands.add_parser('retire-sources', help='Delete eligible Telegram source files that are no longer needed')
+    sources.add_argument('--scope', choices=('adult', 'telegram'), default='adult',
+                         help='adult by default; telegram includes standard published Telegram files')
     sources.add_argument('--library', type=Path, required=True)
     sources.add_argument('--assets', type=Path, help='File with the exact asset SHA-256 values, one on each line')
     sources.add_argument('--limit', type=int, help='Stop the preview after this many eligible assets')
@@ -193,7 +195,7 @@ def run(args: argparse.Namespace) -> Any:
         from library.source_retirement import retire_sources
 
         return retire_sources(store, args.library, assets=args.assets, limit=args.limit, quick=args.quick,
-                              apply_changes=args.apply)
+                              apply_changes=args.apply, scope=args.scope)
     if args.command == 'clear-content-block':
         from library.operator_names import clear_content_block
 

@@ -1,4 +1,4 @@
-"""Delete downloaded adult sources after a verified publication or an operator exclusion.
+"""Delete downloaded Telegram sources after a verified publication or an adult operator exclusion.
 
 The catalogue records the intent before the first deletion and one receipt for each deleted
 source. A source in either state is final: no stage reads it or asks for it again.
@@ -44,7 +44,7 @@ SETTING_OFF = 'source_retirement_off'
 PAGE = 64
 MAX_LIST_BYTES = 8 * 1024**2
 
-# One digest for the adult Telegram sources that the asset can still lose.
+# One digest for the scoped Telegram sources that the asset can still lose.
 FILES = """(SELECT md5(string_agg(src.id, ',' ORDER BY src.id)) FROM asset_origin link
             JOIN origins src ON src.id=link.target
             WHERE link.source=a.id AND src.availability IN ('validated','retiring')
@@ -67,19 +67,31 @@ def recheck(published: str) -> str:
                 OR (w.wait_reason=%(work_pending)s AND NOT {other_work('a.id', published)})))"""
 
 
-def automatic() -> bool:
+def configured_scope() -> str:
     value = os.environ.get(SETTING, 'off')
     if value == 'all':
         raise LibraryError(SETTING + '=all is refused: pyLoad packages, multipart sets and bundles '
                            'still need their source files')
-    if value not in ('off', 'adult'):
-        raise LibraryError(SETTING + ' must be off or adult')
-    return value == 'adult'
+    if value not in ('off', 'adult', 'telegram'):
+        raise LibraryError(SETTING + ' must be off, adult or telegram')
+    return value
 
 
-def parameters() -> dict[str, Any]:
-    prefixes = [prefix for scope in ADULT_SCOPES for prefix in (
-        f'external:{ARCHIVE_PREFIX}{scope}/', f'external:booksys/telegram/{SCOPES[scope][0]}_')]
+def automatic() -> bool:
+    return configured_scope() != 'off'
+
+
+def telegram_scopes(scope: str) -> tuple[str, ...]:
+    if scope == 'adult':
+        return ADULT_SCOPES
+    if scope == 'telegram':
+        return tuple(SCOPES)
+    raise LibraryError('Source retirement scope must be adult or telegram')
+
+
+def parameters(scope: str = 'adult') -> dict[str, Any]:
+    prefixes = [prefix for channel in telegram_scopes(scope) for prefix in (
+        f'external:{ARCHIVE_PREFIX}{channel}/', f'external:booksys/telegram/{SCOPES[channel][0]}_')]
     return {'prefixes': [prefix.replace('_', r'\_') + '%' for prefix in prefixes], 'setting_off': SETTING_OFF,
             'work_pending': WORK_PENDING, 'stages': STAGES, 'active': list(ACTIVE), 'duplicate': DUPLICATE,
             'screen': content_screen.REASON, 'blocked': BLOCKED, 'page': PAGE}
@@ -186,7 +198,9 @@ def _entry(name: str, directory: int) -> FileIdentity | None:
 
 
 class SourceRetirement:
-    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher):
+    def __init__(self, catalog: Catalog, library: Path, reading: ReadingPublisher, *, scope: str = 'adult'):
+        telegram_scopes(scope)
+        self.scope = scope
         self.catalog, self.root, self.reading = catalog, library.resolve(), reading
         self.store = catalog.backend()
         self.operations = CopyOperations(self.store._database, 'admission')
@@ -218,14 +232,15 @@ class SourceRetirement:
         return plan
 
     # -- checks. They never write --
-    @staticmethod
-    def _reason(state: dict[str, Any], key: str) -> str:
+    def _reason(self, state: dict[str, Any], key: str) -> str:
         asset = state['assets'].get(key)
         if asset is None:
             raise SourceHeld('unknown_asset')
-        # A standard decision keeps its files, also when its channel becomes adult later.
+        # A standard decision permits source retirement only in the wider scope and after publication.
         if any((proof or {}).get('standard') for proof in (
-                asset.get('operator_duplicate'), (asset.get('work_result') or {}).get('operator_name'))):
+                asset.get('operator_duplicate'), (asset.get('work_result') or {}).get('operator_name'))) and (
+                self.scope != 'telegram' or asset.get('disposition') in ('exclude', 'defer')
+                or content_screen.operator_blocked(asset) or operator_names.duplicate(asset)):
             raise SourceHeld('standard_file')
         if content_screen.operator_blocked(asset):
             return BLOCKED
@@ -321,6 +336,7 @@ class SourceRetirement:
     def _sources(self, plan: Plan, key: str, pending: dict[str, Any], *, hashes: bool) -> None:
         origins = plan.state['origins']
         started = {row['origin'] for row in pending.get('sources', ())}
+        scopes = telegram_scopes(self.scope if plan.reason == PUBLISHED else 'adult')
         for oid in plan.state['assets'][key]['origins']:
             origin = origins[oid]
             availability = origin.get('availability')
@@ -331,7 +347,7 @@ class SourceRetirement:
             telegram = origin.get('telegram')
             if (not isinstance(telegram, dict) or telegram.get('sha256') != key or origin.get('parent_origin')
                     or any(origin.get(name) for name in ('bundle', 'source_parts'))
-                    or not adult_origin({oid: origin}, scopes=ADULT_SCOPES)
+                    or not adult_origin({oid: origin}, scopes=scopes)
                     or not (is_archive_origin(origin) or Path(origin['path']).parent == telegram_origin_folder(
                         telegram['channel'], telegram['message']))):
                 raise SourceHeld('source_unsupported')
@@ -551,8 +567,8 @@ class SourceRetirement:
             return result
 
 
-def candidates(catalog: Catalog, reading: ReadingPublisher) -> list[str]:
-    """List assets with a present adult source that have a publication or an operator exclusion."""
+def candidates(catalog: Catalog, reading: ReadingPublisher, *, scope: str = 'adult') -> list[str]:
+    """List scoped publications and adult operator exclusions with present sources."""
     published = [row['asset'] for row in reading.records().values()]
     with catalog.backend()._database.connection() as db:
         return [key for key, in db.execute(f"""
@@ -561,8 +577,11 @@ def candidates(catalog: Catalog, reading: ReadingPublisher) -> list[str]:
                     OR (a.disposition_reason=%(screen)s
                         AND jsonb_typeof(e.details::jsonb->'operator_block')='object'))))
               AND {FILES} IS NOT NULL
+              AND (a.disposition IS DISTINCT FROM 'exclude' OR EXISTS (
+                   SELECT 1 FROM asset_origin link JOIN origins src ON src.id=link.target
+                   WHERE link.source=a.id AND src.source_ref LIKE ANY(%(adult_prefixes)s)))
             ORDER BY a.id
-            """, {**parameters(), 'published': published})]
+            """, {**parameters(scope), 'adult_prefixes': parameters()['prefixes'], 'published': published})]
 
 
 def read_assets(path: Path) -> list[str]:
@@ -575,8 +594,8 @@ def read_assets(path: Path) -> list[str]:
 
 
 def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = None, limit: int | None = None,
-                   quick: bool = False, apply_changes: bool = False) -> dict[str, Any]:
-    """Preview or apply one lot of adult sources. The automatic setting has no effect here."""
+                   quick: bool = False, apply_changes: bool = False, scope: str = 'adult') -> dict[str, Any]:
+    """Preview or apply one lot of Telegram sources. The automatic scope has no effect here."""
     if limit is not None and limit < 1:
         raise LibraryError('Source limit must be positive')
     if apply_changes and (quick or assets is None or limit is not None):
@@ -584,8 +603,8 @@ def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = Non
     reading = configured(catalog.directory)
     if reading is None:
         raise LibraryError('Source retirement requires the reading root and its journal')
-    retirement = SourceRetirement(catalog, library, reading)
-    keys = read_assets(assets) if assets else candidates(catalog, reading)
+    retirement = SourceRetirement(catalog, library, reading, scope=scope)
+    keys = read_assets(assets) if assets else candidates(catalog, reading, scope=scope)
     accepted: list[dict[str, Any]] = []
     refused: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
@@ -616,7 +635,7 @@ def retire_sources(catalog: Catalog, library: Path, *, assets: Path | None = Non
                         'private_bytes': sum(row['private_bytes'] for row in rows)}
                for reason in (PUBLISHED, DUPLICATE, BLOCKED)
                if (rows := [row for row in accepted if row['reason'] == reason])}
-    return {'applied': apply_changes, 'scope': 'adult', 'hashes_checked': not quick, 'candidates': len(keys),
+    return {'applied': apply_changes, 'scope': scope, 'hashes_checked': not quick, 'candidates': len(keys),
             'examined': len(accepted) + len(errors) + sum(map(len, refused.values())),
             'retired' if apply_changes else 'eligible': accepted, 'bytes': sum(row['bytes'] for row in accepted),
             'classes': classes, 'refused_counts': {reason: len(rows) for reason, rows in refused.items()}, 'refused': refused, 'errors': errors}
