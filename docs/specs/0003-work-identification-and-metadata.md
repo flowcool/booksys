@@ -318,8 +318,9 @@ The running implementation is not evidence that this accepted change is delivere
     a provider call or a publication. Only the operator command
     `clear-content-block` can remove the exclusion of an exact file.
     Run the preview before each new title. Only a title match also excludes
-    a published book. With `BOOKSYS_SOURCE_RETIREMENT=adult`, delete the public
-    file first, then private copies and sources. Keep the reservation.
+    a published book. With `BOOKSYS_SOURCE_RETIREMENT=adult` or `telegram`, delete
+    the public file first, then private copies and sources of eligible adult
+    Telegram assets. Keep the reservation.
     Deletion of a published book is final.
     For names and patterns, keep a published file even when its private copy goes
     back to the holding area. Report it to the operator. The proof is a committed

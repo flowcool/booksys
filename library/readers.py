@@ -110,6 +110,22 @@ def scan_barcodes(path: Path, asset_hash: str, asset: dict[str, Any], *,
         result = {'method': BARCODE_METHOD, 'codes': [], 'incomplete': True}
     return {**result, 'asset_sha256': asset_hash, 'scanned_at': now()}
 
+def refresh_intake_barcode(asset: dict[str, Any], result: dict[str, Any]) -> None:
+    """A fresh intake scan replaces incomplete evidence and starts its own retry budget."""
+    key = result['sha256']
+    prior = current_barcode(asset, key)
+    fresh = current_barcode(result, key)
+    if not fresh or not prior.get('incomplete') or fresh is prior:
+        return
+    from library.file_evidence import printed_evidence
+
+    retained = prior.get('codes', [])
+    codes = retained + [hit for hit in fresh.get('codes', []) if hit not in retained]
+    asset['barcode'] = {**fresh, 'codes': codes}
+    if codes != retained:
+        asset['printed'] = printed_evidence(key, asset['barcode'], [], asset.get('printed'))
+
+
 def current_barcode(asset: dict[str, Any], asset_id: str) -> dict[str, Any]:
     from library.file_pages import BARCODE_METHOD
 

@@ -140,6 +140,9 @@ class HeldReadingPipeline(unittest.TestCase):
                 self.admission.publish_asset(self.key)
                 self.assertEqual(self.run_reading(), 'blocked')
                 self.assertEqual(len(self.publisher.records()), reserved)
+                # A free destination is not proof that a rejected cover has been corrected.
+                self.worker.discover(self.now, self.publisher.records(), priority=[self.key], full=False)
+                self.assertEqual(self.worker.work.counts('reading'), {'reading': {'blocked': 1}})
         row, = self.publisher.records().values()
         self.assertTrue(row['pending'])
         private, = (self.reading / reading.INTAKE_PREFIX / self.key).iterdir()

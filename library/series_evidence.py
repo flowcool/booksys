@@ -14,7 +14,7 @@ from library.names import parse_name
 from library.primitives import LibraryError
 from library.series_catalogue import query, volume
 from library.telegram_paths import ADULT_SCOPES, ARCHIVE_PREFIX, SCOPES
-from library.work_identity import informative, normalized
+from library.work_identity import classify_work, informative, normalized
 
 METHOD = 'printed-series-volume-abc-v1'
 STATUS = 'series_identified'
@@ -123,7 +123,7 @@ def _adult_source(telegram: dict[str, Any], path: str, name: str) -> bool:
     return False
 
 
-def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
+def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str, set[str]]:
     asset = state['assets'][key]
     names = []
     families = set()
@@ -157,12 +157,12 @@ def original_context(state: dict[str, Any], key: str) -> tuple[list[str], str]:
             families.add(candidate['family'])
     # A conflicting family signal cannot bypass the US comics exclusion.
     if 'Comics' in families:
-        return names, 'Comics'
+        return names, 'Comics', families
     if adult:
-        return names, 'BD_X18'
+        return names, 'BD_X18', families
     if len(families) == 1:
-        return names, next(iter(families))
-    return names, 'Unknown family'
+        return names, next(iter(families)), families
+    return names, 'Unknown family', families
 
 
 def decide(asset: dict[str, Any], originals: list[str], rows: list[dict[str, Any]], *,
@@ -289,7 +289,7 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
     current = asset['work_result']
     if current.get('status') in ('webtoon', 'periodical') or current.get('collection') == 'webtoon':
         return
-    names, family = original_context(state, key)
+    names, family, families = original_context(state, key)
     enabled = family != 'Comics' and os.environ.get('BOOKSYS_SERIES_IDENTIFIED') == '1'
     codes = visible_codes(asset)
     if len(codes) < 2 and (family == 'Comics' or current['status'] == 'identified' or not readings(asset)):
@@ -333,17 +333,71 @@ def apply(state: dict[str, Any], key: str, providers: Any, *, previous: dict[str
             current['field_conflicts'] = {}
             current['concordant_candidates'] = []
             current['provenance'] = [{**row, 'method': METHOD} for row in decision['series_proof']['records']]
+            if previous and previous.get('status') == STATUS:
+                retain_series_classification(current, previous, families)
         else:
             current.pop('identification_method', None)
     elif previous and previous.get('status') == STATUS:
         retain_series(current, previous)
 
 
+def retain_series_classification(current: dict[str, Any], previous: dict[str, Any], families: set[str]) -> None:
+    """Keep sourced classification when a new proof confirms the same series and volume."""
+    old, work = previous['work'], current['work']
+    classification = previous.get('classification') or {}
+    provenance = classification.get('provenance') or []
+    prior = [row for row in provenance if row.get('method') != METHOD]
+    approved = classify_work(old, prior)
+    family = approved['family']
+    if family is None or {'family', 'adult'} & approved['field_conflicts'].keys():
+        return
+    conflicted = {'family', 'adult'} & (classification.get('field_conflicts') or {}).keys()
+    if not conflicted and (family != classification.get('family') or old.get('family') not in (family, 'BD_X18')):
+        return
+    adult_route = (old.get('family') == 'BD_X18' or any(
+        row.get('field') == 'adult' and row.get('value') is True and row.get('source') == 'publisher'
+        for row in approved['provenance']))
+    if adult_route and approved['adult'] is not True:
+        return
+    if any(old.get(field) and work.get(field) and normalized(old[field], field) != normalized(work[field], field)
+           for field in ('title', 'author', 'publisher')):
+        return
+
+    # Reuse the last qualified assertion until that source supplies a new value.
+    # Keep the reviewed assertions separate from the series-search assertions.
+    fresh = {(row['field'], row['source'], row['url']): row for row in provenance if row.get('method') == METHOD}
+    for row in current['series_proof']['records']:
+        if not row.get('source') or not row.get('url'):
+            continue
+        for field in ('family', 'adult'):
+            value = row.get(field)
+            if ((field == 'family' and value in ('BD', 'Manga', 'Comics'))
+                    or (field == 'adult' and isinstance(value, bool))):
+                fresh[field, row['source'], row['url']] = {
+                    'field': field, 'value': value, 'source': row['source'], 'url': row['url'], 'method': METHOD}
+    resolved = classify_work(work, [*prior, *fresh.values()])
+    new_family = work.get('family')
+    opposing = families - {family}
+    if 'family' not in resolved['field_conflicts'] and opposing:
+        resolved['field_conflicts']['family'] = [
+            *[row for row in resolved['provenance'] if row['field'] == 'family'],
+            *[{'field': 'family', 'value': value, 'source': METHOD} for value in sorted(opposing)]]
+        resolved['family'] = None
+    current['classification'] = resolved
+    current['field_conflicts'].update(resolved['field_conflicts'])
+    if resolved['field_conflicts'].keys() & {'family', 'adult'}:
+        return
+    if new_family != 'BD_X18':
+        work['family'] = 'BD_X18' if adult_route else family
+    if resolved['adult'] is not None:
+        work['adult'] = resolved['adult']
+
+
 def retain_series(current: dict[str, Any], previous: dict[str, Any]) -> None:
     # Unavailable providers may leave the album search open. Retain proven
     # series until new conflicting evidence or an explicit method requeue.
     for field in ('status', 'work', 'reason', 'reason_code', 'identification_method',
-                  'series_proof', 'provenance', 'concordant_candidates', 'field_conflicts'):
+                  'series_proof', 'provenance', 'concordant_candidates', 'field_conflicts', 'classification'):
         if field in previous:
             current[field] = previous[field]
 

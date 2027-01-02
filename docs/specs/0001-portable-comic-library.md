@@ -6,7 +6,7 @@ See the [architecture](../architecture.md) and the
 
 Keep a local library usable without Bookys or a specific reading application.
 Process tracked Booksys PDF, CBZ and CBR inputs and finished single-volume ZIP
-and RAR page archives. Preserve original downloads, except the adult sources
+and RAR page archives. Preserve original downloads, except the Telegram sources
 that [source retirement](#adult-source-retirement) deletes.
 Track completed Telegram receipts as reception input. Validate the retained
 file through the shared external reader before metadata or copy work starts.
@@ -118,28 +118,34 @@ or changed, the private CBZ stays.
 ## Adult source retirement
 
 Florent decision 2026-12-29. The final reading CBZ replaces the downloaded adult
-source. The deployment setting is off by default. It names its scope. Only
-`adult` exists: the direct files of the adult Telegram feeds.
+source. The deployment setting is off by default. It names its scope.
+`adult` accepts the direct files of the adult Telegram feeds. Florent decision
+2026-12-30: `telegram` also accepts direct files from the configured standard
+Telegram feeds after a verified publication. Personal originals stay outside
+both scopes.
 
 Three classes are eligible:
 
 - A published asset. Its reading receipt is committed, its public file has the
-  SHA-256 of that receipt now, and its private CBZ is already retired.
+  SHA-256 of that receipt now, and its private CBZ is already retired. In
+  `telegram` scope this also includes approved standard names.
 - An operator duplicate (`DOUBLON`). The same publication checks apply to the kept
   copy, which must not be excluded or be a duplicate of another asset. The
   duplicate must have no reading receipt of its own. Booksys also deletes its
   private CBZ files. A duplicate that reader selection found alone is not in
-  this class.
+  this class. Only adult Telegram sources qualify.
 - An asset that an operator series rule blocks. No publication is necessary. With
   a reading receipt, only a title match permits deletion. Delete the public
   file first, then the private copies and the source. Keep the reservation.
-  The automatic text screen alone does not make an asset eligible.
+  The automatic text screen alone does not make an asset eligible. Only adult
+  Telegram sources qualify.
 
 All linked files of the asset must pass, or none is deleted. Each file must be a
 regular file under its source root, without a symbolic link, with the size and
 SHA-256 of the intake receipt. No other asset or origin can use it, and no work
 can be active for the asset. Bundles, bundle members, multipart sets, pyLoad
-downloads and files outside the adult feeds are not eligible.
+downloads and personal files are not eligible. An asset with a personal origin
+keeps every source file, including its Telegram origins.
 
 Private CBZ files include the retained generations. The fiche stays.
 

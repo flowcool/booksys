@@ -15,7 +15,7 @@ import yaml
 from library.bundle_worker import POLICY, MAX_SOURCE, MAX_CHILD, MAX_TOTAL
 from library.relocation import matches_retained
 from library.primitives import LibraryError, atomic_yaml, digest, now, sync_dir
-from library.readers import fingerprint, sha256, inspect_file, READER_POLICY
+from library.readers import refresh_intake_barcode, fingerprint, sha256, inspect_file, READER_POLICY
 
 
 
@@ -306,6 +306,7 @@ def record_bundle(state: dict[str, Any], directory: Path, manifest: dict[str, An
                     load_asset(member['sha256'], cid)
                 asset = state['assets'].setdefault(member['sha256'], {**result, 'origins': [],
                     'assertions': [], 'overrides': {}, 'disposition': 'pending', 'captured_hints': {}})
+                refresh_intake_barcode(asset, result)
                 if not asset['assertions']:
                     for field, xml_field in (('genres', 'Genre'), ('public', 'AgeRating')):
                         raw = result.get('embedded', {}).get(xml_field)

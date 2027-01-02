@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from statistics import median
 from time import monotonic
-from typing import Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
 import psycopg
 
@@ -58,6 +58,32 @@ AdmissionInputs = dict[str, tuple[str, str, str]]
 Value = TypeVar('Value')
 
 
+def bdnex_intake_album(book: Candidate, result: dict[str, Any]) -> str | None:
+    """Return the album for BDneX intake, or None for direct publication."""
+    if os.getenv('BOOKSYS_BDNEX_INTAKE') != '1' or book.family != 'BD' or book.exact:
+        return None
+    naming = book.naming()
+    if naming.is_adult or naming.kind != 'numbered' or naming.chapter:
+        return None
+
+    from library.french_metadata import page_id
+    from library.work_enrichment import PRINTED_ISBN_METHOD, accepted_bedetheque_albums
+
+    albums = {page_id(url, 'album') for url in accepted_bedetheque_albums(result)}
+    for row in result.get('provenance', []):
+        if row.get('source') == 'bedetheque':
+            basis: dict[str, str] = next((v for v in (row.get('field_provenance') or {}).values()
+                if v.get('canonical_album_ref') or v.get('edition_record_id')), {})
+            albums.add(basis.get('canonical_album_ref') or page_id(basis.get('url') or row['url'], 'album'))
+    cover = result.get('evidence', {}).get('cover_confirmation', {})
+    if None in albums or len(albums) > 1 or cover.get('result') == 'review' or (albums and (cover.get('result') not in ('pass', 'exempt')
+            or cover.get('album_id') not in albums | {row.get('edition_ref') for row in result.get('concordant_candidates', [])}
+            or cover.get('asset_sha256') != book.asset)
+            and cover.get('basis') not in ('web', 'creator') and result.get('identification_method') != PRINTED_ISBN_METHOD):
+        raise WorkHeld('BDneX intake requires qualified cover evidence', reason='conflict_wait')
+    return next(iter(albums), None) or '0'
+
+
 def changed_keys(previous: dict[str, Value], current: dict[str, Value]) -> set[str]:
     if previous is current:
         return set()
@@ -86,8 +112,9 @@ def service(catalog: Catalog, library: Path, reception: Path | None = None) -> R
     backfill = os.environ.get('BOOKSYS_READING_BACKFILL', '0')
     if backfill not in ('0', '1'):
         raise LibraryError('BOOKSYS_READING_BACKFILL must be 0 or 1')
+    scope = source_retirement.configured_scope()
     return ReadingContinuous(catalog, library, publisher, cutoff_at(since), reception=reception,
-                             backfill=backfill == '1', retire_sources=source_retirement.automatic())
+                             backfill=backfill == '1', retire_sources=scope != 'off', source_scope=scope)
 
 
 def cutoff_at(setting: str) -> datetime:
@@ -103,7 +130,7 @@ def cutoff_at(setting: str) -> datetime:
 class ReadingContinuous:
     def __init__(self, catalog: Catalog, library: Path, publisher: ReadingPublisher,
                  cutoff: datetime, *, reception: Path | None = None, backfill: bool = False,
-                 retire_sources: bool = False):
+                 retire_sources: bool = False, source_scope: str = 'adult'):
         self.catalog, self.library, self.publisher, self.cutoff = catalog, library, publisher, cutoff
         # Backfill admits committed admissions from before the cutoff, including journals without committed_at.
         self.backfill = backfill
@@ -120,7 +147,7 @@ class ReadingContinuous:
                                          lease_seconds=RETIRE_SECONDS + 10) if self.retirement else None
         self.retirement_actor = (WorkActor(self.store, self.retirement_work, 'reading-retire', self.reclaim,
                                           gate=self.gate) if self.retirement_work else None)
-        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher)
+        self.sources = (source_retirement.SourceRetirement(catalog, library, publisher, scope=source_scope)
                         if self.retirement and retire_sources else None)
         self.retirement_after = ''
         self.records: dict[str, Record] = {}
@@ -292,8 +319,8 @@ class ReadingContinuous:
                      OR (sources.files IS NOT NULL AND w.method IS DISTINCT FROM %(method)s || %(suffix)s || sources.files)
                      OR {source_retirement.recheck('TRUE')})
             ORDER BY a.id
-            """, {**source_retirement.parameters(), 'assets': assets, 'method': RETIRE_METHOD,
-                  'suffix': source_retirement.METHOD}).fetchall()
+            """, {**source_retirement.parameters(self.sources.scope), 'assets': assets, 'method': RETIRE_METHOD,
+                  'suffix': source_retirement.METHOD + ('telegram:' if self.sources.scope == 'telegram' else '')}).fetchall()
         if operator:
             rows += source_retirement.operator_work(db, RETIRE_METHOD + source_retirement.METHOD)
         return rows
@@ -493,7 +520,17 @@ class ReadingContinuous:
                     book, operation, Journal(records, locations, legacy_keys))[0] != 'publish')
             target = self.publisher.root / self.publisher.choose_target(book, records, locations, legacy_keys)
             collision(target)
-            return not (target.exists() or target.is_symlink())
+            if target.exists() or target.is_symlink():
+                return False
+            if os.getenv('BOOKSYS_BDNEX_INTAKE') == '1':
+                current = self.store.get('assets', asset, media=False) or {}
+                try:
+                    bdnex_intake_album(book, current.get('work_result', {}))
+                except WorkHeld:
+                    # An alternate-copy decision does not require BDneX intake.
+                    action, _ = self.check_scan_choice(book, operation, Journal(records, locations, legacy_keys))
+                    return action in ('retain', 'replace')
+            return True
         except PrivateReadingCopy:
             return True
         except (LibraryError, OSError):
@@ -674,31 +711,15 @@ class ReadingContinuous:
 
             if action == 'publish':
                 intake = None
-                if (os.getenv('BOOKSYS_BDNEX_INTAKE') == '1' and selected.family == 'BD'
-                        and not selected.naming().is_adult and selected.naming().kind == 'numbered'
-                        and not selected.naming().chapter and not selected.exact):
+                album = bdnex_intake_album(selected, asset.get('work_result', {}))
+                if album is not None:
                     from library.bdnex import inputs_for
-                    from library.french_metadata import page_id
                     from library.reading_names import component
-                    from library.work_enrichment import PRINTED_ISBN_METHOD, accepted_bedetheque_albums
 
-                    result = asset.get('work_result', {})
-                    albums = {page_id(url, 'album') for url in accepted_bedetheque_albums(result)}
-                    for row in result.get('provenance', []):
-                        if row.get('source') == 'bedetheque':
-                            basis: dict[str, str] = next((v for v in (row.get('field_provenance') or {}).values()
-                                if v.get('canonical_album_ref') or v.get('edition_record_id')), {})
-                            albums.add(basis.get('canonical_album_ref') or page_id(basis.get('url') or row['url'], 'album'))
-                    cover = result.get('evidence', {}).get('cover_confirmation', {})
-                    if None in albums or len(albums) > 1 or cover.get('result') == 'review' or (albums and (cover.get('result') not in ('pass', 'exempt')
-                            or cover.get('album_id') not in albums | {row.get('edition_ref') for row in result.get('concordant_candidates', [])}
-                            or cover.get('asset_sha256') != task.entity)
-                            and cover.get('basis') not in ('web', 'creator') and result.get('identification_method') != PRINTED_ISBN_METHOD):
-                        raise WorkHeld('BDneX intake requires qualified cover evidence', reason='conflict_wait')
                     origins = self.store.get_many('origins', asset.get('origins', []), media=False)
                     names = inputs_for({'assets': {task.entity: asset}, 'origins': origins}, task.entity)
                     stem = component(Path(names[0]['path']).stem if names else selected.naming().target().split('/')[-1][:-4], max_bytes=180)
-                    intake = f'bd-{next(iter(albums), None) or 0}--{stem}.cbz'
+                    intake = f'bd-{album}--{stem}.cbz'
                 status = (self.publisher.publish(selected, None, eligible=eligible, intake=intake) if intake is not None
                           else self.publisher.publish(selected, None, eligible=eligible))
                 if intake is not None and status == 'uncertain':

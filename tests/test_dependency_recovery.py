@@ -31,6 +31,74 @@ class DependencyRecoveryTests(unittest.TestCase):
             self.assertEqual(recovery.proof({'openlibrary.org': 15}), '')
             self.assertEqual(recovery.proof({'openlibrary.org': 11, 'catalogue.bnf.fr': 11}), '')
 
+    def test_bdnex_only_reopens_failed_metadata_after_a_verified_private_match(self):
+        from datetime import timedelta
+        import json
+        import os
+        from unittest.mock import patch
+        from library.automatic import evidence_version
+        from library.bdnex import BDneXClient
+        from library.bdnex_protocol import PIN, digest
+        from library.business_stages import BusinessStages
+        from library.dependency_recovery import DependencyRecovery
+        from library.metadata import Providers
+        from library.stage_model import METHODS
+        from library.stage_tasks import StageTasks
+        from library.work_items import WorkItems
+        from test_library_publish import setup_library
+
+        self.enterContext(patch.dict(os.environ, {'BOOKSYS_WORK_STAGES': 'metadata,copies'}))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        catalog, reception, _, key = setup_library(root, self)
+        state = catalog.working_set('identify', {'assets': [key]})
+        state['assets'][key]['work_result'] = {'status': 'series_identified',
+                                               'work': {'family': 'BD', 'series': 'Example', 'number': '1'}}
+        failures = {'bdnex': AT.timestamp()}
+        state['assets'][key]['stage_metadata'] = {
+            'evidence': evidence_version(state['assets'][key]), 'at': AT.isoformat(),
+            'evaluation': 'failed-evaluation', 'outcome': 'retry', 'method': METHODS['metadata'],
+            'failed_dependencies': failures}
+        catalog.save(state, expected=state['revision'])
+        tasks = StageTasks(catalog.backend())
+        work = WorkItems(tasks.store._database, max_attempts={'metadata': 1})
+        self.addCleanup(work.close)
+        recovery = DependencyRecovery(root/'dependencies.yaml', database=tasks.store._database)
+        providers = Providers(root/'cache')
+        client = BDneXClient('http://127.0.0.1:1', 'offline-token')
+        providers.bdnex = client
+        stages = BusinessStages(catalog, reception, root/'library', providers)
+        stages.discover(tasks, now=AT, keys=[key])
+        first = work.claim('metadata', 'test', now=AT)
+        work.retry(first, 'retry', timedelta(seconds=1), now=AT)
+        stages.discover(tasks, now=AT+timedelta(seconds=1), keys=[key])
+        self.assertFalse(recovery.read()['dependencies']['bdnex']['available'])
+
+        def respond(path, body):
+            self.assertEqual(path, '/v1/match')
+            request = json.loads(body)
+            self.assertNotEqual(request['asset'], key)
+            return {'schema': 1, 'engine': engine, 'asset': request['asset'], 'request': digest(request),
+                    'index': 'a' * 64, 'candidates': []}
+
+        engine = 'wrong'
+        with patch.object(client, '_post', side_effect=respond) as post:
+            recovery.probe_bdnex(client, at=AT.timestamp()+1)
+            self.assertEqual(recovery.proof(failures), '')
+            engine = PIN
+            client.retry_at = 0  # Simulate the end of the transport cooldown.
+            recovery.probe_bdnex(client, at=AT.timestamp()+2)
+            self.assertEqual(recovery.proof(failures), '')
+            recovery.probe_bdnex(client, at=AT.timestamp()+62)
+            proof = recovery.proof(failures)
+            self.assertTrue(proof)
+            stages.discover(tasks, now=AT+timedelta(seconds=63), keys=[key])
+            recovery.probe_bdnex(client, at=AT.timestamp()+124)
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(recovery.proof(failures), proof)
+        second = work.claim('metadata', 'test', now=AT+timedelta(seconds=125))
+        self.assertEqual(second.input_rev, 'recovery:' + proof)
+        self.assertEqual(second.attempts, 1)
+
     def test_failed_metadata_reopens_once_after_every_dependency_recovers(self):
         import os
         from unittest.mock import patch
