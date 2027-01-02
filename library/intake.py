@@ -18,7 +18,7 @@ from library.origins import TelegramSourceUnavailable, archive_source_stamp, ext
 from library.store import Change, PreparedResult
 from library.primitives import TABLES, LibraryError, WorkingState, digest, now
 from library.reader_inputs import SOURCE_UNAVAILABLE_ERRNOS, same_file_identity
-from library.readers import GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, inspect_file, fingerprint, sha256, READER_POLICY
+from library.readers import refresh_intake_barcode, GENERIC_ARCHIVE_SUFFIXES, MAX_FILE, inspect_file, fingerprint, sha256, READER_POLICY
 
 
 from library.reception import reception_path as reception_path
@@ -260,6 +260,7 @@ def receive_external(store: Catalog, oid: str, *, at: datetime | None = None,
         origin['sha256'] = key
         asset = state['assets'].setdefault(key, {**result, 'origins': [], 'assertions': [],
             'overrides': {}, 'disposition': 'pending', 'captured_hints': {}})
+        refresh_intake_barcode(asset, result)
         if not asset['assertions']:
             for field, raw_field in [('genres', 'Genre'), ('public', 'AgeRating')]:
                 raw = result.get('embedded', {}).get(raw_field)
@@ -530,6 +531,7 @@ def receive(store: Catalog, root: Path, captured: dict[str, Any], journal: dict[
                         load_asset(key, oid)
                         asset = state['assets'].setdefault(key, {**result, 'origins': [], 'assertions': [],
                             'overrides': {}, 'disposition': 'pending', 'captured_hints': {}})
+                        refresh_intake_barcode(asset, result)
                         if not asset['assertions']:
                             for field, raw_field in [('genres', 'Genre'), ('public', 'AgeRating')]:
                                 raw = result.get('embedded', {}).get(raw_field)

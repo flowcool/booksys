@@ -83,6 +83,26 @@ class IntakeAssetReuseTests(unittest.TestCase):
             self.assertEqual(origin['sha256'], key)
             self.assertEqual(origin['availability'], 'validated')
 
+    def test_new_intake_scan_rearms_one_retry_without_losing_previous_codes(self) -> None:
+        from library.business_stages import _pending_barcode
+        from library.file_pages import BARCODE_METHOD
+
+        content = comic()
+        key = hashlib.sha256(content).hexdigest()
+        self.ingest(1, content)
+        state = self.catalog.result_set('retire', {'assets': [key]}, media=False)
+        hit = {'page': 1, 'member': '001.png', 'isbn': '9781569319017'}
+        state['assets'][key]['barcode'] = {'method': BARCODE_METHOD, 'asset_sha256': key,
+            'codes': [hit], 'incomplete': True, 'retried': True, 'scanned_at': '2026-01-01T00:00:00+00:00'}
+        self.catalog.save(state, expected=state['revision'])
+        with patch('library.readers.scan_barcodes', return_value={
+                'method': BARCODE_METHOD, 'asset_sha256': key, 'codes': [], 'incomplete': True,
+                'scanned_at': '2027-01-01T00:00:00+00:00'}):
+            self.ingest(2, content)
+        saved = self.catalog.get('assets', key)
+        assert saved is not None
+        self.assertEqual(_pending_barcode(saved, key)['codes'], [hit])
+
     def test_t2_different_bytes_stay_distinct(self) -> None:
         hashes = []
         for number, color in enumerate(('white', 'black'), 1):
